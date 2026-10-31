@@ -1,6 +1,6 @@
 //! 同质菜单按钮：声明式 `label_key` + `on_click`，spawn 与 handler 共用同一张表。
 
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
 use crate::game::ui::components::{full_width_button, localized_text};
@@ -41,7 +41,7 @@ pub fn spawn_menu_button(
 }
 
 pub fn on_menu_button_click(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     mut writer: MessageWriter<MenuButtonClick>,
     navigation: Res<crate::game::ui::core::UiNavigation>,
     markers: Query<&MenuButtonMarker>,

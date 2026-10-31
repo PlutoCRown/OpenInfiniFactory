@@ -11,7 +11,7 @@ pub use confirm_dialog::ConfirmButtonId;
 pub use host::UiHost;
 pub use panel::{
     DropdownSurface, PanelCloseButton, PanelDragState, PanelFlowLayout, PanelPosition,
-    PanelTitleBar, PanelTitleText, PanelVisibility, PanelWindow, UiHoverState,
+    PanelTitleBar, PanelTitleText, PanelVisibility, PanelWindow,
 };
 pub use runtime::{
     StartMenuPage, TutorialSession, UiModal, UiMountState, UiNavigation, UiOverlay, UiPanelBinding,

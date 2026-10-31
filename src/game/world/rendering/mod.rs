@@ -46,7 +46,7 @@ pub use fx::{
 };
 pub use goal_ghost::{GoalGhostMaterial, GoalGhostPlugin};
 pub use icons::setup_block_icons;
-pub use lighting::{environment_map_intensity, environment_map_light};
+pub use lighting::{environment_map_intensity, environment_map_light, resolved_sun_direction};
 pub use portal_material::{PortalFlashQueue, PortalMaterial, PortalMaterialPlugin};
 pub use previews::{
     despawn_edit_previews, spawn_block_preview, spawn_edit_preview, update_delete_bounds_overlay,

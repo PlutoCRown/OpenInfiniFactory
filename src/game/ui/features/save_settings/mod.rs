@@ -11,20 +11,23 @@ pub use types::{SaveSettingsSkyboxPreviewCache, SaveSettingsUiState};
 use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::screens::{
-    SaveSettingsBlockIcon, SaveSettingsCheckMark, SaveSettingsCrossMark, SaveSettingsFactoryPicker,
-    SaveSettingsFilterMark, SaveSettingsSkyboxPreview, SaveSettingsValueText,
+    MAX_LIGHT_INTENSITY, SaveSettingsBlockIcon, SaveSettingsFilterMark, SaveSettingsLightSlider,
+    SaveSettingsSkyboxPreview, SaveSettingsSliderPart, SaveSettingsValueText,
 };
 use crate::game::world::rendering::BlockIconAssets;
+use crate::shared::save::FactoryBlockFilterMode;
+use types::SaveSettingsAction;
 
-/// 存档设置页功能插件。
+/// 存档设置页功能插件，草稿和原生控件由单向状态驱动。
 pub struct SaveSettingsPlugin;
 
 impl Plugin for SaveSettingsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<crate::game::ui::core::host::UiAction<types::SaveSettingsAction>>();
-        app.init_resource::<SaveSettingsUiState>()
+        app.add_message::<crate::game::ui::core::host::UiAction<SaveSettingsAction>>()
+            .init_resource::<SaveSettingsUiState>()
             .init_resource::<SaveSettingsSkyboxPreviewCache>()
             .add_observer(emit_save_settings_actions)
+            .add_observer(actions::light_slider_changed)
             .add_systems(
                 Update,
                 (dispatch_save_settings_actions, update_save_settings_ui)
@@ -34,57 +37,104 @@ impl Plugin for SaveSettingsPlugin {
     }
 }
 
+/// 从草稿更新预览、模式、选中标记与操作反馈，图片只在内容变化时解码。
 pub fn update_save_settings_ui(
+    mut commands: Commands,
     ui_context: UiContext,
-    runtime: Res<UiNavigation>,
-    state: Res<SaveSettingsUiState>,
+    navigation: Res<UiNavigation>,
+    mut state: ResMut<SaveSettingsUiState>,
     mut preview_cache: ResMut<SaveSettingsSkyboxPreviewCache>,
-    mut last_filter: Local<Option<crate::shared::save::FactoryBlockFilter>>,
     block_icons: Option<Res<BlockIconAssets>>,
     mut preview: Query<&mut ImageNode, With<SaveSettingsSkyboxPreview>>,
     mut images: ResMut<Assets<Image>>,
-    mut values: Query<(&SaveSettingsValueText, &mut Text)>,
+    mut values: Query<
+        (Ref<SaveSettingsValueText>, &mut Text, &mut TextColor),
+        Without<SaveSettingsFilterMark>,
+    >,
     mut block_images: Query<
         (Ref<SaveSettingsBlockIcon>, &mut ImageNode),
         Without<SaveSettingsSkyboxPreview>,
     >,
-    mut picker: Query<&mut Node, With<SaveSettingsFactoryPicker>>,
     mut marks: Query<
-        (Ref<SaveSettingsFilterMark>, &Children, &mut Visibility),
-        (
-            Without<SaveSettingsCheckMark>,
-            Without<SaveSettingsCrossMark>,
-        ),
+        (Ref<SaveSettingsFilterMark>, &mut Text, &mut TextColor),
+        Without<SaveSettingsValueText>,
     >,
-    mut check_marks: Query<
-        &mut Visibility,
-        (
-            With<SaveSettingsCheckMark>,
-            Without<SaveSettingsFilterMark>,
-            Without<SaveSettingsCrossMark>,
-        ),
-    >,
-    mut cross_marks: Query<
-        &mut Visibility,
-        (
-            With<SaveSettingsCrossMark>,
-            Without<SaveSettingsFilterMark>,
-            Without<SaveSettingsCheckMark>,
-        ),
-    >,
+    mut buttons: Query<(
+        Entity,
+        &SaveSettingsAction,
+        &mut Node,
+        Has<bevy::ui::InteractionDisabled>,
+    )>,
+    mut slider_parts: Query<(&SaveSettingsSliderPart, &mut Node), Without<SaveSettingsAction>>,
     added_preview: Query<(), Added<SaveSettingsSkyboxPreview>>,
+    edited_inputs: Query<(), Changed<bevy::text::EditableText>>,
+    slider: Query<&bevy::ui_widgets::SliderValue, With<SaveSettingsLightSlider>>,
 ) {
     let locale_changed = ui_context.locale_changed();
-    let _ui_scope = ui_context.enter();
-    if !runtime.is_save_settings_open() {
+    let _scope = ui_context.enter();
+    if !navigation.is_save_settings_open() {
         return;
     }
-    let skybox_changed = match (&preview_cache.source, &state.skybox_bytes) {
+    // 新面板替换接收端后，旧对话框返回的文件不会落入另一个存档。
+    let selection =
+        state
+            .file_picker
+            .as_ref()
+            .and_then(|receiver| match receiver.lock().ok()?.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(i18n.t("save_settings.picker_failed")))
+                }
+            });
+    if let Some(selection) = selection {
+        state.file_picker = None;
+        state.status.clear();
+        state.status_error = false;
+        match selection {
+            Ok(Some(bytes)) => {
+                let image = Image::from_buffer(
+                    &bytes,
+                    ImageType::Format(ImageFormat::Png),
+                    CompressedImageFormats::NONE,
+                    true,
+                    ImageSampler::Default,
+                    RenderAssetUsages::default(),
+                );
+                match image {
+                    Ok(image)
+                        if image.width() > 0
+                            && image.width() % 4 == 0
+                            && image.height() % 3 == 0
+                            && image.width() / 4 == image.height() / 3 =>
+                    {
+                        let bytes: std::sync::Arc<[u8]> = bytes.into();
+                        preview_cache.source = Some(bytes.clone());
+                        preview_cache.handle = Some(images.add(image));
+                        state.skybox_bytes = Some(bytes);
+                        state.skybox_dirty = true;
+                    }
+                    _ => {
+                        state.status = i18n.t("save_settings.invalid_skybox");
+                        state.status_error = true;
+                    }
+                }
+            }
+            Err(error) => {
+                state.status = format!("{} {error}", i18n.t("save_settings.picker_failed"));
+                state.status_error = true;
+            }
+            Ok(None) => {}
+        }
+    } else if !edited_inputs.is_empty() && !state.status_error && !state.status.is_empty() {
+        state.status.clear();
+    }
+    let source_changed = match (&preview_cache.source, &state.skybox_bytes) {
         (Some(cached), Some(current)) => !std::sync::Arc::ptr_eq(cached, current),
         (None, None) => false,
         _ => true,
     };
-    if skybox_changed {
+    if source_changed {
         preview_cache.source.clone_from(&state.skybox_bytes);
         preview_cache.handle = state.skybox_bytes.as_deref().and_then(|bytes| {
             Image::from_buffer(
@@ -100,103 +150,138 @@ pub fn update_save_settings_ui(
         });
     }
     if preview_cache.is_changed() || !added_preview.is_empty() {
-        for mut image_node in &mut preview {
-            let next = preview_cache
+        for mut image in &mut preview {
+            *image = preview_cache
                 .handle
                 .clone()
                 .map(ImageNode::new)
-                .unwrap_or_default();
-            *image_node = next;
-        }
-    }
-    for mut node in &mut picker {
-        let display = if state.picker_open {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
+                .unwrap_or(ImageNode {
+                    color: Color::NONE,
+                    ..default()
+                });
         }
     }
     let icons_changed = block_icons.as_ref().is_some_and(|icons| icons.is_changed());
-    for (marker, mut image_node) in &mut block_images {
+    for (marker, mut image) in &mut block_images {
         if icons_changed || marker.is_added() {
-            let next = block_icons
+            *image = block_icons
                 .as_deref()
                 .and_then(|icons| icons.get(marker.0))
                 .map(ImageNode::new)
-                .unwrap_or_default();
-            *image_node = next;
-        }
-    }
-    let filter_changed = last_filter.as_ref() != Some(&state.data.factory_block_filter);
-    if filter_changed {
-        *last_filter = Some(state.data.factory_block_filter.clone());
-    }
-    for (marker, children, mut visibility) in &mut marks {
-        if filter_changed || marker.is_added() {
-            let selected = state.data.factory_block_filter.kinds.contains(&marker.0);
-            visibility.set_if_neq(if selected {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            });
-            let show_check = selected
-                && state.data.factory_block_filter.mode
-                    == crate::shared::save::FactoryBlockFilterMode::Whitelist;
-            for child in children.iter() {
-                if let Ok(mut mark_visibility) = check_marks.get_mut(child) {
-                    mark_visibility.set_if_neq(if show_check {
-                        Visibility::Visible
-                    } else {
-                        Visibility::Hidden
-                    });
-                }
-                if let Ok(mut mark_visibility) = cross_marks.get_mut(child) {
-                    mark_visibility.set_if_neq(if show_check {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Visible
-                    });
-                }
-            }
+                .unwrap_or(ImageNode {
+                    color: Color::NONE,
+                    ..default()
+                });
         }
     }
     let state_changed = state.is_changed();
-    if state_changed || locale_changed {
-        for (marker, mut text) in &mut values {
-            let next = match marker {
-                SaveSettingsValueText::LightDirection => state
-                    .data
-                    .light_direction
-                    .map(|value| format!("{:.3}, {:.3}, {:.3}", value.x, value.y, value.z))
-                    .unwrap_or_default(),
-                SaveSettingsValueText::LightIntensity => {
-                    format!("{:.2}", state.data.light_intensity)
+    let whitelist = state.data.factory_block_filter.mode == FactoryBlockFilterMode::Whitelist;
+    for (marker, mut text, mut color) in &mut marks {
+        if !state_changed && !marker.is_added() {
+            continue;
+        }
+        let selected = state.data.factory_block_filter.kinds.contains(&marker.0);
+        text.set_if_neq(Text::new(if !selected {
+            ""
+        } else if whitelist {
+            "✓"
+        } else {
+            "✕"
+        }));
+        color.set_if_neq(TextColor(if whitelist {
+            Color::srgb(0.35, 0.92, 0.52)
+        } else {
+            Color::srgb(1.0, 0.35, 0.35)
+        }));
+    }
+    for (marker, mut text, mut color) in &mut values {
+        if !state_changed && !locale_changed && !marker.is_added() {
+            continue;
+        }
+        let next = match *marker {
+            SaveSettingsValueText::LightIntensity => format!(
+                "{:.0} lx  ·  0 – {:.0} lx",
+                state.data.light_intensity, MAX_LIGHT_INTENSITY
+            ),
+            SaveSettingsValueText::FilterMode => i18n.t(if whitelist {
+                "save_settings.whitelist"
+            } else {
+                "save_settings.blacklist"
+            }),
+            SaveSettingsValueText::FilterHint => i18n.t(if whitelist {
+                "save_settings.whitelist_hint"
+            } else {
+                "save_settings.blacklist_hint"
+            }),
+            SaveSettingsValueText::SkyboxAction => i18n.t(if state.file_picker.is_some() {
+                "save_settings.selecting"
+            } else if state.skybox_bytes.is_some() {
+                "save_settings.replace_skybox"
+            } else {
+                "save_settings.upload_skybox"
+            }),
+            SaveSettingsValueText::SkyboxEmpty => {
+                if state.skybox_bytes.is_none() {
+                    i18n.t("save_settings.no_skybox")
+                } else {
+                    String::new()
                 }
-                SaveSettingsValueText::SolutionSpawn => state
-                    .data
-                    .solution_spawn
-                    .as_ref()
-                    .map(|save| {
-                        format!(
-                            "{:.3}, {:.3}, {:.3}, {:.3}, {:.3}",
-                            save.x, save.y, save.z, save.yaw, save.pitch
-                        )
-                    })
-                    .unwrap_or_default(),
-                SaveSettingsValueText::FilterMode => match state.data.factory_block_filter.mode {
-                    crate::shared::save::FactoryBlockFilterMode::Blacklist => {
-                        i18n.t("save_settings.blacklist")
-                    }
-                    crate::shared::save::FactoryBlockFilterMode::Whitelist => {
-                        i18n.t("save_settings.whitelist")
-                    }
-                },
+            }
+            SaveSettingsValueText::Status => {
+                if state.file_picker.is_some() {
+                    i18n.t("save_settings.selecting")
+                } else {
+                    state.status.clone()
+                }
+            }
+        };
+        text.set_if_neq(Text::new(next));
+        if matches!(*marker, SaveSettingsValueText::Status) {
+            color.set_if_neq(TextColor(if state.status_error {
+                Color::srgb(1.0, 0.50, 0.42)
+            } else {
+                Color::srgb(0.58, 0.87, 0.67)
+            }));
+        }
+    }
+    for (entity, action, mut node, disabled) in &mut buttons {
+        if *action == SaveSettingsAction::ClearSkybox {
+            let display = if state.skybox_bytes.is_some() {
+                Display::Flex
+            } else {
+                Display::None
             };
-            if text.0 != next {
-                text.0 = next;
+            if node.display != display {
+                node.display = display;
+            }
+        }
+        if matches!(
+            action,
+            SaveSettingsAction::Save
+                | SaveSettingsAction::UploadSkybox
+                | SaveSettingsAction::ClearSkybox
+        ) {
+            let pending = state.file_picker.is_some();
+            if pending && !disabled {
+                commands
+                    .entity(entity)
+                    .insert(bevy::ui::InteractionDisabled);
+            } else if !pending && disabled {
+                commands
+                    .entity(entity)
+                    .remove::<bevy::ui::InteractionDisabled>();
+            }
+        }
+    }
+    if let Ok(value) = slider.single() {
+        for (part, mut node) in &mut slider_parts {
+            let value = Val::Percent(value.0.clamp(0.0, 100.0));
+            if part.0 {
+                if node.left != value {
+                    node.left = value;
+                }
+            } else if node.width != value {
+                node.width = value;
             }
         }
     }
@@ -205,49 +290,513 @@ pub fn update_save_settings_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::state::UiPanelId;
+    use crate::game::blocks::BlockKind;
+    use crate::game::state::{SolutionState, UiPanelId};
+    use crate::game::ui::core::host::{UiAction, UiInstanceId};
     use crate::game::ui::core::runtime::UiPanelContext;
+    use crate::shared::persistent_storage;
+    use crate::shared::save::{PuzzleLighting, SaveSlot, read_save_settings};
+    use crate::shared::save_format::{BLOCKS_FILE, META_FILE, SKYBOX_FILE};
 
-    /// 打开选择器只改变 UI 状态，不会再次解码同一天空盒。
-    #[test]
-    fn picker_change_reuses_skybox_handle() {
-        let mut navigation = UiNavigation::default();
-        navigation.open(UiPanelId::Settings, UiPanelContext::SaveSettingsFromPause);
-        let png: &[u8] = &[
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
-            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-        ];
+    /// 建立表单状态与动作测试环境，不加载窗口、不触碰用户存档。
+    fn form_app() -> App {
         let mut app = App::new();
-        app.insert_resource(navigation)
-            .insert_resource(crate::shared::i18n::I18n::new(
-                crate::shared::i18n::DEFAULT_LANGUAGE,
-            ))
-            .insert_resource(SaveSettingsUiState {
-                skybox_bytes: Some(png.into()),
-                ..default()
-            })
-            .init_resource::<SaveSettingsSkyboxPreviewCache>()
-            .init_resource::<Assets<Image>>()
-            .add_systems(Update, update_save_settings_ui);
+        app.insert_resource(crate::shared::i18n::I18n::new(
+            crate::shared::i18n::Language::English,
+        ))
+        .init_resource::<UiNavigation>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<SolutionState>()
+        .init_resource::<PuzzleLighting>()
+        .add_plugins(SaveSettingsPlugin);
         app.world_mut()
-            .spawn((SaveSettingsSkyboxPreview, ImageNode::default()));
+            .resource_mut::<UiNavigation>()
+            .open(UiPanelId::Settings, UiPanelContext::SaveSettingsFromPause);
+        app
+    }
+
+    /// 用与真实按钮相同的消息通道分发表单动作。
+    fn action(app: &mut App, kind: SaveSettingsAction) {
+        app.world_mut().write_message(UiAction {
+            instance: UiInstanceId::SAVE_SETTINGS,
+            kind,
+        });
         app.update();
-        let first = app
+    }
+
+    /// 黑白名单和清空仅修改草稿，保存前不改变存档和游戏状态。
+    #[test]
+    fn draft_changes_commit_together_and_marks_follow_mode() {
+        let mut app = form_app();
+        let slot = SaveSlot::puzzle("__test_save_settings_draft");
+        let path = slot.storage_path();
+        let meta = include_bytes!("../../../../../assets/save_templates/default/meta.json");
+        let blocks = include_bytes!("../../../../../assets/save_templates/default/blocks.bin");
+        let png = include_bytes!("../../../../../assets/save_templates/default/skybox.png");
+        for (name, bytes) in [
+            (META_FILE, meta.as_slice()),
+            (BLOCKS_FILE, blocks.as_slice()),
+            (SKYBOX_FILE, png.as_slice()),
+        ] {
+            persistent_storage::write_ephemeral_save(&path, name, bytes);
+        }
+        let data = read_save_settings(&slot).unwrap();
+        *app.world_mut().resource_mut::<SaveSettingsUiState>() = SaveSettingsUiState {
+            slot: Some(slot.clone()),
+            data,
+            skybox_bytes: Some(png.as_slice().into()),
+            edit_mode: true,
+            ..default()
+        };
+        let mark = app
+            .world_mut()
+            .spawn((
+                SaveSettingsFilterMark(BlockKind::Conveyor),
+                Text::default(),
+                TextColor(Color::WHITE),
+            ))
+            .id();
+        let preview = app
+            .world_mut()
+            .spawn((SaveSettingsSkyboxPreview, ImageNode::default()))
+            .id();
+        let slider = app.world_mut().spawn(SaveSettingsLightSlider).id();
+        app.update();
+        assert_eq!(app.world().get::<Text>(mark).unwrap().0, "");
+        action(
+            &mut app,
+            SaveSettingsAction::ToggleFactoryBlock(BlockKind::Conveyor),
+        );
+        assert_eq!(app.world().get::<Text>(mark).unwrap().0, "✕");
+        action(&mut app, SaveSettingsAction::ToggleFactoryFilterMode);
+        assert_eq!(app.world().get::<Text>(mark).unwrap().0, "✓");
+        app.world_mut().trigger(bevy::ui_widgets::ValueChange {
+            source: slider,
+            value: 12.0f32,
+            is_final: false,
+        });
+        action(&mut app, SaveSettingsAction::ClearSkybox);
+        assert_eq!(
+            app.world().get::<ImageNode>(preview).unwrap().color,
+            Color::NONE
+        );
+        assert!(persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_some());
+        assert_eq!(
+            read_save_settings(&slot).unwrap().factory_block_filter.mode,
+            FactoryBlockFilterMode::Blacklist
+        );
+        assert_eq!(read_save_settings(&slot).unwrap().light_intensity, 6500.0);
+        assert!(
+            app.world()
+                .resource::<SolutionState>()
+                .factory_block_filter
+                .is_none()
+        );
+        assert_eq!(app.world().resource::<PuzzleLighting>().illuminance, 9500.0);
+        action(&mut app, SaveSettingsAction::Save);
+        let saved = read_save_settings(&slot).unwrap();
+        assert_eq!(
+            saved.factory_block_filter.mode,
+            FactoryBlockFilterMode::Whitelist
+        );
+        assert_eq!(saved.factory_block_filter.kinds, vec![BlockKind::Conveyor]);
+        assert!(!saved.factory_block_filter.allows(BlockKind::Welder));
+        assert_eq!(saved.light_intensity, 12000.0);
+        assert!(persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_none());
+        assert_eq!(
+            app.world().resource::<PuzzleLighting>().illuminance,
+            12000.0
+        );
+        assert!(
+            app.world()
+                .resource::<SaveSettingsUiState>()
+                .status
+                .contains("saved")
+        );
+        assert!(crate::shared::save::save_puzzle(
+            &crate::game::world::grid::WorldBlocks::default(),
+            &slot,
+            &crate::shared::save::SavedHotbar::default(),
+            None,
+        ));
+        assert!(persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_none());
+        action(
+            &mut app,
+            SaveSettingsAction::ToggleFactoryBlock(BlockKind::Conveyor),
+        );
+        assert_eq!(app.world().get::<Text>(mark).unwrap().0, "");
+        // 测试环境没有 StoragePlugin，不会落盘；移除内存中的独立测试槽位。
+        persistent_storage::remove_save_folder(&path);
+    }
+
+    /// 文件取消和错误不覆盖草稿，有效 PNG 只解码一次并复用预览句柄。
+    #[test]
+    fn file_selection_validates_without_reloading_unchanged_preview() {
+        let mut app = form_app();
+        let preview = app
+            .world_mut()
+            .spawn((SaveSettingsSkyboxPreview, ImageNode::default()))
+            .id();
+        let mut first = None;
+        for selection in [
+            Ok(Some(
+                include_bytes!("../../../../../assets/skybox.png").to_vec(),
+            )),
+            Ok(None),
+            Ok(Some(vec![1, 2, 3])),
+        ] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            app.world_mut()
+                .resource_mut::<SaveSettingsUiState>()
+                .file_picker = Some(std::sync::Mutex::new(receiver));
+            sender.send(selection).unwrap();
+            app.update();
+            let current = app
+                .world()
+                .resource::<SaveSettingsSkyboxPreviewCache>()
+                .handle
+                .clone();
+            assert!(current.is_some());
+            if let Some(first) = &first {
+                assert_eq!(Some(first), current.as_ref());
+            } else {
+                first = current;
+            }
+        }
+        assert!(app.world().resource::<SaveSettingsUiState>().status_error);
+        let before = app.world().get::<ImageNode>(preview).unwrap().image.clone();
+        action(&mut app, SaveSettingsAction::ToggleFactoryFilterMode);
+        assert_eq!(before, app.world().get::<ImageNode>(preview).unwrap().image);
+    }
+
+    /// 真实布局验证窄屏换行、4:3 预览、图标下方标记和始终可见的总保存按钮。
+    #[test]
+    fn responsive_form_keeps_preview_ratio_and_footer_visible() {
+        use crate::game::ui::access::enter_ui_world;
+        use crate::game::ui::screens::{
+            SaveSettingsNumberField, SaveSettingsSpawnCtx, save_settings_panel_size,
+            spawn_save_settings_panel,
+        };
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy::camera::{ComputedCameraValues, RenderTarget, RenderTargetInfo, Viewport};
+        for (width, height) in [(1200, 900), (390, 700)] {
+            let mut app = form_app();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                bevy::input::InputPlugin,
+                bevy::window::WindowPlugin {
+                    primary_window: None,
+                    exit_condition: bevy::window::ExitCondition::DontExit,
+                    ..default()
+                },
+                bevy::transform::TransformPlugin,
+                bevy::image::ImagePlugin::default(),
+                bevy::mesh::MeshPlugin,
+                bevy::camera::visibility::VisibilityPlugin,
+                bevy::text::TextPlugin,
+                bevy::ui::UiPlugin,
+                bevy::input_focus::InputFocusPlugin,
+                bevy::input_focus::InputDispatchPlugin,
+                bevy::picking::DefaultPickingPlugins,
+                bevy::ui_widgets::TextInputPlugin,
+            ))
+            .init_asset::<TextureAtlasLayout>()
+            .insert_resource(crate::game::ui::components::UiIconAssets {
+                close: Handle::default(),
+                crosshair: Handle::default(),
+                edit: Handle::default(),
+                delete: Handle::default(),
+            })
+            .insert_resource(crate::game::ui::systems::UiFont(Handle::default()));
+            app.world_mut().spawn((
+                Camera2d,
+                bevy::ui::IsDefaultUiCamera,
+                RenderTarget::None {
+                    size: UVec2::new(width, height),
+                },
+                Camera {
+                    computed: ComputedCameraValues {
+                        target_info: Some(RenderTargetInfo {
+                            physical_size: UVec2::new(width, height),
+                            scale_factor: 1.0,
+                        }),
+                        ..default()
+                    },
+                    viewport: Some(Viewport {
+                        physical_size: UVec2::new(width, height),
+                        ..default()
+                    }),
+                    ..default()
+                },
+            ));
+            let (panel_w, panel_h) = save_settings_panel_size(width as f32, height as f32, 1.0);
+            let view = SaveSettingsSpawnCtx {
+                data: default(),
+                edit_mode: true,
+                panel_w,
+                panel_h,
+            };
+            {
+                let _scope = enter_ui_world(app.world());
+                app.world_mut()
+                    .commands()
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    })
+                    .with_children(|root| spawn_save_settings_panel(root, &view));
+                app.world_mut().flush();
+            }
+            app.finish();
+            app.cleanup();
+            for _ in 0..4 {
+                app.update();
+            }
+            let world = app.world_mut();
+            let preview = world
+                .query_filtered::<&ComputedNode, With<SaveSettingsSkyboxPreview>>()
+                .single(world)
+                .unwrap();
+            assert!(
+                preview.size().x > 100.0,
+                "preview has no width: {:?}",
+                preview.size()
+            );
+            assert!((preview.size().x / preview.size().y - 4.0 / 3.0).abs() < 0.02);
+            assert_eq!(
+                world
+                    .query::<&SaveSettingsNumberField>()
+                    .iter(world)
+                    .count(),
+                8
+            );
+            for (field, computed, transform) in world
+                .query::<(&SaveSettingsNumberField, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+            {
+                assert!(computed.size().x > 40.0, "input {field:?} collapsed");
+                let bounds = transform.translation.x + computed.size().x / 2.0;
+                assert!(
+                    bounds <= width as f32,
+                    "input {field:?} outside viewport: {bounds}"
+                );
+            }
+            let (node, transform) = world
+                .query::<(&SaveSettingsAction, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+                .find(|(action, _, _)| **action == SaveSettingsAction::Save)
+                .map(|(_, node, transform)| (node, transform))
+                .unwrap();
+            assert!(node.size().y >= 30.0);
+            assert!(transform.translation.y + node.size().y / 2.0 <= height as f32);
+            assert!(transform.translation.y - node.size().y / 2.0 >= 0.0);
+            let mark = world
+                .query::<(&SaveSettingsFilterMark, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+                .next()
+                .map(|(mark, node, transform)| {
+                    (mark.0, transform.translation.y - node.size().y / 2.0)
+                })
+                .unwrap();
+            let icon = world
+                .query::<(&SaveSettingsBlockIcon, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+                .find(|(icon, _, _)| icon.0 == mark.0)
+                .unwrap();
+            assert!(mark.1 >= icon.2.translation.y + icon.1.size().y / 2.0 - 1.0);
+        }
+    }
+    /// GPU 回读真实表单，按环境变量导出顶部和底部画面供排版检查。
+    #[test]
+    #[ignore = "需要原生 GPU，用于存档设置的文字和布局截图"]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_settings_gpu_preview() {
+        use crate::game::ui::access::enter_ui_world;
+        use crate::game::ui::screens::{
+            SaveSettingsSpawnCtx, save_settings_panel_size, spawn_save_settings_panel,
+        };
+        use bevy::audio::AudioPlugin;
+        use bevy::camera::RenderTarget;
+        use bevy::render::{
+            RenderPlugin,
+            pipelined_rendering::PipelinedRenderingPlugin,
+            render_resource::TextureFormat,
+            renderer::RenderDevice,
+            view::screenshot::{Screenshot, ScreenshotCaptured},
+        };
+        use bevy::winit::WinitPlugin;
+        let mut app = form_app();
+        app.add_plugins(
+            DefaultPlugins
+                .set(bevy::window::WindowPlugin {
+                    primary_window: None,
+                    exit_condition: bevy::window::ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .disable::<WinitPlugin>()
+                .disable::<bevy::log::LogPlugin>()
+                .disable::<AudioPlugin>()
+                .disable::<PipelinedRenderingPlugin>(),
+        )
+        .insert_resource(crate::shared::i18n::I18n::new(
+            crate::shared::i18n::Language::ChineseSimplified,
+        ))
+        .add_systems(Update, crate::game::ui::systems::apply_ui_font);
+        let font = app
             .world()
-            .resource::<SaveSettingsSkyboxPreviewCache>()
-            .handle
-            .clone();
+            .resource::<AssetServer>()
+            .load("fonts/MiSansVF.ttf");
+        app.insert_resource(crate::game::ui::systems::UiFont(font));
+        let close = app
+            .world()
+            .resource::<AssetServer>()
+            .load("ui/icons/close.png");
+        app.insert_resource(crate::game::ui::components::UiIconAssets {
+            close,
+            crosshair: Handle::default(),
+            edit: Handle::default(),
+            delete: Handle::default(),
+        });
         app.world_mut()
             .resource_mut::<SaveSettingsUiState>()
-            .picker_open = true;
+            .skybox_bytes = Some(
+            include_bytes!("../../../../../assets/skybox.png")
+                .as_slice()
+                .into(),
+        );
+        app.world_mut()
+            .resource_mut::<SaveSettingsUiState>()
+            .data
+            .factory_block_filter
+            .kinds = vec![BlockKind::Conveyor, BlockKind::Welder];
+        app.finish();
+        app.cleanup();
+        let target =
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(Image::new_target_texture(
+                    1280,
+                    1000,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                ));
+        app.world_mut().spawn((
+            Camera2d,
+            bevy::ui::IsDefaultUiCamera,
+            RenderTarget::Image(target.clone().into()),
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::srgb(0.08, 0.10, 0.12)),
+                ..default()
+            },
+        ));
+        let (panel_w, panel_h) = save_settings_panel_size(1280.0, 1000.0, 1.0);
+        let view = SaveSettingsSpawnCtx {
+            data: app.world().resource::<SaveSettingsUiState>().data.clone(),
+            edit_mode: true,
+            panel_w,
+            panel_h,
+        };
+        {
+            let _scope = enter_ui_world(app.world());
+            app.world_mut()
+                .commands()
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                })
+                .with_children(|root| spawn_save_settings_panel(root, &view));
+            app.world_mut().flush();
+        }
+        // 使用项目现有的预烘焙图标，避免测试依赖整个世界场景初始化。
+        let icons: Vec<_> = app
+            .world_mut()
+            .query::<(Entity, &SaveSettingsBlockIcon)>()
+            .iter(app.world())
+            .map(|(entity, marker)| (entity, marker.0))
+            .collect();
         app.update();
-        let second = app
-            .world()
-            .resource::<SaveSettingsSkyboxPreviewCache>()
-            .handle
-            .clone();
-        assert_eq!(first, second);
-        assert!(first.is_some());
+        for (entity, kind) in icons {
+            if let Some(path) = crate::game::world::rendering::baked_block_icon_relpath(kind) {
+                let handle = app.world().resource::<AssetServer>().load(path);
+                app.world_mut()
+                    .entity_mut(entity)
+                    .insert(ImageNode::new(handle));
+            }
+        }
+        // 保存 GPU 回读结果，供截图验证与导出使用。
+        #[derive(Resource, Default)]
+        struct Capture(Option<Image>);
+        app.init_resource::<Capture>();
+        for page in ["top", "bottom"] {
+            if page == "bottom" {
+                for mut scroll in app
+                    .world_mut()
+                    .query_filtered::<&mut ScrollPosition, With<bevy::ui_widgets::ScrollArea>>()
+                    .iter_mut(app.world_mut())
+                {
+                    scroll.y = 100_000.0;
+                }
+            }
+            for _ in 0..50 {
+                app.update();
+                app.world()
+                    .resource::<RenderDevice>()
+                    .poll(bevy::render::render_resource::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            app.world_mut().resource_mut::<Capture>().0 = None;
+            app.world_mut()
+                .spawn(Screenshot::image(target.clone()))
+                .observe(
+                    |event: On<ScreenshotCaptured>, mut capture: ResMut<Capture>| {
+                        capture.0 = Some(event.image.clone());
+                    },
+                );
+            for _ in 0..20 {
+                app.update();
+                app.world()
+                    .resource::<RenderDevice>()
+                    .poll(bevy::render::render_resource::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+                if app.world().resource::<Capture>().0.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let image = app
+                .world()
+                .resource::<Capture>()
+                .0
+                .clone()
+                .expect("UI screenshot timed out")
+                .try_into_dynamic()
+                .unwrap()
+                .to_rgba8();
+            assert!(
+                image
+                    .pixels()
+                    .filter(|pixel| pixel[0] > 100 && pixel[1] > 100 && pixel[2] > 100)
+                    .count()
+                    > 1000,
+                "UI text was not rendered"
+            );
+            if let Ok(base) = std::env::var("OIF_SAVE_SETTINGS_TEST_IMAGE") {
+                image.save(format!("{base}-{page}.png")).unwrap();
+            }
+        }
     }
 }

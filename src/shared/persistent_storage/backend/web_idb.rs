@@ -67,6 +67,9 @@ pub fn begin_apply_ops(ops: Vec<PersistOp>) {
                     bytes.copy_from(&value);
                     let _ = store.put_with_key(&bytes, &JsValue::from_str(&key));
                 }
+                PersistOp::Remove { key } => {
+                    let _ = store.delete(&JsValue::from_str(&key));
+                }
                 PersistOp::RemovePrefix { prefix } => {
                     delete_prefix(&store, &prefix);
                 }

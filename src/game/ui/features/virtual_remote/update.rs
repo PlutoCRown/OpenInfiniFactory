@@ -1,7 +1,7 @@
 //! 虚拟遥感触摸输入与显隐
 
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{Cancel, Drag, Pointer, Press, Release};
+use bevy::picking::prelude::{PointerCancel, PointerDrag, PointerPress, PointerRelease};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -262,7 +262,7 @@ fn end_pointer_binding(
 }
 
 pub fn on_virtual_press(
-    mut press: On<Pointer<Press>>,
+    mut press: On<PointerPress>,
     touch: Res<TouchProfile>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     gate: GameplayPlayGate,
@@ -276,13 +276,13 @@ pub fn on_virtual_press(
     if !touch.enabled
         || editor_open.0
         || !gate.allows_active_play()
-        || press.event.button != PointerButton::Primary
+        || press.button != PointerButton::Primary
     {
         return;
     }
 
-    let pos = press.pointer_location.position;
-    let pointer_id = press.pointer_id;
+    let pos = press.pointer.position;
+    let pointer_id = press.pointer.id;
 
     if let Ok(control) = controls.get(press.entity) {
         press.propagate(false);
@@ -379,7 +379,7 @@ pub fn on_virtual_press(
 }
 
 pub fn on_virtual_drag(
-    mut drag: On<Pointer<Drag>>,
+    mut drag: On<PointerDrag>,
     touch: Res<TouchProfile>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     config: Res<GameConfig>,
@@ -389,11 +389,11 @@ pub fn on_virtual_drag(
     mut knobs: Query<&mut Node, With<VirtualJoystickKnob>>,
     mut runtime: ResMut<VirtualRemoteRuntime>,
 ) {
-    if !touch.enabled || editor_open.0 || drag.event.button != PointerButton::Primary {
+    if !touch.enabled || editor_open.0 || drag.button != PointerButton::Primary {
         return;
     }
-    let pointer_id = drag.pointer_id;
-    let pos = drag.pointer_location.position;
+    let pointer_id = drag.pointer.id;
+    let pos = drag.pointer.position;
     let Some(index) = runtime
         .pointers
         .iter()
@@ -452,7 +452,7 @@ pub fn on_virtual_drag(
 }
 
 pub fn on_virtual_release(
-    mut release: On<Pointer<Release>>,
+    mut release: On<PointerRelease>,
     touch: Res<TouchProfile>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     gate: GameplayPlayGate,
@@ -461,10 +461,10 @@ pub fn on_virtual_release(
     mut runtime: ResMut<VirtualRemoteRuntime>,
     mut input: ResMut<GameplayInputState>,
 ) {
-    if !touch.enabled || release.event.button != PointerButton::Primary {
+    if !touch.enabled || release.button != PointerButton::Primary {
         return;
     }
-    let pointer_id = release.pointer_id;
+    let pointer_id = release.pointer.id;
     let ended = end_pointer_binding(&mut runtime, pointer_id);
     let released_control = controls.get(release.entity).ok().map(|control| control.0);
     if !editor_open.0
@@ -512,14 +512,14 @@ pub fn on_virtual_release(
 
 /// 触摸被系统取消时释放原控件，但不执行点击动作。
 pub fn on_virtual_cancel(
-    mut cancel: On<Pointer<Cancel>>,
+    mut cancel: On<PointerCancel>,
     touch: Res<TouchProfile>,
     mut runtime: ResMut<VirtualRemoteRuntime>,
 ) {
     if !touch.enabled {
         return;
     }
-    if end_pointer_binding(&mut runtime, cancel.pointer_id).is_some() {
+    if end_pointer_binding(&mut runtime, cancel.pointer.id).is_some() {
         cancel.propagate(false);
     }
 }

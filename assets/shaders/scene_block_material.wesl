@@ -1,4 +1,4 @@
-#import bevy_pbr::forward_io::VertexOutput
+import bevy_pbr::render::forward_io::VertexOutput;
 
 struct SceneBlockMaterial {
     base_color: vec4<f32>,
@@ -6,7 +6,7 @@ struct SceneBlockMaterial {
     texture_kind: u32,
 };
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0)
+@group(constants::MATERIAL_BIND_GROUP) @binding(0)
 var<uniform> material: SceneBlockMaterial;
 
 fn hash3(p: vec3<f32>) -> f32 {

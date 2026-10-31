@@ -1,4 +1,4 @@
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
 use super::RollerBlock;
@@ -82,7 +82,7 @@ inventory::submit! {
 }
 
 fn on_click(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
     mut solution_state: ResMut<SolutionState>,

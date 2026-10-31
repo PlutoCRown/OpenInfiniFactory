@@ -14,7 +14,6 @@ pub fn android_main(android_app: bevy::android::android_activity::AndroidApp) {
     main_entry();
 }
 
-use bevy::log::{LogPlugin, DEFAULT_FILTER};
 use bevy::prelude::*;
 use game::GamePlugin;
 use shared::launch::LaunchOptions;
@@ -44,10 +43,6 @@ pub fn main_entry() {
                         ime_enabled: false,
                         ..default()
                     }),
-                    ..default()
-                })
-                .set(LogPlugin {
-                    filter: format!("{DEFAULT_FILTER},icu_provider=error"),
                     ..default()
                 }),
         )

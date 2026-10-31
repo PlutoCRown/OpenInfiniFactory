@@ -1,6 +1,9 @@
+use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{Cancel, Out, Over, Pointer, Press, Release};
+use bevy::picking::prelude::PointerPress;
 use bevy::prelude::*;
+use bevy::ui::Pressed;
+use bevy::ui_widgets::Button;
 
 use crate::game::audio::{PlaySound, SoundId};
 
@@ -32,12 +35,12 @@ pub const BUTTON_PAD_X: f32 = 14.0;
 pub const BUTTON_SHADOW: Color = Color::srgba(0.0, 0.0, 0.0, 0.28);
 pub const BUTTON_SHADOW_BLUR: f32 = 3.0;
 
+/// 需要通用凸起按钮外观的控件标记。
 #[derive(Component)]
 pub struct HoverButton;
 
-/// 禁用中的按钮：不响应悬停/按下视觉反馈
-#[derive(Component)]
-pub struct DisabledButton;
+/// 使用内置禁用状态，交互和外观共享同一标记。
+pub use bevy::ui::InteractionDisabled as DisabledButton;
 
 /// 凸起按钮的边框宽度
 pub fn button_border() -> UiRect {
@@ -60,6 +63,7 @@ pub fn button_shadow() -> BoxShadow {
     )
 }
 
+/// 组合内置按钮交互与项目统一外观。
 pub fn styled_button(
     style: Node,
     border: impl Into<BorderColor>,
@@ -67,6 +71,7 @@ pub fn styled_button(
 ) -> impl Bundle {
     (
         Button,
+        Hovered::default(),
         HoverButton,
         style,
         border.into(),
@@ -175,53 +180,51 @@ pub fn disabled_border() -> BorderColor {
     }
 }
 
-pub fn button_hovered(
-    mut event: On<Pointer<Over>>,
+/// 仅在内置悬停或按压状态变化时刷新按钮外观。
+pub fn update_button_styles(
+    changed: Query<
+        Entity,
+        (
+            With<HoverButton>,
+            Or<(Changed<Hovered>, Added<Pressed>, Added<HoverButton>)>,
+        ),
+    >,
+    mut released: RemovedComponents<Pressed>,
     mut buttons: Query<
-        (&mut BackgroundColor, &mut BorderColor),
+        (
+            &Hovered,
+            Has<Pressed>,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
         (With<HoverButton>, Without<DisabledButton>),
     >,
 ) {
-    let Ok((mut background, mut border)) = buttons.get_mut(event.entity) else {
-        return;
-    };
-    event.propagate(false);
-    *background = BUTTON_HOVER_BG.into();
-    *border = hover_border();
+    for entity in changed.iter().chain(released.read()) {
+        let Ok((hovered, pressed, mut background, mut border)) = buttons.get_mut(entity) else {
+            continue;
+        };
+        let (next_background, next_border) = if pressed {
+            (BUTTON_PRESSED_BG, pressed_border())
+        } else if hovered.get() {
+            (BUTTON_HOVER_BG, hover_border())
+        } else {
+            (BUTTON_BG, raised_border())
+        };
+        background.set_if_neq(next_background.into());
+        border.set_if_neq(next_border);
+    }
 }
 
-pub fn button_unhovered(
-    mut event: On<Pointer<Out>>,
-    mut buttons: Query<
-        (&mut BackgroundColor, &mut BorderColor),
-        (With<HoverButton>, Without<DisabledButton>),
-    >,
-) {
-    let Ok((mut background, mut border)) = buttons.get_mut(event.entity) else {
-        return;
-    };
-    event.propagate(false);
-    *background = BUTTON_BG.into();
-    *border = raised_border();
-}
-
+/// 主按钮按下时播放反馈音，按压状态由内置 Button 维护。
 pub fn button_pressed(
-    mut event: On<Pointer<Press>>,
-    mut buttons: Query<
-        (&mut BackgroundColor, &mut BorderColor),
-        (With<HoverButton>, Without<DisabledButton>),
-    >,
+    event: On<PointerPress>,
+    buttons: Query<(), (With<HoverButton>, Without<DisabledButton>)>,
     mut sounds: MessageWriter<PlaySound>,
 ) {
-    if event.event.button != PointerButton::Primary {
+    if event.button != PointerButton::Primary || !buttons.contains(event.entity) {
         return;
     }
-    let Ok((mut background, mut border)) = buttons.get_mut(event.entity) else {
-        return;
-    };
-    event.propagate(false);
-    *background = BUTTON_PRESSED_BG.into();
-    *border = pressed_border();
     sounds.write(PlaySound {
         sound: SoundId::SelectionTick,
         position: None,
@@ -231,36 +234,65 @@ pub fn button_pressed(
     });
 }
 
-pub fn button_released(
-    mut event: On<Pointer<Release>>,
-    mut buttons: Query<
-        (&mut BackgroundColor, &mut BorderColor),
-        (With<HoverButton>, Without<DisabledButton>),
-    >,
-) {
-    if event.event.button != PointerButton::Primary {
-        return;
-    }
-    let Ok((mut background, mut border)) = buttons.get_mut(event.entity) else {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::{
+        backend::HitData,
+        pointer::{Location, PointerId},
+        prelude::{Pointer, PointerCancel},
     };
-    event.propagate(false);
-    *background = BUTTON_HOVER_BG.into();
-    *border = hover_border();
-}
+    use bevy::ui_widgets::ButtonPlugin;
 
-/// 触控被系统取消时恢复按钮外观，避免留下按下态
-pub fn button_cancelled(
-    mut event: On<Pointer<Cancel>>,
-    mut buttons: Query<
-        (&mut BackgroundColor, &mut BorderColor),
-        (With<HoverButton>, Without<DisabledButton>),
-    >,
-) {
-    let Ok((mut background, mut border)) = buttons.get_mut(event.entity) else {
-        return;
-    };
-    event.propagate(false);
-    *background = BUTTON_BG.into();
-    *border = raised_border();
+    /// 原生取消事件恢复按钮外观，空闲帧不再触发布局或样式变化。
+    #[test]
+    fn native_button_cancel_and_idle_updates() {
+        let mut app = App::new();
+        app.add_plugins(ButtonPlugin)
+            .add_systems(Update, update_button_styles);
+        let button = app.world_mut().spawn(menu_button(34.0)).id();
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: NormalizedRenderTarget::None {
+                    width: 100,
+                    height: 100,
+                },
+                position: Vec2::ZERO,
+            },
+        );
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        app.update();
+        app.world_mut().trigger(PointerPress {
+            entity: button,
+            pointer: pointer.clone(),
+            button: PointerButton::Primary,
+            hit: hit.clone(),
+            count: 1,
+        });
+        app.update();
+        assert!(app.world().entity(button).contains::<Pressed>());
+        assert_eq!(
+            app.world().get::<BackgroundColor>(button).unwrap().0,
+            BUTTON_PRESSED_BG
+        );
+        app.world_mut().trigger(PointerCancel {
+            entity: button,
+            pointer,
+            hit,
+        });
+        app.update();
+        assert!(!app.world().entity(button).contains::<Pressed>());
+        assert_eq!(
+            app.world().get::<BackgroundColor>(button).unwrap().0,
+            BUTTON_BG
+        );
+        app.world_mut().clear_trackers();
+        app.update();
+        let entity = app.world().entity(button);
+        assert!(!entity.get_ref::<BackgroundColor>().unwrap().is_changed());
+        assert!(!entity.get_ref::<BorderColor>().unwrap().is_changed());
+        assert!(!entity.get_ref::<Node>().unwrap().is_changed());
+    }
 }

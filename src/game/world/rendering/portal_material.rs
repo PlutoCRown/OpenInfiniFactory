@@ -60,7 +60,7 @@ pub struct TeleportPortalVisual {
 
 impl Material for PortalMaterial {
     fn fragment_shader() -> ShaderRef {
-        "shaders/portal_material.wgsl".into()
+        "shaders/portal_material.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

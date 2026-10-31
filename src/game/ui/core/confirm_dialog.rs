@@ -1,5 +1,6 @@
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 
 use crate::game::ui::components::{
     STATUS_TEXT, auto_width_button, flex_row_auto, panel_bundle_auto, panel_content,
@@ -152,7 +153,7 @@ pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands) -> Entity {
 }
 
 pub fn emit_confirm_dialog_actions(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     host: Res<UiHost>,
     mut actions: MessageWriter<UiAction>,
     buttons: Query<&ConfirmButtonId>,

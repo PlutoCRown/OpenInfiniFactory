@@ -1,11 +1,12 @@
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 
 use crate::game::blocks::{
     BlockKind, MaterialBlockId, PaintMaterialId, StampMaterialId, material_def, paint_def,
     stamp_def,
 };
 use crate::game::state::UiPanelId;
-use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{
     BUTTON_BG, BUTTON_PRESSED_BG, default_button_size, default_font_size, hover_border,
     inset_border, localized_text, menu_button, raised_border, styled_button, text,
@@ -18,7 +19,7 @@ use crate::game::world::rendering::BlockIconAssets;
 
 use super::OpenBlockPanelDropdown;
 
-/// 材料图标凹槽：面板当前格与悬浮选项共用，靠 Interaction 刷 hover，不挂 HoverButton
+/// 材料图标凹槽：面板当前格与悬浮选项共用，靠 Hovered 刷 hover，不挂 HoverButton
 #[derive(Component, Clone, Copy)]
 pub struct MaterialIconSlot;
 
@@ -107,6 +108,7 @@ pub fn spawn_facing_radio_row<A, T>(
                 // 不用 HoverButton：选中态由 sync_facing_radio_buttons 每帧刷
                 row.spawn((
                     Button,
+                    bevy::picking::hover::Hovered::default(),
                     Node {
                         width: Val::Auto,
                         height: Val::Px(default_button_size(32.0)),
@@ -462,6 +464,7 @@ fn material_slot_button() -> impl Bundle {
     const SLOT_BORDER: f32 = 3.0;
     (
         Button,
+        bevy::picking::hover::Hovered::default(),
         MaterialIconSlot,
         Node {
             width: Val::Px(default_button_size(54.0)),
@@ -501,13 +504,12 @@ fn material_icon_node() -> impl Bundle {
 
 /// 材料凹槽悬停：亮一点背景 + hover 边框，移出恢复凹槽；Blocked 保持暗色
 pub fn update_material_slot_hover(
-    ui_context: UiContext,
     mut slots: Query<
-        (&Interaction, &mut BackgroundColor, &mut BorderColor),
+        (&Hovered, &mut BackgroundColor, &mut BorderColor),
         (
             With<MaterialIconSlot>,
             Without<MaterialIconSlotBlocked>,
-            Changed<Interaction>,
+            Changed<Hovered>,
         ),
     >,
     mut blocked: Query<
@@ -515,9 +517,8 @@ pub fn update_material_slot_hover(
         (With<MaterialIconSlot>, With<MaterialIconSlotBlocked>),
     >,
 ) {
-    let _ui_scope = ui_context.enter();
     for (interaction, mut background, mut border) in &mut slots {
-        let hovered = *interaction == Interaction::Hovered;
+        let hovered = interaction.get();
         *background = if hovered {
             Color::srgb(0.32, 0.31, 0.31).into()
         } else {
@@ -530,8 +531,8 @@ pub fn update_material_slot_hover(
         };
     }
     for (mut background, mut border) in &mut blocked {
-        *background = Color::srgb(0.14, 0.14, 0.14).into();
-        *border = inset_border();
+        background.set_if_neq(Color::srgb(0.14, 0.14, 0.14).into());
+        border.set_if_neq(inset_border());
     }
 }
 

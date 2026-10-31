@@ -1,4 +1,6 @@
+use crate::game::ui::components::HorizontalWheelScroll;
 use bevy::prelude::*;
+use bevy::ui_widgets::ScrollArea;
 
 use crate::game::ui::components::{
     BUTTON_BG, PanelOptions, UiIconAssets, button_border, button_shadow, default_button_size,
@@ -10,9 +12,8 @@ use crate::game::ui::core::StartMenuPage;
 use super::super::types::{
     LocalizedText, PanelVisibility, SaveListAction, SaveListCloseButton, SaveListCoverHost,
     SaveListCoverImage, SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint,
-    SaveListPanel, SaveListPuzzleRows, SaveListPuzzleScroll, SaveListRowKind, SaveListRowMeta,
-    SaveListRowName, SaveListSaveRow, SaveListSolutionRows, SaveListSolutionScroll,
-    SaveListSolutionSection, SaveListTitleText,
+    SaveListPanel, SaveListPuzzleRows, SaveListRowKind, SaveListRowMeta, SaveListRowName,
+    SaveListSaveRow, SaveListSolutionRows, SaveListSolutionSection, SaveListTitleText,
 };
 
 /// 相对窗口逻辑像素的外边距（尽量贴边，给封面更多空间）
@@ -182,14 +183,11 @@ fn spawn_puzzle_column(body: &mut ChildSpawnerCommands, heading: String, width_f
                 flex_grow: 1.0,
                 min_height: Val::Px(0.0),
                 position_type: PositionType::Relative,
-                overflow: Overflow::clip(),
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
             BackgroundColor(Color::NONE),
-            SaveListPuzzleScroll {
-                offset: 0.0,
-                max_offset: 0.0,
-            },
+            ScrollArea,
             Pickable {
                 should_block_lower: true,
                 is_hoverable: true,
@@ -199,9 +197,6 @@ fn spawn_puzzle_column(body: &mut ChildSpawnerCommands, heading: String, width_f
             viewport.spawn((
                 transparent_node(Node {
                     width: Val::Percent(100.0),
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    top: Val::Px(0.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(6.0),
                     flex_shrink: 0.0,
@@ -256,16 +251,13 @@ fn spawn_right_column(
                     Node {
                         width: Val::Percent(100.0),
                         height: Val::Px(solution_strip_h),
-                        overflow: Overflow::clip(),
+                        overflow: Overflow::scroll_x(),
                         position_type: PositionType::Relative,
                         flex_shrink: 0.0,
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.18)),
-                    SaveListSolutionScroll {
-                        offset: 0.0,
-                        max_offset: 0.0,
-                    },
+                    HorizontalWheelScroll,
                     Pickable {
                         should_block_lower: true,
                         is_hoverable: true,
@@ -275,9 +267,7 @@ fn spawn_right_column(
                     viewport.spawn((
                         Node {
                             height: Val::Percent(100.0),
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
+                            flex_shrink: 0.0,
                             flex_direction: FlexDirection::Row,
                             column_gap: Val::Px(8.0),
                             padding: UiRect::all(Val::Px(SOLUTION_STRIP_PAD)),

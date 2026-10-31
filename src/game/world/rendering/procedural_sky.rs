@@ -17,7 +17,7 @@ use bevy::render::{
         *,
     },
     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
-    view::{ViewDepthTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
+    view::{ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 
 use super::lighting::resolved_sun_direction;
@@ -25,6 +25,7 @@ use crate::shared::save::PuzzleLighting;
 
 /// 随相机提取到渲染世界的太阳、曝光和连续动画时间。
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
+#[extract_app(RenderApp)]
 pub(super) struct ProceduralSky {
     pub sun_dir: Vec3,
     exposure: f32,
@@ -212,13 +213,13 @@ fn prepare_sky_pipeline(
         (
             "sky_clouds",
             &cloud_layout,
-            "shaders/sky_material.wgsl",
+            "shaders/sky_material.wesl",
             None,
         ),
         (
             "sky_composite",
             &composite_layout,
-            "shaders/sky_composite.wgsl",
+            "shaders/sky_composite.wesl",
             Some(DepthStencilState {
                 format: CORE_3D_DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
@@ -278,7 +279,7 @@ struct SkyTargetCache {
 fn render_procedural_sky(
     view: ViewQuery<(
         &ViewTarget,
-        &ViewDepthTexture,
+        &ViewDepthStencilTexture,
         &ViewUniformOffset,
         &DynamicUniformIndex<ProceduralSky>,
     )>,

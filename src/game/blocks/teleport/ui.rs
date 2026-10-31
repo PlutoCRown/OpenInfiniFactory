@@ -1,5 +1,6 @@
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 
 use super::TeleportBlock;
 use super::prompt::open_teleport_rename_prompt;
@@ -211,7 +212,7 @@ fn spawn_rename_icon_button(parent: &mut ChildSpawnerCommands) {
 }
 
 fn on_click(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
     mut pending_rename: ResMut<PendingTeleportRename>,

@@ -1,5 +1,6 @@
 use crate::shared::config::GameConfig;
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 
 use crate::game::blocks::BlockPresent;
 
@@ -37,6 +38,7 @@ pub(super) fn spawn_slot(parent: &mut ChildSpawnerCommands, area: SlotArea, inde
     parent
         .spawn((
             Button,
+            bevy::picking::hover::Hovered::default(),
             Node {
                 width: Val::Px(default_button_size(54.0)),
                 height: Val::Px(default_button_size(54.0)),

@@ -47,7 +47,7 @@ pub struct GoalGhostMaterial {
 
 impl Material for GoalGhostMaterial {
     fn fragment_shader() -> ShaderRef {
-        "shaders/goal_ghost_material.wgsl".into()
+        "shaders/goal_ghost_material.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

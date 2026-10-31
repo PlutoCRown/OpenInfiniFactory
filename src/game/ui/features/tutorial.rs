@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
 use crate::game::ui::components::{
@@ -94,10 +94,10 @@ impl Plugin for TutorialPlugin {
         app.init_resource::<TutorialCatalog>()
             .add_message::<TutorialIntent>()
             .add_observer(
-                |mut click: On<Pointer<Click>>,
+                |mut click: On<PointerClick>,
                  buttons: Query<&TutorialButton>,
                  mut intents: MessageWriter<TutorialIntent>| {
-                    if click.event.button != bevy::picking::pointer::PointerButton::Primary {
+                    if click.button != bevy::picking::pointer::PointerButton::Primary {
                         return;
                     }
                     let Ok(button) = buttons.get(click.entity) else {

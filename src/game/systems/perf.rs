@@ -334,8 +334,8 @@ impl Plugin for PerfPlugin {
                 PostUpdate,
                 perf_mark_post_ui_post
                     .in_set(PerfScope::PostUiPost)
-                    .after(UiSystems::PostLayout)
-                    .before(TransformSystems::Propagate),
+                    // 内置菜单依赖可见性传播，此统计点只等待 UI 完成。
+                    .after(UiSystems::PostLayout),
             )
             .add_systems(
                 PostUpdate,

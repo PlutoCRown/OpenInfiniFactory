@@ -1,23 +1,24 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageFormat, ImageType};
-use bevy::input::mouse::MouseWheel;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, block_on, futures_lite::future};
+use bevy::ui::Pressed;
+use bevy::ui_widgets::Button;
 
 use crate::game::state::GameMode;
 use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{
-    BUTTON_BG, BUTTON_HOVER_BG, DisabledButton, disabled_border, hover_border, pressed_border,
-    raised_border,
+    BUTTON_BG, BUTTON_HOVER_BG, BUTTON_PRESSED_BG, DisabledButton, disabled_border, hover_border,
+    pressed_border, raised_border,
 };
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::screens::{spawn_save_puzzle_row, spawn_save_solution_card};
 use crate::game::ui::types::{
     SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
     SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPuzzleRows,
-    SaveListPuzzleScroll, SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName,
-    SaveListSaveRow, SaveListSolutionRows, SaveListSolutionScroll, SaveListSolutionSection,
-    SaveListTitleText, UiHoverState,
+    SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName, SaveListSaveRow,
+    SaveListSolutionRows, SaveListSolutionSection, SaveListTitleText,
 };
 use crate::shared::save::{SaveKind, SaveSlot, SaveState, read_cover_png};
 
@@ -294,57 +295,16 @@ pub fn update_save_list_cover(
         } else {
             (host_h * img_aspect, host_h)
         };
-        node.width = Val::Px(w);
-        node.height = Val::Px(h);
-        node.left = Val::Px((host_w - w) * 0.5);
-        node.top = Val::Px((host_h - h) * 0.5);
-        node.position_type = PositionType::Absolute;
+        let next = Node {
+            width: Val::Px(w),
+            height: Val::Px(h),
+            left: Val::Px((host_w - w) * 0.5),
+            top: Val::Px((host_h - h) * 0.5),
+            position_type: PositionType::Absolute,
+            ..node.clone()
+        };
+        node.set_if_neq(next);
     }
-}
-
-/// 谜题纵滑 + 方案横滑
-pub fn update_save_list_scroll(
-    mode: Res<State<GameMode>>,
-    navigation: Res<UiNavigation>,
-    hover: Res<UiHoverState>,
-    children_query: Query<&Children>,
-    parents: Query<&ChildOf>,
-    mut mouse_wheel: MessageReader<MouseWheel>,
-    mut puzzle_scroll: Query<(Entity, &mut SaveListPuzzleScroll, &ComputedNode, &Children)>,
-    mut puzzle_content: Query<&mut Node, (With<SaveListPuzzleRows>, Without<SaveListSolutionRows>)>,
-    mut solution_scroll: Query<(
-        Entity,
-        &mut SaveListSolutionScroll,
-        &ComputedNode,
-        &Children,
-    )>,
-    mut solution_content: Query<
-        &mut Node,
-        (With<SaveListSolutionRows>, Without<SaveListPuzzleRows>),
-    >,
-) {
-    if !save_list_visible(&mode, &navigation) {
-        mouse_wheel.clear();
-        return;
-    }
-
-    let wheel: f32 = mouse_wheel.read().map(|e| e.y).sum();
-    update_puzzle_vscroll(
-        wheel,
-        &mut puzzle_scroll,
-        &mut puzzle_content,
-        hover.entity,
-        &children_query,
-        &parents,
-    );
-    update_solution_hscroll(
-        wheel,
-        &mut solution_scroll,
-        &mut solution_content,
-        hover.entity,
-        &children_query,
-        &parents,
-    );
 }
 
 /// 刷新按钮样式与文案，并同步 Free/Puzzle 区域显隐
@@ -353,7 +313,6 @@ pub fn update_save_list_styles(
     mode: Res<State<GameMode>>,
     navigation: Res<UiNavigation>,
     save_state: Res<SaveState>,
-    hover: Res<UiHoverState>,
     mut render_state: ResMut<SaveListRenderState>,
     mut commands: Commands,
     mut texts: Query<&mut Text, (Without<SaveListTitleText>, Without<SaveListFavoriteStar>)>,
@@ -366,6 +325,8 @@ pub fn update_save_list_styles(
         (
             Entity,
             &SaveListAction,
+            Ref<Hovered>,
+            Has<Pressed>,
             &Children,
             &mut BackgroundColor,
             &mut BorderColor,
@@ -401,8 +362,12 @@ pub fn update_save_list_styles(
 
     let structure_changed = mode.is_changed() || navigation.is_changed() || save_state.is_changed();
     let paint_labels = structure_changed || locale_changed || render_state.paint_buttons;
-    let style_changed =
-        structure_changed || locale_changed || hover.is_changed() || render_state.paint_buttons;
+    let style_changed = paint_labels
+        || buttons
+            .iter_mut()
+            .any(|(_, _, hovered, _, _, background, border, _, _, _)| {
+                hovered.is_changed() || background.is_changed() || border.is_changed()
+            });
     if !render_state.rows_rebuilt {
         render_state.paint_buttons = false;
     }
@@ -434,12 +399,24 @@ pub fn update_save_list_styles(
     let ctx = SaveListViewCtx {
         save_state: &save_state,
     };
-    let previous_hover = render_state.last_hover;
-    render_state.last_hover = hover.entity;
-    for (entity, action, children, mut background, mut border, mut node, save_row, disabled) in
-        &mut buttons
+    for (
+        entity,
+        action,
+        hovered,
+        pressed,
+        children,
+        mut background,
+        mut border,
+        mut node,
+        save_row,
+        disabled,
+    ) in &mut buttons
     {
-        if !paint_labels && Some(entity) != hover.entity && Some(entity) != previous_hover {
+        if !paint_labels
+            && !hovered.is_changed()
+            && !background.is_changed()
+            && !border.is_changed()
+        {
             continue;
         }
         let view = action.button_view(&ctx);
@@ -450,7 +427,7 @@ pub fn update_save_list_styles(
         } else if node.display == Display::None {
             node.display = Display::Flex;
         }
-        let hovered = view.enabled && hover.entity == Some(entity);
+        let hovered = view.enabled && hovered.get();
 
         if save_row.is_some() {
             *background = if view.selected {
@@ -464,6 +441,8 @@ pub fn update_save_list_styles(
         } else {
             *background = if view.enabled && view.selected {
                 Color::srgba(0.22, 0.35, 0.32, 0.96).into()
+            } else if view.enabled && pressed {
+                BUTTON_PRESSED_BG.into()
             } else if hovered {
                 BUTTON_HOVER_BG.into()
             } else if view.enabled {
@@ -471,7 +450,7 @@ pub fn update_save_list_styles(
             } else {
                 Color::srgba(0.12, 0.12, 0.13, 0.82).into()
             };
-            *border = if view.selected {
+            *border = if view.selected || (view.enabled && pressed) {
                 pressed_border()
             } else if hovered {
                 hover_border()
@@ -545,114 +524,6 @@ pub fn update_save_list_styles(
                 }
             }
         }
-    }
-}
-
-fn update_puzzle_vscroll(
-    wheel: f32,
-    puzzle_scroll: &mut Query<(Entity, &mut SaveListPuzzleScroll, &ComputedNode, &Children)>,
-    puzzle_content: &mut Query<
-        &mut Node,
-        (With<SaveListPuzzleRows>, Without<SaveListSolutionRows>),
-    >,
-    hover_entity: Option<Entity>,
-    children_query: &Query<&Children>,
-    parents: &Query<&ChildOf>,
-) {
-    for (scroll_entity, mut scroll, host, children) in puzzle_scroll.iter_mut() {
-        let Some(content_entity) = children
-            .iter()
-            .find(|child| puzzle_content.get(*child).is_ok())
-        else {
-            continue;
-        };
-        let Ok(mut content) = puzzle_content.get_mut(content_entity) else {
-            continue;
-        };
-        let row_count = children_query
-            .get(content_entity)
-            .map(|c| c.len())
-            .unwrap_or(0) as f32;
-        let content_h = row_count * 47.0 + 8.0;
-        let host_h = if host.is_empty() {
-            0.0
-        } else {
-            host.size().y * host.inverse_scale_factor()
-        };
-        scroll.max_offset = (content_h - host_h).max(0.0);
-        let over = hover_entity.is_some_and(|entity| is_descendant(entity, scroll_entity, parents));
-        if wheel.abs() > f32::EPSILON && over {
-            scroll.offset = (scroll.offset - wheel * 32.0).clamp(0.0, scroll.max_offset);
-        } else {
-            scroll.offset = scroll.offset.clamp(0.0, scroll.max_offset);
-        }
-        let next = Val::Px(-scroll.offset);
-        if content.top != next {
-            content.top = next;
-        }
-    }
-}
-
-fn update_solution_hscroll(
-    wheel: f32,
-    solution_scroll: &mut Query<(
-        Entity,
-        &mut SaveListSolutionScroll,
-        &ComputedNode,
-        &Children,
-    )>,
-    solution_content: &mut Query<
-        &mut Node,
-        (With<SaveListSolutionRows>, Without<SaveListPuzzleRows>),
-    >,
-    hover_entity: Option<Entity>,
-    children_query: &Query<&Children>,
-    parents: &Query<&ChildOf>,
-) {
-    for (scroll_entity, mut scroll, host, children) in solution_scroll.iter_mut() {
-        let Some(content_entity) = children
-            .iter()
-            .find(|child| solution_content.get(*child).is_ok())
-        else {
-            continue;
-        };
-        let Ok(mut content) = solution_content.get_mut(content_entity) else {
-            continue;
-        };
-        let card_count = children_query
-            .get(content_entity)
-            .map(|c| c.len())
-            .unwrap_or(0) as f32;
-        let content_w = card_count * 148.0 + 12.0;
-        let host_w = if host.is_empty() {
-            0.0
-        } else {
-            host.size().x * host.inverse_scale_factor()
-        };
-        scroll.max_offset = (content_w - host_w).max(0.0);
-        let over = hover_entity.is_some_and(|entity| is_descendant(entity, scroll_entity, parents));
-        if wheel.abs() > f32::EPSILON && over {
-            scroll.offset = (scroll.offset - wheel * 40.0).clamp(0.0, scroll.max_offset);
-        } else {
-            scroll.offset = scroll.offset.clamp(0.0, scroll.max_offset);
-        }
-        let next = Val::Px(-scroll.offset);
-        if content.left != next {
-            content.left = next;
-        }
-    }
-}
-
-fn is_descendant(entity: Entity, ancestor: Entity, parents: &Query<&ChildOf>) -> bool {
-    let mut current = entity;
-    loop {
-        if current == ancestor {
-            return true;
-        }
-        let Ok(parent) = parents.get(current) else {
-            return false;
-        };
-        current = parent.parent();
     }
 }
 

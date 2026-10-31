@@ -1,10 +1,10 @@
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input_focus::{FocusCause, InputFocus};
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle, TextEdit};
-use bevy::ui::widget::TextScroll;
+use bevy::ui_widgets::TextInput;
 use bevy::window::PrimaryWindow;
 
 use crate::game::ui::components::{
@@ -145,7 +145,7 @@ pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
                                 visible_lines: Some(1.0),
                                 ..EditableText::new("")
                             },
-                            TextScroll::default(),
+                            TextInput,
                             TextFont {
                                 font_size: default_font_size(16.0),
                                 ..default()
@@ -187,7 +187,7 @@ fn input_value(inputs: &Query<&EditableText, With<TextPromptInput>>, fallback: &
 }
 
 pub fn emit_text_prompt_actions(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     prompt: Res<TextPromptState>,
     host: Res<UiHost>,
     mut actions: MessageWriter<UiAction>,

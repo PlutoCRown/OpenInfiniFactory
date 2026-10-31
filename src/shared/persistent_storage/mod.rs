@@ -69,6 +69,17 @@ pub fn write_save_bytes(save_name: &str, file: &str, value: &[u8]) -> bool {
     true
 }
 
+/// 删除单个存档附件；内存镜像和各平台落盘队列同步更新。
+pub fn remove_save_file(save_name: &str, file: &str) {
+    let key = save_file_key(save_name, file);
+    let mut vault = lock_vault();
+    if vault.entries.remove(&key).is_some() {
+        vault
+            .persist_queue
+            .push_back(vault::PersistOp::Remove { key });
+    }
+}
+
 pub fn read_save_text(save_name: &str, file: &str) -> Option<String> {
     lock_vault().get_text(&save_file_key(save_name, file))
 }

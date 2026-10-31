@@ -246,8 +246,12 @@ fn write_save(slot: &SaveSlot, mut save: SaveFile) -> bool {
     if !persistent_storage::write_save_bytes(&path, BLOCKS_FILE, &blocks) {
         return false;
     }
-    // 谜题存档：缺省时填入默认天空盒
-    ensure_default_skybox_for_puzzle(&slot.puzzle);
+    // 只为新建的顶层存档补默认图，已有存档清空天空盒后不得在普通保存时复原。
+    if existing.is_none() && slot.kind() != SaveKind::Solution
+        && persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_none()
+    {
+        persistent_storage::write_save_bytes(&path, SKYBOX_FILE, DEFAULT_SKYBOX_PNG);
+    }
     true
 }
 
@@ -376,17 +380,6 @@ fn kelvin_to_srgb(kelvin: f32) -> [f32; 3] {
         (r, g, b)
     };
     [(r / 255.0) as f32, (g / 255.0) as f32, (b / 255.0) as f32]
-}
-
-/// 谜题目录尚无 skybox.png 时写入默认图
-fn ensure_default_skybox_for_puzzle(puzzle: &str) {
-    let path = SaveSlot::puzzle(puzzle).storage_path();
-    if persistent_storage::read_save_bytes(&path, SKYBOX_FILE).is_some() {
-        return;
-    }
-    if !persistent_storage::write_save_bytes(&path, SKYBOX_FILE, DEFAULT_SKYBOX_PNG) {
-        warn!("failed to write default {SKYBOX_FILE} for puzzle `{puzzle}`");
-    }
 }
 
 fn read_save(slot: &SaveSlot) -> Option<SaveFile> {

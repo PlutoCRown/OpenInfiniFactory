@@ -3,11 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::camera::{Hdr, RenderTarget, ScalingMode};
-use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::ecs::system::SystemParam;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::render::render_resource::Extent3d;
+use bevy::render::view::{DebandDither, Tonemapping};
 use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
 use serde::Deserialize;

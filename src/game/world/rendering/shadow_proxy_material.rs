@@ -12,7 +12,7 @@ pub struct ShadowProxyMaterial {}
 
 impl Material for ShadowProxyMaterial {
     fn fragment_shader() -> ShaderRef {
-        "shaders/shadow_proxy_material.wgsl".into()
+        "shaders/shadow_proxy_material.wesl".into()
     }
 
     fn enable_prepass() -> bool {

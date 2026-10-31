@@ -1,32 +1,35 @@
 use bevy::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc::Receiver};
 
 use crate::game::blocks::BlockKind;
-use crate::shared::save::{FactoryBlockFilterMode, SaveSettingsData, SaveSlot};
+use crate::shared::save::{SaveSettingsData, SaveSlot};
 
-/// 存档设置页中的可点击动作。
+/// 存档设置表单的局部操作，只有 Save 会提交草稿。
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSettingsAction {
-    EditLightDirection,
-    EditLightIntensity,
     CaptureLightDirection,
-    EditSolutionSpawn,
     CaptureSolutionSpawn,
-    SetFactoryFilterMode(FactoryBlockFilterMode),
-    OpenFactoryPicker,
-    CloseFactoryPicker,
+    ToggleFactoryFilterMode,
     ToggleFactoryBlock(BlockKind),
     UploadSkybox,
+    ClearSkybox,
+    Save,
 }
 
-/// 存档设置页的运行时状态；只在面板打开期间由 UI 维护。
+/// 文件选择器异步返回选中文件、取消或错误，不持有存档写入权限。
+pub type SkyboxSelection = Result<Option<Vec<u8>>, String>;
+
+/// 当前面板独有的草稿，重新打开时丢弃未保存修改和旧文件选择结果。
 #[derive(Resource, Default)]
 pub struct SaveSettingsUiState {
     pub slot: Option<SaveSlot>,
     pub data: SaveSettingsData,
     pub skybox_bytes: Option<Arc<[u8]>>,
+    pub skybox_dirty: bool,
     pub edit_mode: bool,
-    pub picker_open: bool,
+    pub file_picker: Option<Mutex<Receiver<SkyboxSelection>>>,
+    pub status: String,
+    pub status_error: bool,
 }
 
 /// 天空盒预览图片的内容身份与已解码资源。

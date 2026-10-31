@@ -1,12 +1,12 @@
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::{Hdr, RenderTarget};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
-use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::ShadowFilteringMethod;
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
+use bevy::render::view::{DebandDither, Tonemapping};
 use bevy::window::PrimaryWindow;
 
 use crate::game::player::controller::{EYE_HEIGHT, FlyCamera};

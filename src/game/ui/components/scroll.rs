@@ -1,171 +1,173 @@
-use bevy::input::mouse::MouseWheel;
+use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::prelude::*;
+use bevy::ui_widgets::{ScrollArea, Slider, TextInput};
 
-/// 滚动容器状态
+/// 横向列表把普通鼠标滚轮映射到横轴，布局和裁剪仍由 Bevy 负责。
 #[derive(Component)]
-pub struct ScrollContainer {
-    pub offset: f32,
-    pub max_offset: f32,
-}
+#[require(ScrollPosition)]
+pub struct HorizontalWheelScroll;
 
-/// 滚动内容标记（通过改 top 实现滚动）
-#[derive(Component)]
-pub struct ScrollContent;
-
-/// 占满父级剩余高度的滚动容器（设置三 Tab 等）
-pub fn scroll_container() -> (impl Bundle, ScrollContainer) {
+/// 占满父级剩余高度的原生纵向滚动容器。
+pub fn scroll_container() -> impl Bundle {
     (
-        (
-            Node {
-                width: Val::Percent(100.0),
-                flex_grow: 1.0,
-                flex_shrink: 1.0,
-                min_height: Val::Px(0.0),
-                position_type: PositionType::Relative,
-                overflow: Overflow::clip_y(),
-                ..default()
-            },
-            BackgroundColor(Color::NONE),
-            Pickable {
-                should_block_lower: true,
-                is_hoverable: true,
-            },
-        ),
-        ScrollContainer {
-            offset: 0.0,
-            max_offset: 0.0,
-        },
-    )
-}
-
-/// 滚动内容列
-pub fn scroll_content(horizontal_padding: f32) -> impl Bundle {
-    (
-        ScrollContent,
         Node {
             width: Val::Percent(100.0),
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
-            padding: UiRect::horizontal(Val::Px(horizontal_padding)),
-            flex_shrink: 0.0,
-            // Bevy 0.19.0：Visible 祖先会截断 clip_check，必须非 Visible 才能走到容器裁剪
-            overflow: Overflow::clip(),
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            min_height: Val::Px(0.0),
+            overflow: Overflow::scroll_y(),
             ..default()
         },
-        BackgroundColor(Color::NONE),
+        ScrollArea,
     )
 }
 
-/// 滚轮驱动滚动偏移；fill 容器以实际布局高度为视口
-pub fn update_scroll_containers(
-    mut mouse_wheel: MessageReader<MouseWheel>,
-    ui_scale: Res<UiScale>,
-    mut containers: Query<(&mut ScrollContainer, &Children, &ComputedNode), Without<ScrollContent>>,
-    mut contents: Query<
-        (&mut Node, &ComputedNode),
-        (With<ScrollContent>, Without<ScrollContainer>),
-    >,
-) {
-    if containers.is_empty() {
-        mouse_wheel.clear();
-        return;
-    }
-    let wheel_delta: f32 = mouse_wheel.read().map(|event| event.y).sum();
-    let scale = ui_scale.0.max(0.01);
-
-    for (mut container, children, node) in &mut containers {
-        if node.is_empty() {
-            continue;
-        }
-        let Some(child) = children.iter().find(|child| contents.get(*child).is_ok()) else {
-            continue;
-        };
-        let Ok((mut content_style, content_node)) = contents.get_mut(child) else {
-            continue;
-        };
-
-        let inv = content_node.inverse_scale_factor();
-        let content_ui = content_node.size().y * inv / scale;
-        // 视口高度：用容器自己 layout 后的高度，避免写死 chrome 比面板还高
-        let height_ui = (node.size().y * node.inverse_scale_factor() / scale).max(1.0);
-
-        container.max_offset = (content_ui - height_ui).max(0.0);
-        if wheel_delta.abs() > f32::EPSILON {
-            container.offset =
-                (container.offset - wheel_delta * 32.0).clamp(0.0, container.max_offset);
-        } else {
-            container.offset = container.offset.clamp(0.0, container.max_offset);
-        }
-        let next_top = Val::Px(-container.offset);
-        if content_style.top != next_top {
-            content_style.top = next_top;
-        }
+/// 普通文档流中的滚动内容列，内容尺寸由布局引擎计算。
+pub fn scroll_content(horizontal_padding: f32) -> impl Bundle {
+    Node {
+        width: Val::Percent(100.0),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(8.0),
+        padding: UiRect::horizontal(Val::Px(horizontal_padding)),
+        flex_shrink: 0.0,
+        ..default()
     }
 }
 
-/// 触控/鼠标拖动滚动（拖滑条时不滚动，避免抢走控件操作）
-pub fn scroll_dragged(
-    mut drag: On<Pointer<Drag>>,
-    mut containers: Query<&mut ScrollContainer>,
-    parents: Query<&ChildOf>,
-    sliders: Query<(), With<bevy::ui_widgets::Slider>>,
-    ui_scale: Res<UiScale>,
-    mut contents: Query<&mut Node, With<ScrollContent>>,
-    children: Query<&Children>,
+/// 横向列表同时支持触控板横滑与鼠标纵向滚轮。
+pub fn horizontal_scroll(
+    mut event: On<PointerScroll>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+    mut areas: Query<(&ComputedNode, &mut ScrollPosition), With<HorizontalWheelScroll>>,
 ) {
-    if drag.event.button != PointerButton::Primary {
+    let Ok((node, mut position)) = areas.get_mut(event.entity) else {
+        return;
+    };
+    let delta = event.to_pixels(&conversion);
+    let max = ((node.content_size().x - node.size().x) * node.inverse_scale_factor()).max(0.0);
+    let next = (position.x - delta.x - delta.y).clamp(0.0, max);
+    if position.x != next {
+        position.x = next;
+    }
+    event.propagate(false);
+}
+
+/// 触控或鼠标拖动原生滚动位置，遇到滑条或文本输入时交给控件处理。
+pub fn scroll_dragged(
+    mut event: On<PointerDrag>,
+    mut areas: Query<(&Node, &ComputedNode, &mut ScrollPosition)>,
+    parents: Query<&ChildOf>,
+    controls: Query<(), Or<(With<Slider>, With<TextInput>)>>,
+    ui_scale: Res<UiScale>,
+) {
+    if event.button != PointerButton::Primary {
         return;
     }
-    let mut entity = drag.entity;
-    let container_entity = loop {
-        if sliders.contains(entity) {
+    let mut entity = event.entity;
+    loop {
+        if controls.contains(entity) {
             return;
         }
-        if containers.contains(entity) {
-            break entity;
+        if let Ok((node, computed, mut position)) = areas.get_mut(entity) {
+            let max = ((computed.content_size() - computed.size())
+                * computed.inverse_scale_factor())
+            .max(Vec2::ZERO);
+            let delta = event.delta / ui_scale.0.max(0.01);
+            let mut next = position.0;
+            if node.overflow.x == OverflowAxis::Scroll {
+                next.x = (next.x - delta.x).clamp(0.0, max.x);
+            }
+            if node.overflow.y == OverflowAxis::Scroll {
+                next.y = (next.y - delta.y).clamp(0.0, max.y);
+            }
+            if position.0 != next {
+                position.0 = next;
+            }
+            event.propagate(false);
+            return;
         }
         let Ok(parent) = parents.get(entity) else {
             return;
         };
         entity = parent.parent();
-    };
-    let Ok(mut container) = containers.get_mut(container_entity) else {
-        return;
-    };
-    let scale = ui_scale.0.max(0.01);
-    container.offset = (container.offset - drag.delta.y / scale).clamp(0.0, container.max_offset);
-    let Ok(kids) = children.get(container_entity) else {
-        return;
-    };
-    let Some(child) = kids.iter().find(|child| contents.get(*child).is_ok()) else {
-        return;
-    };
-    if let Ok(mut style) = contents.get_mut(child) {
-        style.top = Val::Px(-container.offset);
     }
-    drag.propagate(false);
 }
 
-/// 绕过 Bevy 0.19.0 clip_check_recursive 回归：中间 Visible 祖先会提前返回，滚出视口仍挡上方控件
-pub fn fix_scroll_clip_picking(
-    contents: Query<Entity, Added<ScrollContent>>,
-    children: Query<&Children>,
-    mut nodes: Query<&mut Node>,
-) {
-    for root in &contents {
-        let mut stack = vec![root];
-        while let Some(entity) = stack.pop() {
-            if let Ok(mut node) = nodes.get_mut(entity) {
-                if node.overflow.is_visible() {
-                    node.overflow = Overflow::clip();
-                }
-            }
-            if let Ok(kids) = children.get(entity) {
-                stack.extend(kids.iter());
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::input::{mouse::MouseScrollUnit, touch::TouchPhase};
+    use bevy::picking::{
+        backend::HitData,
+        pointer::{Location, PointerId},
+        prelude::Pointer,
+    };
+    use bevy::ui_widgets::ScrollAreaPlugin;
+
+    /// 嵌套内容的滚轮只作用于目标视口，并按实际布局尺寸限制范围。
+    #[test]
+    fn scrolling_targets_one_viewport_and_uses_measured_bounds() {
+        let mut app = App::new();
+        app.init_resource::<MouseScrollPixelsPerLine>()
+            .add_plugins(ScrollAreaPlugin)
+            .add_observer(horizontal_scroll);
+        let vertical = app
+            .world_mut()
+            .spawn((
+                scroll_container(),
+                ComputedNode {
+                    size: Vec2::splat(100.0),
+                    content_size: Vec2::new(100.0, 300.0),
+                    ..default()
+                },
+            ))
+            .id();
+        let child = app.world_mut().spawn(ChildOf(vertical)).id();
+        let other = app.world_mut().spawn(scroll_container()).id();
+        let horizontal = app
+            .world_mut()
+            .spawn((
+                HorizontalWheelScroll,
+                ComputedNode {
+                    size: Vec2::splat(100.0),
+                    content_size: Vec2::new(250.0, 100.0),
+                    ..default()
+                },
+            ))
+            .id();
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: NormalizedRenderTarget::None {
+                    width: 100,
+                    height: 100,
+                },
+                position: Vec2::ZERO,
+            },
+        );
+        // 指针冒泡查询包含 Window，无窗口测试也需注册这个组件。
+        app.world_mut().register_component::<Window>();
+        app.update();
+        for (entity, y) in [(child, -35.0), (horizontal, -500.0)] {
+            app.world_mut().trigger(PointerScroll {
+                entity,
+                pointer: pointer.clone(),
+                unit: MouseScrollUnit::Pixel,
+                x: 0.0,
+                y,
+                hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+                phase: TouchPhase::Moved,
+            });
         }
+        assert_eq!(app.world().get::<ScrollPosition>(vertical).unwrap().y, 35.0);
+        assert_eq!(
+            app.world().get::<ScrollPosition>(other).unwrap().0,
+            Vec2::ZERO
+        );
+        assert_eq!(
+            app.world().get::<ScrollPosition>(horizontal).unwrap().x,
+            150.0
+        );
     }
 }

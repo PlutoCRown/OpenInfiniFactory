@@ -5,15 +5,13 @@ pub use crate::game::block_editing::OpenBlockPanelDropdown;
 pub use crate::game::ui::core::{
     ConfirmButtonId, DropdownSurface, InlineTextEditState, PanelCloseButton, PanelDragState,
     PanelFlowLayout, PanelPosition, PanelTitleBar, PanelTitleText, PanelVisibility, PanelWindow,
-    TextPromptRoot, TextPromptState, UiActionLabel, UiHost, UiHoverState, UiNavigation,
-    UiPanelBinding,
+    TextPromptRoot, TextPromptState, UiActionLabel, UiHost, UiNavigation, UiPanelBinding,
 };
 pub use crate::game::ui::features::save::types::{
     SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
     SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPanel,
-    SaveListPuzzleRows, SaveListPuzzleScroll, SaveListRenderState, SaveListRowKind,
-    SaveListRowMeta, SaveListRowName, SaveListSaveRow, SaveListSolutionRows,
-    SaveListSolutionScroll, SaveListSolutionSection, SaveListTitleText,
+    SaveListPuzzleRows, SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName,
+    SaveListSaveRow, SaveListSolutionRows, SaveListSolutionSection, SaveListTitleText,
 };
 pub use crate::game::ui::features::settings::types::{
     AUDIO_SETTINGS, GAMEPLAY_SETTINGS, GRAPHICS_SETTINGS, OpenSettingsDropdown, PendingKeyBind,

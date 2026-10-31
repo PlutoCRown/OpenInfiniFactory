@@ -1,13 +1,17 @@
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui::Pressed;
+use bevy::ui_widgets::Button;
 use bevy::ui_widgets::{Slider, SliderValue};
 use bevy::window::PrimaryWindow;
 
 use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{
-    BUTTON_BG, BUTTON_HOVER_BG, hover_border, pressed_border, raised_border, ui_logical_bounds,
+    BUTTON_BG, BUTTON_HOVER_BG, BUTTON_PRESSED_BG, hover_border, pressed_border, raised_border,
+    ui_logical_bounds,
 };
 use crate::game::ui::core::runtime::UiNavigation;
-use crate::game::ui::types::{KeyBindingButton, UiHoverState};
+use crate::game::ui::types::KeyBindingButton;
 use crate::shared::config::{ActionKeyName, ConfigChord, ConfigInput, GameConfig};
 
 use super::types::{
@@ -327,78 +331,109 @@ fn dropdown_position(
     Some((left, top, trigger_width))
 }
 
+/// 设置按钮根据业务选择和内置悬停状态定向更新。
 pub fn update_settings_tabs_ui(
     ui_navigation: Res<UiNavigation>,
     settings_tab: Res<SettingsTab>,
     config: Res<GameConfig>,
-    hover: Res<UiHoverState>,
-    mut initialized: Local<bool>,
-    mut last_hover: Local<Option<Entity>>,
     mut tab_buttons: Query<
         (
-            Entity,
             &SettingsAction,
+            Ref<Hovered>,
+            Has<Pressed>,
             &mut BackgroundColor,
             &mut BorderColor,
         ),
         With<Button>,
     >,
-    added: Query<(), Added<SettingsAction>>,
 ) {
     if !ui_navigation.is_settings_open() {
-        *initialized = false;
-        *last_hover = None;
         return;
     }
-
-    let full_refresh = !*initialized
-        || settings_tab.is_changed()
-        || config.is_changed()
-        || ui_navigation.is_changed()
-        || !added.is_empty();
-    if !full_refresh && hover.entity == *last_hover {
-        return;
-    }
-    *initialized = true;
-
-    if full_refresh {
-        for (entity, action, mut background, mut border) in &mut tab_buttons {
-            let selected = action.tab_selected(*settings_tab) || action.radio_selected(&config);
-            let hovered = hover.entity == Some(entity);
-            if selected {
-                *background = Color::srgb(0.56, 0.56, 0.56).into();
-                *border = pressed_border();
-            } else if hovered {
-                *background = BUTTON_HOVER_BG.into();
-                *border = hover_border();
-            } else {
-                *background = BUTTON_BG.into();
-                *border = raised_border();
-            }
-        }
-        *last_hover = hover.entity;
-        return;
-    }
-
-    // 仅鼠标划过变化：只重绘旧/新两个按钮
-    let prev = *last_hover;
-    let next = hover.entity;
-    *last_hover = next;
-    for entity in [prev, next].into_iter().flatten() {
-        let Ok((_, action, mut background, mut border)) = tab_buttons.get_mut(entity) else {
+    let full_refresh =
+        settings_tab.is_changed() || config.is_changed() || ui_navigation.is_changed();
+    for (action, hovered, pressed, mut background, mut border) in &mut tab_buttons {
+        if !full_refresh
+            && !hovered.is_changed()
+            && !background.is_changed()
+            && !border.is_changed()
+        {
             continue;
-        };
-        let selected = action.tab_selected(*settings_tab) || action.radio_selected(&config);
-        let hovered = next == Some(entity);
-        if selected {
-            *background = Color::srgb(0.56, 0.56, 0.56).into();
-            *border = pressed_border();
-        } else if hovered {
-            *background = BUTTON_HOVER_BG.into();
-            *border = hover_border();
-        } else {
-            *background = BUTTON_BG.into();
-            *border = raised_border();
         }
+        let selected = action.tab_selected(*settings_tab) || action.radio_selected(&config);
+        let (next_background, next_border) = if selected {
+            (BUTTON_BG, pressed_border())
+        } else if pressed {
+            (BUTTON_PRESSED_BG, pressed_border())
+        } else if hovered.get() {
+            (BUTTON_HOVER_BG, hover_border())
+        } else {
+            (BUTTON_BG, raised_border())
+        };
+        background.set_if_neq(next_background.into());
+        border.set_if_neq(next_border);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::state::UiPanelId;
+    use crate::game::ui::components::{menu_button, update_button_styles};
+    use crate::game::ui::core::UiPanelContext;
+
+    /// 松开原生按钮后，选中页签保持选中边框，普通按钮恢复悬停外观。
+    #[test]
+    fn release_preserves_selected_tab_style() {
+        let mut app = App::new();
+        let mut navigation = UiNavigation::default();
+        navigation.open(UiPanelId::Settings, UiPanelContext::SettingsFromStartMenu);
+        app.insert_resource(navigation)
+            .init_resource::<SettingsTab>()
+            .init_resource::<GameConfig>()
+            .add_systems(
+                Update,
+                (update_button_styles, update_settings_tabs_ui).chain(),
+            );
+        let selected = app
+            .world_mut()
+            .spawn((menu_button(34.0), SettingsAction::TabGameplay))
+            .insert(Hovered(true))
+            .id();
+        let normal = app
+            .world_mut()
+            .spawn((menu_button(34.0), SettingsAction::ResetDefaults))
+            .insert(Hovered(true))
+            .id();
+        app.update();
+        for entity in [selected, normal] {
+            app.world_mut().entity_mut(entity).insert(Pressed);
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<BackgroundColor>(normal).unwrap().0,
+            BUTTON_PRESSED_BG
+        );
+        for entity in [selected, normal] {
+            app.world_mut().entity_mut(entity).remove::<Pressed>();
+        }
+        app.update();
+        assert_eq!(
+            *app.world().get::<BorderColor>(selected).unwrap(),
+            pressed_border()
+        );
+        assert_eq!(
+            *app.world().get::<BorderColor>(normal).unwrap(),
+            hover_border()
+        );
+        app.world_mut().clear_trackers();
+        app.update();
+        assert!(
+            !app.world()
+                .entity(selected)
+                .get_ref::<BorderColor>()
+                .unwrap()
+                .is_changed()
+        );
     }
 }

@@ -1,7 +1,5 @@
 // UI 字体资源与字体应用系统。
 mod font;
-// UI 指针悬停状态系统。
-mod hover;
 // 游戏内 HUD 显示系统。
 mod hud;
 // UI 通用图标加载系统。
@@ -14,7 +12,6 @@ mod panels;
 mod status;
 
 pub use font::{UiFont, apply_ui_font, load_ui_font};
-pub use hover::{ui_hovered, ui_unhovered};
 pub use hud::update_hud_visibility;
 pub use icons::load_ui_icons;
 pub use localized::update_localized_ui;

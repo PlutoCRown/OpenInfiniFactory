@@ -40,6 +40,7 @@ const FRAME_FAILED: u8 = 4;
 
 /// 相机本次世界的回执；旧 GPU 回调只持有旧 Arc，不会放行新世界。
 #[derive(Component, Clone, Default, ExtractComponent)]
+#[extract_app(RenderApp)]
 pub struct SceneFrameReady {
     status: Arc<AtomicU8>,
     assets: Arc<SceneFrameAssets>,

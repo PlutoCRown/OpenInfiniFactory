@@ -1,6 +1,6 @@
 // 全分辨率天空背景与线性云重建；深度为零的全屏三角形只填充远平面。
-#import bevy_render::view::View
-#import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
+import bevy_render::view::View;
+import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 // 与云通道共用相机和线性太阳参数。
 struct SkyUniform {

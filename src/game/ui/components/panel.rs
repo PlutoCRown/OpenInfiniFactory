@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 
 use super::super::types::{
     LocalizedText, PanelCloseButton, PanelFlowLayout, PanelPosition, PanelTitleBar, PanelTitleText,
@@ -209,6 +210,7 @@ pub fn panel_bundle(width_px: f32) -> impl Bundle {
     )
 }
 
+/// 组合自适应内容的面板，绝对布局使用中心锚点定位。
 fn panel_window_bundle(
     width: Val,
     height: Val,
@@ -227,15 +229,17 @@ fn panel_window_bundle(
             } else {
                 PositionType::Relative
             },
-            left: Val::Auto,
-            right: Val::Auto,
-            top: Val::Auto,
-            bottom: Val::Auto,
-            margin: if absolute {
-                UiRect::all(Val::Auto)
+            left: if absolute {
+                Val::Percent(50.0)
             } else {
-                UiRect::all(Val::Px(0.0))
+                Val::Auto
             },
+            top: if absolute {
+                Val::Percent(50.0)
+            } else {
+                Val::Auto
+            },
+            margin: UiRect::ZERO,
             padding: UiRect::all(Val::Px(8.0)),
             border: UiRect::all(Val::Px(4.0)),
             display: if start_hidden {
@@ -247,6 +251,11 @@ fn panel_window_bundle(
             row_gap: Val::Px(8.0),
             overflow: Overflow::clip(),
             ..default()
+        },
+        if absolute {
+            UiTransform::from_translation(Val2::percent(-50.0, -50.0))
+        } else {
+            UiTransform::IDENTITY
         },
         PanelWindow,
         PanelPosition::default(),
@@ -271,9 +280,9 @@ fn panel_window_bundle(
     )
 }
 
+/// 标题栏提供拖拽命中区域，关闭按钮单独处理点击。
 pub fn panel_title_bar() -> impl Bundle {
     (
-        Button,
         Node {
             width: Val::Percent(100.0),
             // 四周等距，避免关闭按钮顶距与右边距不一致
@@ -308,6 +317,7 @@ pub fn panel_title_label(value: impl Into<String>) -> impl Bundle {
         },
         TextColor(TITLE_TEXT),
         PanelTitleText,
+        Pickable::IGNORE,
         Node {
             flex_grow: 1.0,
             ..default()
@@ -324,6 +334,7 @@ pub fn spawn_panel_close(
     parent
         .spawn((
             Button,
+            bevy::picking::hover::Hovered::default(),
             Node {
                 width: Val::Px(TITLE_CLOSE_SIZE),
                 height: Val::Px(TITLE_CLOSE_SIZE),

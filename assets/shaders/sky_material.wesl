@@ -1,8 +1,8 @@
 // 体积云：基于 Enscape Cube 的云层与散射思路重写。
 // https://www.shadertoy.com/view/4dSBDt — ThomasSchander, CC BY-NC-SA 3.0
 // 天气图和体积噪声预生成；观察光线与太阳光线共用密度函数。
-#import bevy_render::view::View
-#import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
+import bevy_render::view::View;
+import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 // 与相机提取的 Rust 参数保持相同布局。
 struct SkyUniform {

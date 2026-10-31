@@ -1,8 +1,5 @@
 // MC 风格传送门：半透明紫红，自中心向外螺旋；params.w 为闪烁强度
-#import bevy_pbr::{
-    mesh_view_bindings::globals,
-    forward_io::VertexOutput,
-}
+import bevy_pbr::render::{mesh_view_bindings::globals, forward_io::VertexOutput};
 
 struct PortalUniform {
     base_color: vec4<f32>,
@@ -11,7 +8,7 @@ struct PortalUniform {
     params: vec4<f32>,
 };
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0)
+@group(constants::MATERIAL_BIND_GROUP) @binding(0)
 var<uniform> material: PortalUniform;
 
 @fragment

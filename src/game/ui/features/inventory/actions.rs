@@ -1,5 +1,5 @@
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{Click, Drag, DragEnd, DragStart, Pointer};
+use bevy::picking::prelude::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart};
 use bevy::prelude::*;
 
 use crate::game::state::{GameMode, PlacementState, SolutionState, WorldEntryMode};
@@ -28,7 +28,7 @@ pub(super) enum InventoryAction {
 }
 
 pub(super) fn emit_inventory_slot_actions(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     mut writer: MessageWriter<UiAction<InventoryAction>>,
     slots: Query<&InventorySlot>,
     mode: Res<State<GameMode>>,
@@ -44,7 +44,7 @@ pub(super) fn emit_inventory_slot_actions(
     if !ui_navigation.is_inventory_open() && slot.area != SlotArea::Hotbar {
         return;
     }
-    let button = click.event.button;
+    let button = click.button;
     click.propagate(false);
     writer.write(UiAction {
         instance: UiInstanceId::INVENTORY,
@@ -57,7 +57,7 @@ pub(super) fn emit_inventory_slot_actions(
 
 /// Free 背包页签点击
 pub(super) fn emit_inventory_tab_actions(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     mut writer: MessageWriter<UiAction<InventoryAction>>,
     tabs: Query<&InventoryTabButton>,
     mode: Res<State<GameMode>>,
@@ -127,7 +127,7 @@ pub(super) fn dispatch_inventory_slot_actions(
 
 /// 触控拖动从背包目录拿起物品，并关闭点选 tooltip
 pub fn touch_inventory_drag_started(
-    mut drag_start: On<Pointer<DragStart>>,
+    mut drag_start: On<PointerDragStart>,
     touch: Res<TouchProfile>,
     ui_navigation: Res<UiNavigation>,
     slots: Query<(&InventorySlot, &ComputedNode, &UiGlobalTransform)>,
@@ -138,7 +138,7 @@ pub fn touch_inventory_drag_started(
     if !touch.enabled
         || !ui_navigation.is_inventory_open()
         || ui_navigation.modal().is_some()
-        || drag_start.event.button != PointerButton::Primary
+        || drag_start.button != PointerButton::Primary
     {
         return;
     }
@@ -153,10 +153,10 @@ pub fn touch_inventory_drag_started(
     };
     drag_start.propagate(false);
     touch_inventory.selected_backpack = None;
-    let pointer = drag_start.pointer_location.position;
+    let pointer = drag_start.pointer.position;
     let slot_center = ui_logical_bounds(computed, transform).center();
     touch_inventory.drag_pointer = Some(slot_center);
-    touch_inventory.drag_pointer_id = Some(drag_start.pointer_id);
+    touch_inventory.drag_pointer_id = Some(drag_start.pointer.id);
     touch_inventory.drag_grab_offset = pointer - slot_center;
     touch_inventory.dragging = true;
     carried.set(Some(item));
@@ -164,21 +164,20 @@ pub fn touch_inventory_drag_started(
 
 /// 触控拖动时记录手指位置，让手持物品图标跟随手指
 pub fn touch_inventory_dragged(
-    mut drag: On<Pointer<Drag>>,
+    mut drag: On<PointerDrag>,
     touch: Res<TouchProfile>,
     mut touch_inventory: ResMut<TouchInventoryState>,
 ) {
-    if !touch.enabled || !touch_inventory.dragging || drag.event.button != PointerButton::Primary {
+    if !touch.enabled || !touch_inventory.dragging || drag.button != PointerButton::Primary {
         return;
     }
     drag.propagate(false);
-    touch_inventory.drag_pointer =
-        Some(drag.pointer_location.position - touch_inventory.drag_grab_offset);
+    touch_inventory.drag_pointer = Some(drag.pointer.position - touch_inventory.drag_grab_offset);
 }
 
 /// 触控拖动结束时放入手指下的快捷栏，否则取消手持
 pub fn touch_inventory_drag_ended(
-    mut drag_end: On<Pointer<DragEnd>>,
+    mut drag_end: On<PointerDragEnd>,
     touch: Res<TouchProfile>,
     slots: Query<(&InventorySlot, &Node, &ComputedNode, &UiGlobalTransform)>,
     mut inventory: ResMut<InventoryItems>,
@@ -187,14 +186,11 @@ pub fn touch_inventory_drag_ended(
     mut solution_state: ResMut<SolutionState>,
     mut touch_inventory: ResMut<TouchInventoryState>,
 ) {
-    if !touch.enabled
-        || !touch_inventory.dragging
-        || drag_end.event.button != PointerButton::Primary
-    {
+    if !touch.enabled || !touch_inventory.dragging || drag_end.button != PointerButton::Primary {
         return;
     }
     drag_end.propagate(false);
-    let pointer = drag_end.pointer_location.position;
+    let pointer = drag_end.pointer.position;
     let target = slots
         .iter()
         .filter(|(slot, node, ..)| slot.area == SlotArea::Hotbar && node.display != Display::None)

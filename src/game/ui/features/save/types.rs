@@ -49,20 +49,6 @@ pub struct SaveListSolutionSection;
 #[derive(Component)]
 pub struct SaveListFreeHint;
 
-/// 方案横向滚动视口
-#[derive(Component)]
-pub struct SaveListSolutionScroll {
-    pub offset: f32,
-    pub max_offset: f32,
-}
-
-/// 谜题纵向滚动视口
-#[derive(Component)]
-pub struct SaveListPuzzleScroll {
-    pub offset: f32,
-    pub max_offset: f32,
-}
-
 /// 封面展示宿主（裁剪区）
 #[derive(Component)]
 pub struct SaveListCoverHost;
@@ -106,7 +92,6 @@ pub struct SaveListRenderState {
     pub paint_buttons: bool,
     /// 本帧刚重建过行（样式系统勿清 paint_buttons）
     pub rows_rebuilt: bool,
-    pub last_hover: Option<Entity>,
     /// 当前请求中的封面存档路径（storage_path），无选中时为 ""
     pub cover_key: Option<String>,
     /// 后台读盘/解码封面；(路径, 解码结果)

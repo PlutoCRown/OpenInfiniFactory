@@ -239,7 +239,7 @@ fn mount_save_settings(world: &mut World, root: Option<Entity>) {
         return;
     };
     let data = read_save_settings(&slot).unwrap_or_default();
-    let skybox_bytes = crate::shared::persistent_storage::read_save_bytes(
+    let skybox_bytes = crate::shared::persistent_storage::read_save_asset(
         &slot.storage_path(),
         crate::shared::save_format::SKYBOX_FILE,
     );
@@ -248,11 +248,13 @@ fn mount_save_settings(world: &mut World, root: Option<Entity>) {
     let (panel_w, panel_h) = panel_size(world, crate::game::ui::screens::save_settings_panel_size);
     {
         let mut state = world.resource_mut::<SaveSettingsUiState>();
-        state.slot = Some(slot.clone());
-        state.data = data.clone();
-        state.skybox_bytes = skybox_bytes.clone().map(Into::into);
-        state.edit_mode = edit_mode;
-        state.picker_open = false;
+        *state = SaveSettingsUiState {
+            slot: Some(slot),
+            data: data.clone(),
+            skybox_bytes,
+            edit_mode,
+            ..default()
+        };
     }
     let view = crate::game::ui::screens::SaveSettingsSpawnCtx {
         data,

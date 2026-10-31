@@ -6,6 +6,7 @@ resolver = "2"
 name = "open_infinifactory"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99.1"
 default-run = "oif"
 
 [lib]
@@ -27,10 +28,8 @@ path = "src/bin/bake_scene_icons.rs"
 required-features = ["native-tools"]
 
 [dependencies]
-bevy = { version = "0.19", features = ["wav"] }
-# Bevy 0.19 / parley 0.9 缺 CJK 分词字典，会刷 ICU4X stderr；logging 特征把 eprintln 转成 log，再过滤掉。
-# 见 https://github.com/bevyengine/bevy/issues/24094
-icu_provider = { version = "2.2", features = ["logging"] }
+# 内置分词模型支持中日韩文案，避免缺失模型时反复输出 ICU 错误。
+bevy = { version = "0.20.1", features = ["wav", "complex_script_segmentation"] }
 gltf = "1.4"
 inventory = "0.3"
 oif-sim = { path = "crates/oif-sim" }
@@ -40,10 +39,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = { version = "0.3", features = ["js"] }
 
+# 桌面使用系统文件对话框，Web 使用浏览器的文件选择器。
+[target.'cfg(any(target_arch = "wasm32", not(any(target_os = "android", target_os = "ios"))))'.dependencies]
+rfd = "0.17.2"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 base64 = "0.22"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "Window",
     "Navigator",
@@ -73,6 +77,20 @@ tiny_http = "0.12"
 default = ["native-tools"]
 native-tools = []
 webgpu = ["bevy/webgpu"]
+
+# 开发时优化游戏和 Bevy，避免未优化的布局、文字与 ECS 放大卡顿。
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# 无窗口逻辑测试不依赖帧率，保留快速编译。
+[profile.test]
+opt-level = 0
+
+[profile.test.package."*"]
+opt-level = 0
 
 [profile.release]
 # 最高运行时优化

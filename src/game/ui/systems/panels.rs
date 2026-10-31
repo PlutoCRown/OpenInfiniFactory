@@ -1,6 +1,6 @@
 use bevy::ecs::system::SystemParam;
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{Click, Drag, DragEnd, DragStart, Pointer};
+use bevy::picking::prelude::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart};
 use bevy::prelude::*;
 
 use crate::game::blocks::BlockPresent;
@@ -18,7 +18,7 @@ use crate::game::world::grid::WorldBlocks;
 
 /// 点击下拉触发器与列表之外的 UI 时关闭所有下拉
 pub fn dismiss_dropdowns_on_outside_click(
-    click: On<Pointer<Click>>,
+    click: On<PointerClick>,
     surfaces: Query<(), With<DropdownSurface>>,
     parents: Query<&ChildOf>,
     mut open_block_dropdown: ResMut<OpenBlockPanelDropdown>,
@@ -130,6 +130,7 @@ impl PanelCloseDeps<'_> {
     }
 }
 
+/// 按导航状态同步显隐，并恢复未拖动面板的默认布局。
 pub fn update_panel_visibility(
     mode: Res<State<GameMode>>,
     ui_navigation: Res<UiNavigation>,
@@ -147,6 +148,7 @@ pub fn update_panel_visibility(
                 &mut Node,
                 &mut Visibility,
                 &mut PanelPosition,
+                &mut UiTransform,
                 Option<&PanelFlowLayout>,
             ),
             (With<PanelWindow>, Without<TextPromptRoot>),
@@ -186,110 +188,115 @@ pub fn update_panel_visibility(
         }
     }
 
-    for (mut style, mut visibility, mut position, flow) in &mut nodes.p2() {
+    for (mut style, mut visibility, mut position, mut transform, flow) in &mut nodes.p2() {
         let flow = flow.is_some();
         if style.display == Display::None {
             position.dragged = false;
-            reset_panel_layout(&mut style, flow);
+            reset_panel_layout(&mut style, &mut transform, flow);
             visibility.set_if_neq(Visibility::Hidden);
         } else if position.dragged {
             visibility.set_if_neq(Visibility::Visible);
         } else {
-            reset_panel_layout(&mut style, flow);
+            reset_panel_layout(&mut style, &mut transform, flow);
             visibility.set_if_neq(Visibility::Visible);
         }
     }
 }
 
 pub fn panel_close_clicked(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     mut close: PanelCloseDeps,
     mut commands: Commands,
     close_buttons: Query<(), With<PanelCloseButton>>,
 ) {
-    if click.event.button != PointerButton::Primary || close_buttons.get(click.entity).is_err() {
+    if click.button != PointerButton::Primary || close_buttons.get(click.entity).is_err() {
         return;
     }
     click.propagate(false);
     close.dismiss_playing_overlay(&mut commands);
 }
 
+/// 标题栏开始拖动时保存实际布局位置，并清除初始居中变换。
 pub fn panel_drag_started(
-    mut drag_start: On<Pointer<DragStart>>,
+    mut event: On<PointerDragStart>,
     title_bars: Query<&ChildOf, With<PanelTitleBar>>,
     mut panels: Query<
         (
             &mut Node,
             &ComputedNode,
             &UiGlobalTransform,
+            &mut UiTransform,
             &mut PanelPosition,
+            Option<&ChildOf>,
         ),
         With<PanelWindow>,
     >,
+    geometry: Query<(&ComputedNode, &UiGlobalTransform)>,
     mut drag: ResMut<PanelDragState>,
 ) {
-    if drag_start.event.button != PointerButton::Primary {
+    if event.button != PointerButton::Primary || event.entity != event.original_event_target() {
         return;
     }
-    let Ok(panel) = title_bars.get(drag_start.entity) else {
+    let Ok(panel) = title_bars.get(event.entity) else {
         return;
     };
     let panel_entity = panel.parent();
-    let Ok((mut style, computed, transform, mut position)) = panels.get_mut(panel_entity) else {
+    let Ok((mut style, computed, transform, mut local_transform, mut position, parent)) =
+        panels.get_mut(panel_entity)
+    else {
         return;
     };
-    drag_start.propagate(false);
-    let top_left = panel_logical_top_left(computed, transform);
-    // 统一切到 Absolute：流式面板的 left/top 是偏移量，屏幕坐标只能写给 Absolute
+    let origin = parent
+        .and_then(|parent| geometry.get(parent.parent()).ok())
+        .map(|(computed, transform)| ui_logical_bounds(computed, transform).min)
+        .unwrap_or(Vec2::ZERO);
+    let top_left = ui_logical_bounds(computed, transform).min - origin;
     style.position_type = PositionType::Absolute;
     style.left = Val::Px(top_left.x);
     style.top = Val::Px(top_left.y);
     style.right = Val::Auto;
     style.bottom = Val::Auto;
     style.margin = UiRect::ZERO;
+    *local_transform = UiTransform::IDENTITY;
     position.dragged = true;
     drag.panel = Some(panel_entity);
-    drag.grab_offset = drag_start.pointer_location.position - top_left;
+    drag.pointer = Some(event.pointer.id);
+    event.propagate(false);
 }
 
+/// 拖动增量换算成 UI 布局单位，避免缩放与居中位移造成跳跃。
 pub fn panel_dragged(
-    mut drag_event: On<Pointer<Drag>>,
-    title_bars: Query<(), With<PanelTitleBar>>,
+    mut event: On<PointerDrag>,
     mut drag: ResMut<PanelDragState>,
-    mut panels: Query<(&mut Node, &mut PanelPosition), With<PanelWindow>>,
+    ui_scale: Res<UiScale>,
+    mut panels: Query<&mut Node, With<PanelWindow>>,
 ) {
-    if drag_event.event.button != PointerButton::Primary
-        || title_bars.get(drag_event.entity).is_err()
-    {
+    if event.button != PointerButton::Primary || drag.pointer != Some(event.pointer.id) {
         return;
     }
     let Some(panel) = drag.panel else {
         return;
     };
-    let Ok((mut style, mut position)) = panels.get_mut(panel) else {
+    let Ok(mut style) = panels.get_mut(panel) else {
         drag.clear();
         return;
     };
-    drag_event.propagate(false);
-    let next = drag_event.pointer_location.position - drag.grab_offset;
-    style.left = Val::Px(next.x.max(10.0));
-    style.top = Val::Px(next.y.max(10.0));
-    style.right = Val::Auto;
-    style.bottom = Val::Auto;
-    style.margin = UiRect::ZERO;
-    position.dragged = true;
+    let (Val::Px(left), Val::Px(top)) = (style.left, style.top) else {
+        drag.clear();
+        return;
+    };
+    let delta = event.delta / ui_scale.0.max(0.01);
+    style.left = Val::Px((left + delta.x).max(10.0));
+    style.top = Val::Px((top + delta.y).max(10.0));
+    event.propagate(false);
 }
 
-pub fn panel_drag_ended(
-    mut drag_end: On<Pointer<DragEnd>>,
-    title_bars: Query<(), With<PanelTitleBar>>,
-    mut drag: ResMut<PanelDragState>,
-) {
-    if drag_end.event.button != PointerButton::Primary || title_bars.get(drag_end.entity).is_err() {
-        return;
+/// 仅由当前拖动指针结束面板拖拽。
+pub fn panel_drag_ended(mut event: On<PointerDragEnd>, mut drag: ResMut<PanelDragState>) {
+    if event.button == PointerButton::Primary && drag.pointer == Some(event.pointer.id) {
+        event.propagate(false);
+        drag.clear();
     }
-    drag_end.propagate(false);
-    drag.clear();
 }
 
 fn panel_visible(
@@ -335,37 +342,31 @@ fn display_for(visible: bool) -> Display {
     }
 }
 
-fn panel_logical_top_left(computed: &ComputedNode, transform: &UiGlobalTransform) -> Vec2 {
-    ui_logical_bounds(computed, transform).min
-}
-
-fn reset_panel_layout(style: &mut Node, flow: bool) {
-    if style.left != Val::Auto {
-        style.left = Val::Auto;
+/// 未拖动的普通面板以中心定位，流式面板恢复父级布局。
+fn reset_panel_layout(style: &mut Node, transform: &mut UiTransform, flow: bool) {
+    let next = Node {
+        left: if flow { Val::Auto } else { Val::Percent(50.0) },
+        top: if flow { Val::Auto } else { Val::Percent(50.0) },
+        right: Val::Auto,
+        bottom: Val::Auto,
+        margin: UiRect::ZERO,
+        position_type: if flow {
+            PositionType::Relative
+        } else {
+            PositionType::Absolute
+        },
+        ..style.clone()
+    };
+    if *style != next {
+        *style = next;
     }
-    if style.right != Val::Auto {
-        style.right = Val::Auto;
-    }
-    if style.top != Val::Auto {
-        style.top = Val::Auto;
-    }
-    if style.bottom != Val::Auto {
-        style.bottom = Val::Auto;
-    }
-    if flow {
-        if style.position_type != PositionType::Relative {
-            style.position_type = PositionType::Relative;
-        }
-        if style.margin != UiRect::all(Val::Px(0.0)) {
-            style.margin = UiRect::all(Val::Px(0.0));
-        }
+    let next_transform = if flow {
+        UiTransform::IDENTITY
     } else {
-        if style.position_type != PositionType::Absolute {
-            style.position_type = PositionType::Absolute;
-        }
-        if style.margin != UiRect::all(Val::Auto) {
-            style.margin = UiRect::all(Val::Auto);
-        }
+        UiTransform::from_translation(Val2::percent(-50.0, -50.0))
+    };
+    if *transform != next_transform {
+        *transform = next_transform;
     }
 }
 
@@ -435,4 +436,311 @@ const CONFIRM_LAYER_STEP: i32 = 20;
 
 fn panel_layer_z(layer: usize) -> i32 {
     PANEL_LAYER_BASE + layer as i32 * PANEL_LAYER_STEP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::ui::components::{panel_bundle, panel_title_bar, panel_title_label};
+    use crate::game::ui::core::UiPanelContext;
+    use crate::shared::i18n::{I18n, Language};
+    use bevy::asset::{AssetApp, AssetPlugin};
+    use bevy::camera::{
+        ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo, Viewport,
+    };
+    use bevy::picking::{
+        DefaultPickingPlugins,
+        pointer::{Location, PointerAction, PointerId, PointerInput},
+    };
+    use bevy::ui_widgets::ButtonPlugin;
+
+    /// 用真实布局与指针命中系统构建面板，保持无窗口、无 GPU。
+    fn panel_test_app(scale: f32, flow: bool) -> (App, Entity, Entity, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::input::InputPlugin,
+            bevy::window::WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            },
+            bevy::transform::TransformPlugin,
+            bevy::image::ImagePlugin::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+            bevy::state::app::StatesPlugin,
+        ))
+        .init_asset::<TextureAtlasLayout>()
+        .add_plugins((DefaultPickingPlugins, ButtonPlugin))
+        .insert_resource(UiScale(scale))
+        .insert_resource(I18n::new(Language::English))
+        .insert_resource(crate::game::ui::systems::UiFont(Handle::default()))
+        .init_resource::<PanelDragState>()
+        .init_resource::<UiNavigation>()
+        .init_resource::<WorldBlocks>()
+        .init_resource::<OpenBlockPanelDropdown>()
+        .init_state::<GameMode>()
+        .add_systems(Update, update_panel_visibility)
+        .add_observer(panel_drag_started)
+        .add_observer(panel_dragged)
+        .add_observer(panel_drag_ended);
+        app.world_mut()
+            .resource_mut::<UiNavigation>()
+            .open(UiPanelId::Settings, UiPanelContext::SettingsFromStartMenu);
+        app.world_mut().spawn((
+            Camera2d,
+            bevy::ui::IsDefaultUiCamera,
+            RenderTarget::None {
+                size: UVec2::new(1000, 800),
+            },
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(1000, 800),
+                        scale_factor: 1.0,
+                    }),
+                    ..default()
+                },
+                viewport: Some(Viewport {
+                    physical_size: UVec2::new(1000, 800),
+                    ..default()
+                }),
+                ..default()
+            },
+        ));
+        let root = app
+            .world_mut()
+            .spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    position_type: PositionType::Absolute,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .id();
+        let host = app
+            .world_mut()
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(25.0),
+                    top: Val::Px(20.0),
+                    width: Val::Percent(85.0),
+                    height: Val::Percent(85.0),
+                    align_items: if flow {
+                        AlignItems::Center
+                    } else {
+                        AlignItems::Default
+                    },
+                    justify_content: if flow {
+                        JustifyContent::Center
+                    } else {
+                        JustifyContent::Default
+                    },
+                    ..default()
+                },
+                ChildOf(root),
+                Pickable::IGNORE,
+            ))
+            .id();
+        let panel = app
+            .world_mut()
+            .spawn((
+                panel_bundle(200.0),
+                UiPanelBinding(UiPanelId::Settings),
+                ChildOf(host),
+            ))
+            .id();
+        if flow {
+            app.world_mut().entity_mut(panel).insert(PanelFlowLayout);
+        }
+        let bar = app
+            .world_mut()
+            .spawn((panel_title_bar(), ChildOf(panel)))
+            .id();
+        app.world_mut().get_mut::<Node>(bar).unwrap().height = Val::Px(40.0);
+        {
+            let _scope = crate::game::ui::access::enter_ui_world(app.world());
+            app.world_mut()
+                .spawn((panel_title_label("Drag panel"), ChildOf(bar)));
+        }
+        let close = app
+            .world_mut()
+            .spawn((
+                bevy::ui_widgets::Button,
+                PanelCloseButton,
+                Node {
+                    width: Val::Px(30.0),
+                    height: Val::Px(30.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                ChildOf(bar),
+            ))
+            .id();
+        app.world_mut().spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(80.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            ChildOf(panel),
+            Pickable::IGNORE,
+        ));
+        app.finish();
+        app.cleanup();
+        for _ in 0..3 {
+            app.update();
+        }
+        (app, host, panel, bar, close)
+    }
+
+    /// 内容自适应面板在两种 UI 比例下居中，隐藏并重开后恢复初始位置。
+    #[test]
+    fn panels_center_and_reopen_at_each_ui_scale() {
+        for scale in [1.0, 2.0] {
+            for flow in [false, true] {
+                let (mut app, host, panel, _, _) = panel_test_app(scale, flow);
+                let bounds = |app: &App, entity| {
+                    ui_logical_bounds(
+                        app.world().get::<ComputedNode>(entity).unwrap(),
+                        app.world().get::<UiGlobalTransform>(entity).unwrap(),
+                    )
+                };
+                assert!(
+                    (bounds(&app, host).center() - bounds(&app, panel).center()).length() < 1.1,
+                    "scale {scale}, flow {flow}"
+                );
+                assert!(
+                    bounds(&app, panel).height() < bounds(&app, host).height() * 0.9,
+                    "auto height should fit content"
+                );
+                app.world_mut()
+                    .resource_mut::<UiNavigation>()
+                    .close_all_panels();
+                app.update();
+                app.world_mut()
+                    .resource_mut::<UiNavigation>()
+                    .open(UiPanelId::Settings, UiPanelContext::SettingsFromStartMenu);
+                app.update();
+                assert!(
+                    (bounds(&app, host).center() - bounds(&app, panel).center()).length() < 1.1
+                );
+            }
+        }
+    }
+
+    /// 真实鼠标命中标题文字后首帧即可拖动，缩放、流式布局和关闭钮都不干扰拖拽。
+    #[test]
+    fn native_pointer_drag_moves_scaled_panels_without_jumping() {
+        for scale in [1.0, 2.0] {
+            for flow in [false, true] {
+                let (mut app, _, panel, bar, close) = panel_test_app(scale, flow);
+                let initial = app
+                    .world()
+                    .get::<UiGlobalTransform>(panel)
+                    .unwrap()
+                    .translation
+                    .trunc();
+                let bar_bounds = ui_logical_bounds(
+                    app.world().get::<ComputedNode>(bar).unwrap(),
+                    app.world().get::<UiGlobalTransform>(bar).unwrap(),
+                );
+                let start = Vec2::new(bar_bounds.min.x + 15.0, bar_bounds.center().y) * scale;
+                let movement = Vec2::new(80.0, 40.0);
+                for (position, action) in [
+                    (start, PointerAction::Move { delta: Vec2::ZERO }),
+                    (start, PointerAction::Press(PointerButton::Primary)),
+                    (start + movement, PointerAction::Move { delta: movement }),
+                ] {
+                    app.world_mut().write_message(PointerInput::new(
+                        PointerId::Mouse,
+                        Location {
+                            target: NormalizedRenderTarget::None {
+                                width: 1000,
+                                height: 800,
+                            },
+                            position,
+                        },
+                        action,
+                    ));
+                    app.update();
+                }
+                assert_eq!(
+                    app.world().resource::<PanelDragState>().panel,
+                    Some(panel),
+                    "scale {scale}, flow {flow}"
+                );
+                let moved = app
+                    .world()
+                    .get::<UiGlobalTransform>(panel)
+                    .unwrap()
+                    .translation
+                    .trunc();
+                assert!(
+                    (moved - initial - movement).length() < 1.1,
+                    "scale {scale}, flow {flow}: {initial:?} -> {moved:?}"
+                );
+                app.world_mut().write_message(PointerInput::new(
+                    PointerId::Mouse,
+                    Location {
+                        target: NormalizedRenderTarget::None {
+                            width: 1000,
+                            height: 800,
+                        },
+                        position: start + movement,
+                    },
+                    PointerAction::Release(PointerButton::Primary),
+                ));
+                app.update();
+                assert!(app.world().resource::<PanelDragState>().panel.is_none());
+                let close_position = app
+                    .world()
+                    .get::<UiGlobalTransform>(close)
+                    .unwrap()
+                    .translation
+                    .trunc();
+                for (position, action) in [
+                    (close_position, PointerAction::Move { delta: Vec2::ZERO }),
+                    (close_position, PointerAction::Press(PointerButton::Primary)),
+                    (
+                        close_position + movement,
+                        PointerAction::Move { delta: movement },
+                    ),
+                    (
+                        close_position + movement,
+                        PointerAction::Release(PointerButton::Primary),
+                    ),
+                ] {
+                    app.world_mut().write_message(PointerInput::new(
+                        PointerId::Mouse,
+                        Location {
+                            target: NormalizedRenderTarget::None {
+                                width: 1000,
+                                height: 800,
+                            },
+                            position,
+                        },
+                        action,
+                    ));
+                    app.update();
+                }
+                assert!(app.world().resource::<PanelDragState>().panel.is_none());
+                let after_close_drag = app
+                    .world()
+                    .get::<UiGlobalTransform>(panel)
+                    .unwrap()
+                    .translation
+                    .trunc();
+                assert!((after_close_drag - moved).length() < 1.1);
+            }
+        }
+    }
 }

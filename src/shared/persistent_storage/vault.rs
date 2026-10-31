@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Clone, Debug)]
 pub enum PersistOp {
     Put { key: String, value: Vec<u8> },
+    Remove { key: String },
     RemovePrefix { prefix: String },
 }
 

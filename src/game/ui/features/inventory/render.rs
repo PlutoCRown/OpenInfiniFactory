@@ -1,5 +1,7 @@
 use bevy::input::touch::Touches;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
 
 use crate::game::state::{BuilderMode, PlacementState, SolutionState, WorldEntryMode};
@@ -62,13 +64,11 @@ pub(super) fn update_inventory_title(
 
 /// Free 背包页签选中样式
 pub(super) fn update_inventory_tabs(
-    ui_context: UiContext,
     free_tab: Res<FreeInventoryTab>,
     solution_state: Res<SolutionState>,
     mut tabs: Query<(&InventoryTabButton, &mut BackgroundColor, &mut BorderColor)>,
     added: Query<(), Added<InventoryTabButton>>,
 ) {
-    let _ui_scope = ui_context.enter();
     if solution_state.entry != WorldEntryMode::Free {
         return;
     }
@@ -101,14 +101,14 @@ pub(super) fn update_inventory_slots(
     mut commands: Commands,
     mut render_state: Local<InventorySlotRenderState>,
     interaction_changes: Query<
-        (Entity, &Interaction),
-        (Changed<Interaction>, With<InventorySlot>, With<Button>),
+        (Entity, &Hovered),
+        (Changed<Hovered>, With<InventorySlot>, With<Button>),
     >,
     mut slot_query: Query<
         (
             Entity,
             &InventorySlot,
-            &Interaction,
+            &Hovered,
             &Children,
             &mut Node,
             &mut BackgroundColor,
@@ -142,7 +142,7 @@ pub(super) fn update_inventory_slots(
 
     let mut hovered_entity = render_state.hovered;
     for (entity, interaction) in &interaction_changes {
-        if *interaction == Interaction::Hovered {
+        if interaction.get() {
             hovered_entity = Some(entity);
         } else if hovered_entity == Some(entity) {
             hovered_entity = None;
@@ -216,7 +216,7 @@ pub(super) fn update_inventory_slots(
             }
         });
         let has_icon = icon_handle.is_some();
-        let hovered = *interaction == Interaction::Hovered;
+        let hovered = interaction.get();
         let selected_hotbar = slot.area == SlotArea::Hotbar && slot.index == placement.selected;
         let selected_touch =
             touch.enabled && slot.area == SlotArea::Backpack && touch_selected == Some(slot.index);
@@ -271,8 +271,8 @@ pub(super) fn update_item_tooltip(
     ui_scale: Res<UiScale>,
     touch_inventory: Res<TouchInventoryState>,
     changed_targets: Query<
-        (Entity, &HoverTooltip, &Interaction),
-        Or<(Changed<HoverTooltip>, Changed<Interaction>)>,
+        (Entity, &HoverTooltip, &Hovered),
+        Or<(Changed<HoverTooltip>, Changed<Hovered>)>,
     >,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut last_keys: Local<Option<HoverTooltip>>,
@@ -344,7 +344,7 @@ pub(super) fn update_item_tooltip(
     }
 
     for (entity, tip, interaction) in &changed_targets {
-        if *interaction == Interaction::Hovered {
+        if interaction.get() {
             *hovered_target = Some((entity, *tip));
         } else if hovered_target.is_some_and(|(hovered, _)| hovered == entity) {
             *hovered_target = None;
@@ -402,7 +402,6 @@ pub(super) fn update_item_tooltip(
 
 /// 手持物品预览：纯 Icon 居中跟光标，图标只在手持变化时更新
 pub(super) fn update_carried_item_ui(
-    ui_context: UiContext,
     carried: Res<CarriedItem>,
     touch: Res<TouchProfile>,
     touch_inventory: Res<TouchInventoryState>,
@@ -412,7 +411,6 @@ pub(super) fn update_carried_item_ui(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut preview: Query<(&mut Node, &mut ImageNode), With<CarriedItemPreview>>,
 ) {
-    let _ui_scope = ui_context.enter();
     let Ok((mut style, mut image)) = preview.single_mut() else {
         return;
     };
@@ -448,9 +446,13 @@ pub(super) fn update_carried_item_ui(
     // 图标中心对准光标，避免偏右下显得「不跟手」
     let cursor = window_to_ui(cursor, &ui_scale);
     let half = default_button_size(46.0) * 0.5;
-    style.display = Display::Flex;
-    style.left = Val::Px(cursor.x - half);
-    style.top = Val::Px(cursor.y - half);
+    let next = Node {
+        display: Display::Flex,
+        left: Val::Px(cursor.x - half),
+        top: Val::Px(cursor.y - half),
+        ..style.clone()
+    };
+    style.set_if_neq(next);
 
     if !carried.is_changed() && !block_icons.as_ref().is_some_and(|icons| icons.is_changed()) {
         return;

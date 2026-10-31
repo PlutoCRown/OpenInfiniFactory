@@ -1,0 +1,5 @@
+# 项目与 CI 跟随最新稳定工具链。
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt"]

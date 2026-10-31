@@ -1,14 +1,24 @@
+use bevy::input_focus::tab_navigation::{TabGroup, TabIndex};
 use bevy::prelude::*;
+use bevy::text::{EditableText, TextCursorStyle};
+use bevy::ui_widgets::{Button, TextInput};
 
 use crate::game::blocks::{BlockKind, all_blocks};
 use crate::game::state::UiPanelId;
+use crate::game::ui::access::i18n;
 use crate::game::ui::components::{
-    BUTTON_BG, PanelOptions, default_button_size, raised_border, scroll_container, scroll_content,
-    spawn_panel, text, text_button,
+    BUTTON_BG, PanelOptions, default_button_size, default_font_size, inset_border, raised_border,
+    scroll_container, scroll_content, slider_bundle, slider_fill, slider_knob, spawn_panel, text,
+    text_button,
 };
 use crate::game::ui::features::save_settings::types::SaveSettingsAction;
 use crate::game::ui::types::UiPanelBinding;
-use crate::shared::save::{FactoryBlockFilterMode, SaveSettingsData};
+use crate::shared::save::{PlayerSave, SaveSettingsData};
+
+/// 光照滑条上限，覆盖室内到晴天直射日光的常用范围。
+pub const MAX_LIGHT_INTENSITY: f32 = 100_000.0;
+/// 表单说明文字的统一颜色。
+const HINT_COLOR: Color = Color::srgb(0.70, 0.75, 0.77);
 
 /// 存档设置页挂载时使用的只读快照。
 #[derive(Clone)]
@@ -19,89 +29,383 @@ pub struct SaveSettingsSpawnCtx {
     pub panel_h: f32,
 }
 
+/// 天空盒预览图片，保持水平十字贴图的 4:3 比例。
 #[derive(Component)]
 pub struct SaveSettingsSkyboxPreview;
 
-/// 存档设置面板中需要同步文本的字段。
+/// 由草稿状态同步的短文案。
 #[derive(Component, Clone, Copy)]
 pub enum SaveSettingsValueText {
-    LightDirection,
     LightIntensity,
-    SolutionSpawn,
     FilterMode,
+    FilterHint,
+    SkyboxAction,
+    SkyboxEmpty,
+    Status,
 }
 
+/// 独立数字输入框的语义，角度在界面中使用度数。
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveSettingsNumberField {
+    LightX,
+    LightY,
+    LightZ,
+    SpawnX,
+    SpawnY,
+    SpawnZ,
+    SpawnYaw,
+    SpawnPitch,
+}
+
+/// 方块原始图标，不在图片上叠加任何选中装饰。
 #[derive(Component, Clone, Copy)]
 pub struct SaveSettingsBlockIcon(pub BlockKind);
 
+/// 位于图标下方的选中标记，未选中时保留空白。
 #[derive(Component, Clone, Copy)]
 pub struct SaveSettingsFilterMark(pub BlockKind);
 
-#[derive(Component)]
-pub struct SaveSettingsCheckMark;
+/// 光照滑条，取值为 0–100 的百分比。
+#[derive(Component, Clone, Copy)]
+pub struct SaveSettingsLightSlider;
 
+/// 光照滑条的填充和滑块，随原生滑条数值更新。
 #[derive(Component)]
-pub struct SaveSettingsCrossMark;
+pub struct SaveSettingsSliderPart(pub bool);
 
-#[derive(Component)]
-pub struct SaveSettingsFactoryPicker;
-
+/// 按可用视口限制面板大小，宽屏下保留适合阅读的行宽。
 pub fn save_settings_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> (f32, f32) {
     let scale = ui_scale.max(0.01);
     (
-        (window_w / scale - 72.0).max(1.0),
-        (window_h / scale - 72.0).max(1.0),
+        (window_w / scale - 32.0).clamp(1.0, 1000.0),
+        (window_h / scale - 48.0).max(1.0),
     )
 }
 
+/// 构建可滚动的分区表单，底部总保存按钮保持可见。
 pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSettingsSpawnCtx) {
     spawn_panel(
         root,
         PanelOptions::new(view.panel_w, "save_settings.title")
             .with_height(view.panel_h)
             .closable(),
-        UiPanelBinding(UiPanelId::Settings),
+        (
+            UiPanelBinding(UiPanelId::Settings),
+            TabGroup {
+                modal: true,
+                ..default()
+            },
+        ),
         |panel| {
             panel.spawn(scroll_container()).with_children(|container| {
                 container
-                    .spawn(scroll_content(0.0))
+                    .spawn(scroll_content(4.0))
                     .with_children(|content| {
-                        spawn_skybox_section(content);
-                        spawn_light_section(content, &view.data);
+                        content.spawn((
+                            text(i18n.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
+                            Pickable::IGNORE,
+                        ));
+                        section(content, "save_settings.skybox", |card| {
+                            card.spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: Val::Px(20.0),
+                                row_gap: Val::Px(12.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                row.spawn((
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        max_width: Val::Px(320.0),
+                                        aspect_ratio: Some(4.0 / 3.0),
+                                        flex_shrink: 0.0,
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        overflow: Overflow::clip(),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.07, 0.09, 0.11)),
+                                    Pickable::IGNORE,
+                                ))
+                                .with_children(|preview| {
+                                    preview.spawn((
+                                        ImageNode::default(),
+                                        SaveSettingsSkyboxPreview,
+                                        Pickable::IGNORE,
+                                        Node {
+                                            position_type: PositionType::Absolute,
+                                            width: Val::Percent(100.0),
+                                            height: Val::Percent(100.0),
+                                            ..default()
+                                        },
+                                    ));
+                                    preview.spawn((
+                                        text("", 12.0, HINT_COLOR),
+                                        SaveSettingsValueText::SkyboxEmpty,
+                                        Pickable::IGNORE,
+                                    ));
+                                });
+                                row.spawn(Node {
+                                    flex_direction: FlexDirection::Column,
+                                    flex_grow: 1.0,
+                                    flex_basis: Val::Px(220.0),
+                                    row_gap: Val::Px(12.0),
+                                    ..default()
+                                })
+                                .with_children(|details| {
+                                    details.spawn((
+                                        text(i18n.t("save_settings.skybox_hint"), 11.0, HINT_COLOR),
+                                        Pickable::IGNORE,
+                                    ));
+                                    details
+                                        .spawn(Node {
+                                            flex_wrap: FlexWrap::Wrap,
+                                            column_gap: Val::Px(8.0),
+                                            row_gap: Val::Px(8.0),
+                                            ..default()
+                                        })
+                                        .with_children(|buttons| {
+                                            action_button(
+                                                buttons,
+                                                SaveSettingsAction::UploadSkybox,
+                                                "",
+                                                Some(SaveSettingsValueText::SkyboxAction),
+                                            );
+                                            action_button(
+                                                buttons,
+                                                SaveSettingsAction::ClearSkybox,
+                                                "save_settings.clear_skybox",
+                                                None,
+                                            );
+                                        });
+                                });
+                            });
+                        });
+                        section(content, "save_settings.global_light", |card| {
+                            card.spawn((
+                                text(i18n.t("save_settings.light_direction"), 12.0, Color::WHITE),
+                                Pickable::IGNORE,
+                            ));
+                            let dir = crate::game::world::rendering::resolved_sun_direction(
+                                view.data.light_direction,
+                            );
+                            number_row(
+                                card,
+                                &[
+                                    (SaveSettingsNumberField::LightX, "X", dir.x),
+                                    (SaveSettingsNumberField::LightY, "Y", dir.y),
+                                    (SaveSettingsNumberField::LightZ, "Z", dir.z),
+                                ],
+                            );
+                            action_button(
+                                card,
+                                SaveSettingsAction::CaptureLightDirection,
+                                "save_settings.capture_light",
+                                None,
+                            );
+                            card.spawn((
+                                text(i18n.t("save_settings.light_intensity"), 12.0, Color::WHITE),
+                                Pickable::IGNORE,
+                            ));
+                            let percent = (view.data.light_intensity / MAX_LIGHT_INTENSITY * 100.0)
+                                .clamp(0.0, 100.0);
+                            card.spawn(slider_bundle(SaveSettingsLightSlider, percent))
+                                .with_children(|slider| {
+                                    slider.spawn((
+                                        slider_fill(percent),
+                                        SaveSettingsSliderPart(false),
+                                    ));
+                                    slider.spawn((
+                                        slider_knob(percent),
+                                        SaveSettingsSliderPart(true),
+                                    ));
+                                });
+                            card.spawn((
+                                text("", 11.0, HINT_COLOR),
+                                SaveSettingsValueText::LightIntensity,
+                                Pickable::IGNORE,
+                            ));
+                        });
                         if view.edit_mode {
-                            spawn_solution_spawn_section(content, &view.data);
-                            spawn_factory_filter_section(content, &view.data);
+                            section(content, "save_settings.solution_spawn", |card| {
+                                let spawn =
+                                    view.data.solution_spawn.clone().unwrap_or(PlayerSave {
+                                        x: 0.5,
+                                        y: 2.78,
+                                        z: 10.5,
+                                        yaw: 0.0,
+                                        pitch: -0.15,
+                                        flying: false,
+                                    });
+                                number_row(
+                                    card,
+                                    &[
+                                        (SaveSettingsNumberField::SpawnX, "X", spawn.x),
+                                        (SaveSettingsNumberField::SpawnY, "Y", spawn.y),
+                                        (SaveSettingsNumberField::SpawnZ, "Z", spawn.z),
+                                    ],
+                                );
+                                number_row(
+                                    card,
+                                    &[
+                                        (
+                                            SaveSettingsNumberField::SpawnYaw,
+                                            "save_settings.yaw",
+                                            spawn.yaw.to_degrees(),
+                                        ),
+                                        (
+                                            SaveSettingsNumberField::SpawnPitch,
+                                            "save_settings.pitch",
+                                            spawn.pitch.to_degrees(),
+                                        ),
+                                    ],
+                                );
+                                action_button(
+                                    card,
+                                    SaveSettingsAction::CaptureSolutionSpawn,
+                                    "save_settings.capture_spawn",
+                                    None,
+                                );
+                            });
+                            section(content, "save_settings.factory_filter", |card| {
+                                action_button(
+                                    card,
+                                    SaveSettingsAction::ToggleFactoryFilterMode,
+                                    "",
+                                    Some(SaveSettingsValueText::FilterMode),
+                                );
+                                card.spawn((
+                                    text("", 11.0, HINT_COLOR),
+                                    SaveSettingsValueText::FilterHint,
+                                    Pickable::IGNORE,
+                                ));
+                                card.spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    flex_wrap: FlexWrap::Wrap,
+                                    column_gap: Val::Px(10.0),
+                                    row_gap: Val::Px(10.0),
+                                    ..default()
+                                })
+                                .with_children(|grid| {
+                                    for kind in
+                                        all_blocks().into_iter().filter(|kind| kind.is_factory())
+                                    {
+                                        grid.spawn((
+                                            Button,
+                                            bevy::picking::hover::Hovered::default(),
+                                            Node {
+                                                width: Val::Px(default_button_size(54.0)),
+                                                flex_direction: FlexDirection::Column,
+                                                align_items: AlignItems::Center,
+                                                padding: UiRect::all(Val::Px(4.0)),
+                                                border: UiRect::all(Val::Px(1.0)),
+                                                ..default()
+                                            },
+                                            BorderColor::all(Color::srgb(0.36, 0.38, 0.39)),
+                                            BackgroundColor(Color::srgb(0.17, 0.18, 0.19)),
+                                            SaveSettingsAction::ToggleFactoryBlock(kind),
+                                        ))
+                                        .with_children(
+                                            |slot| {
+                                                slot.spawn((
+                                                    ImageNode::default(),
+                                                    SaveSettingsBlockIcon(kind),
+                                                    Pickable::IGNORE,
+                                                    Node {
+                                                        width: Val::Percent(100.0),
+                                                        aspect_ratio: Some(1.0),
+                                                        ..default()
+                                                    },
+                                                ));
+                                                slot.spawn((
+                                                    text("", 13.0, Color::WHITE),
+                                                    SaveSettingsFilterMark(kind),
+                                                    Pickable::IGNORE,
+                                                    Node {
+                                                        height: Val::Px(24.0),
+                                                        ..default()
+                                                    },
+                                                ));
+                                            },
+                                        );
+                                    }
+                                });
+                            });
                         }
                     });
             });
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    column_gap: Val::Px(12.0),
+                    row_gap: Val::Px(8.0),
+                    padding: UiRect::top(Val::Px(10.0)),
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .with_children(|footer| {
+                    footer.spawn((
+                        text("", 11.0, HINT_COLOR),
+                        SaveSettingsValueText::Status,
+                        Pickable::IGNORE,
+                        Node {
+                            flex_grow: 1.0,
+                            flex_basis: Val::Px(160.0),
+                            ..default()
+                        },
+                    ));
+                    action_button(footer, SaveSettingsAction::Save, "save_settings.save", None);
+                });
         },
     );
 }
 
-fn section_title(parent: &mut ChildSpawnerCommands, title: &'static str) {
-    parent.spawn((
-        text(
-            crate::game::ui::access::i18n.t(title),
-            16.0,
-            Color::srgb(1.0, 0.90, 0.68),
-        ),
-        Node {
-            margin: UiRect::top(Val::Px(12.0)),
-            ..default()
-        },
-    ));
+/// 统一分区卡片的间距、背景和标题。
+fn section(
+    parent: &mut ChildSpawnerCommands,
+    title: &'static str,
+    content: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                row_gap: Val::Px(10.0),
+                padding: UiRect::all(Val::Px(14.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.14, 0.15, 0.16)),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                text(i18n.t(title), 15.0, Color::srgb(1.0, 0.90, 0.72)),
+                Pickable::IGNORE,
+            ));
+            content(card);
+        });
 }
 
-fn action_button(parent: &mut ChildSpawnerCommands, action: SaveSettingsAction, label: String) {
+/// 统一操作按钮，动态文案由表单状态更新。
+fn action_button(
+    parent: &mut ChildSpawnerCommands,
+    action: SaveSettingsAction,
+    label: &'static str,
+    marker: Option<SaveSettingsValueText>,
+) {
     parent
         .spawn((
             text_button(
                 Node {
-                    width: Val::Auto,
-                    min_width: Val::Px(200.0),
-                    height: Val::Px(default_button_size(34.0)),
-                    max_width: Val::Px(360.0),
+                    min_height: Val::Px(default_button_size(32.0)),
                     flex_shrink: 0.0,
+                    align_self: AlignSelf::FlexStart,
+                    padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
                     ..default()
                 },
                 raised_border(),
@@ -110,281 +414,99 @@ fn action_button(parent: &mut ChildSpawnerCommands, action: SaveSettingsAction, 
             action,
         ))
         .with_children(|button| {
-            button.spawn(text(label, 13.0, Color::WHITE));
-        });
-}
-
-fn spawn_skybox_section(parent: &mut ChildSpawnerCommands) {
-    section_title(parent, "save_settings.skybox");
-    parent
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(180.0),
-                max_width: Val::Px(620.0),
-                margin: UiRect::bottom(Val::Px(8.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.08, 0.09, 0.11)),
-        ))
-        .with_children(|preview| {
-            preview.spawn((
-                ImageNode::default(),
-                SaveSettingsSkyboxPreview,
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                },
-            ));
-        });
-    action_button(
-        parent,
-        SaveSettingsAction::UploadSkybox,
-        crate::game::ui::access::i18n.t("save_settings.upload_skybox"),
-    );
-}
-
-fn value_row(
-    parent: &mut ChildSpawnerCommands,
-    label: &'static str,
-    value: SaveSettingsValueText,
-    edit_action: SaveSettingsAction,
-) {
-    parent
-        .spawn(Node {
-            width: Val::Percent(100.0),
-            min_height: Val::Px(default_button_size(38.0)),
-            display: Display::Flex,
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(12.0),
-            ..default()
-        })
-        .with_children(|row| {
-            row.spawn((
+            let mut label = button.spawn((
                 text(
-                    crate::game::ui::access::i18n.t(label),
-                    14.0,
-                    Color::srgb(0.82, 0.88, 0.90),
-                ),
-                Node {
-                    width: Val::Px(220.0),
-                    ..default()
-                },
-            ));
-            row.spawn((
-                text_button(
-                    Node {
-                        width: Val::Auto,
-                        max_width: Val::Px(360.0),
-                        flex_grow: 1.0,
-                        height: Val::Px(default_button_size(34.0)),
-                        ..default()
+                    if label.is_empty() {
+                        String::new()
+                    } else {
+                        i18n.t(label)
                     },
-                    raised_border(),
-                    BUTTON_BG,
+                    12.0,
+                    Color::WHITE,
                 ),
-                edit_action,
-            ))
-            .with_children(|button| {
-                button.spawn((text(String::new(), 13.0, Color::WHITE), value));
-            });
+                Pickable::IGNORE,
+            ));
+            if let Some(marker) = marker {
+                label.insert(marker);
+            }
         });
 }
 
-/// 构建全局平行光的方向、强度与视角朝向采集入口。
-fn spawn_light_section(parent: &mut ChildSpawnerCommands, _data: &SaveSettingsData) {
-    section_title(parent, "save_settings.global_light");
-    value_row(
-        parent,
-        "save_settings.light_direction",
-        SaveSettingsValueText::LightDirection,
-        SaveSettingsAction::EditLightDirection,
-    );
-    value_row(
-        parent,
-        "save_settings.light_intensity",
-        SaveSettingsValueText::LightIntensity,
-        SaveSettingsAction::EditLightIntensity,
-    );
-    action_button(
-        parent,
-        SaveSettingsAction::CaptureLightDirection,
-        crate::game::ui::access::i18n.t("save_settings.capture_light"),
-    );
-}
-
-fn spawn_solution_spawn_section(parent: &mut ChildSpawnerCommands, _data: &SaveSettingsData) {
-    section_title(parent, "save_settings.solution_spawn");
-    value_row(
-        parent,
-        "save_settings.solution_spawn",
-        SaveSettingsValueText::SolutionSpawn,
-        SaveSettingsAction::EditSolutionSpawn,
-    );
-    action_button(
-        parent,
-        SaveSettingsAction::CaptureSolutionSpawn,
-        crate::game::ui::access::i18n.t("save_settings.capture_spawn"),
-    );
-}
-
-fn spawn_factory_filter_section(parent: &mut ChildSpawnerCommands, data: &SaveSettingsData) {
-    section_title(parent, "save_settings.factory_filter");
-    value_row(
-        parent,
-        "save_settings.filter_mode",
-        SaveSettingsValueText::FilterMode,
-        SaveSettingsAction::OpenFactoryPicker,
-    );
+/// 使用原生文本编辑器构建可以自动换行的独立数字输入框。
+fn number_row(
+    parent: &mut ChildSpawnerCommands,
+    fields: &[(SaveSettingsNumberField, &'static str, f32)],
+) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
-            display: Display::Flex,
-            flex_direction: FlexDirection::Row,
-            column_gap: Val::Px(8.0),
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(12.0),
+            row_gap: Val::Px(8.0),
             ..default()
         })
         .with_children(|row| {
-            action_button(
-                row,
-                SaveSettingsAction::SetFactoryFilterMode(FactoryBlockFilterMode::Blacklist),
-                crate::game::ui::access::i18n.t("save_settings.blacklist"),
-            );
-            action_button(
-                row,
-                SaveSettingsAction::SetFactoryFilterMode(FactoryBlockFilterMode::Whitelist),
-                crate::game::ui::access::i18n.t("save_settings.whitelist"),
-            );
-        });
-    parent
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                max_width: Val::Px(720.0),
-                display: Display::Flex,
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: Val::Px(6.0),
-                row_gap: Val::Px(6.0),
-                padding: UiRect::all(Val::Px(8.0)),
-                ..default()
-            },
-            SaveSettingsFactoryPicker,
-            BackgroundColor(Color::srgb(0.10, 0.11, 0.12)),
-        ))
-        .with_children(|grid| {
-            for kind in all_blocks().into_iter().filter(|kind| kind.is_factory()) {
-                spawn_factory_block_button(grid, kind, data);
+            for &(field, label, value) in fields {
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(120.0),
+                    min_width: Val::Px(80.0),
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|column| {
+                    column.spawn((
+                        text(
+                            if label.starts_with("save_settings.") {
+                                i18n.t(label)
+                            } else {
+                                label.to_string()
+                            },
+                            10.0,
+                            HINT_COLOR,
+                        ),
+                        Pickable::IGNORE,
+                    ));
+                    column
+                        .spawn((
+                            Node {
+                                width: Val::Percent(100.0),
+                                min_height: Val::Px(38.0),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            inset_border(),
+                            BackgroundColor(Color::srgb(0.08, 0.10, 0.12)),
+                        ))
+                        .with_children(|input| {
+                            input.spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                EditableText {
+                                    allow_newlines: false,
+                                    max_characters: Some(24),
+                                    visible_lines: Some(1.0),
+                                    ..EditableText::new(format!("{value:.3}"))
+                                },
+                                TextInput,
+                                TabIndex(0),
+                                TextFont {
+                                    font_size: default_font_size(13.0),
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                                TextLayout::no_wrap(),
+                                TextCursorStyle::default(),
+                                field,
+                            ));
+                        });
+                });
             }
-            action_button(
-                grid,
-                SaveSettingsAction::CloseFactoryPicker,
-                crate::game::ui::access::i18n.t("button.confirm"),
-            );
         });
-}
-
-fn spawn_factory_block_button(
-    parent: &mut ChildSpawnerCommands,
-    kind: BlockKind,
-    _data: &SaveSettingsData,
-) {
-    parent
-        .spawn((
-            Button,
-            Node {
-                width: Val::Px(default_button_size(54.0)),
-                height: Val::Px(default_button_size(54.0)),
-                border: UiRect::all(Val::Px(3.0)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                position_type: PositionType::Relative,
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.255, 0.251, 0.251)),
-            SaveSettingsAction::ToggleFactoryBlock(kind),
-        ))
-        .with_children(|slot| {
-            slot.spawn((
-                ImageNode::default(),
-                SaveSettingsBlockIcon(kind),
-                Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(4.0),
-                    right: Val::Px(4.0),
-                    top: Val::Px(4.0),
-                    bottom: Val::Px(4.0),
-                    ..default()
-                },
-            ));
-            slot.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                },
-                SaveSettingsFilterMark(kind),
-                Visibility::Hidden,
-                Pickable::IGNORE,
-            ))
-            .with_children(|mark| {
-                mark.spawn((Node::default(), SaveSettingsCheckMark, Visibility::Hidden))
-                    .with_children(|check| {
-                        spawn_mark_line(
-                            check,
-                            22.0,
-                            12.0,
-                            25.0,
-                            0.75,
-                            Color::srgb(0.25, 1.0, 0.35),
-                        );
-                        spawn_mark_line(
-                            check,
-                            14.0,
-                            7.0,
-                            31.0,
-                            -0.75,
-                            Color::srgb(0.25, 1.0, 0.35),
-                        );
-                    });
-                mark.spawn((Node::default(), SaveSettingsCrossMark, Visibility::Hidden))
-                    .with_children(|cross| {
-                        spawn_mark_line(cross, 22.0, 8.0, 26.0, 0.75, Color::srgb(1.0, 0.25, 0.25));
-                        spawn_mark_line(
-                            cross,
-                            22.0,
-                            8.0,
-                            26.0,
-                            -0.75,
-                            Color::srgb(1.0, 0.25, 0.25),
-                        );
-                    });
-            });
-        });
-}
-
-fn spawn_mark_line(
-    parent: &mut ChildSpawnerCommands,
-    width: f32,
-    left: f32,
-    top: f32,
-    rotation: f32,
-    color: Color,
-) {
-    parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Px(width),
-            height: Val::Px(4.0),
-            left: Val::Px(left),
-            top: Val::Px(top),
-            border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        BackgroundColor(color),
-        UiTransform::from_rotation(Rot2::radians(rotation)),
-    ));
 }

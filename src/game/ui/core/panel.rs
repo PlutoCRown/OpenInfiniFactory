@@ -28,23 +28,19 @@ pub struct PanelCloseButton;
 #[derive(Component)]
 pub struct DropdownSurface;
 
+/// 当前面板拖拽的实体与指针身份。
 #[derive(Resource, Default)]
 pub struct PanelDragState {
     pub panel: Option<Entity>,
-    /// Pointer position minus panel top-left when the drag started (logical px).
-    pub grab_offset: Vec2,
+    /// 当前拖动指针，防止另一根手指结束或移动本次拖拽。
+    pub pointer: Option<bevy::picking::pointer::PointerId>,
 }
 
 impl PanelDragState {
     pub fn clear(&mut self) {
         self.panel = None;
-        self.grab_offset = Vec2::ZERO;
+        self.pointer = None;
     }
-}
-
-#[derive(Resource, Default)]
-pub struct UiHoverState {
-    pub entity: Option<Entity>,
 }
 
 #[derive(Component, Clone, Copy, Eq, PartialEq)]

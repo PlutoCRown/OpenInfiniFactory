@@ -1,4 +1,4 @@
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
 use crate::game::session::{LoadWorld, SessionBusy, SessionBusyCover};
@@ -19,7 +19,7 @@ use super::types::SaveListAction;
 use super::view::selected_top_level_kind;
 
 pub fn emit_save_list_actions(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     mode: Res<State<GameMode>>,
     navigation: Res<UiNavigation>,
     save_state: Res<SaveState>,
@@ -47,7 +47,7 @@ pub fn emit_save_list_actions(
         kind: action.clone(),
     });
     // 方案卡双击：选中后直接开始游戏
-    if click.event.count >= 2 {
+    if click.count >= 2 {
         if let SaveListAction::SelectSolution(storage) = &action {
             if save_state
                 .selected_puzzle_solutions()

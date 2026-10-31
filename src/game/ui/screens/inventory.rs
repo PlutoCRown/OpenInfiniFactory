@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 
 use super::super::components::{
     INVENTORY_SLOT_GAP, INVENTORY_TRAY_PADDING, PanelOptions, compact_raised_panel,
@@ -131,6 +132,7 @@ pub fn spawn_inventory_panel(
                         ] {
                             tabs.spawn((
                                 Button,
+                                bevy::picking::hover::Hovered::default(),
                                 Node {
                                     height: Val::Px(default_button_size(28.0)),
                                     padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),

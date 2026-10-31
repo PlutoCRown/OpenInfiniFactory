@@ -1,25 +1,35 @@
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
+use bevy::text::EditableText;
+use bevy::ui_widgets::ValueChange;
 
 use crate::game::player::controller::{FlyCamera, capture_player_save};
 use crate::game::state::SolutionState;
-use crate::game::ui::access::{UiContext, i18n, ui};
+use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::core::host::{UiAction, UiInstanceId};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
-use crate::shared::save::{PuzzleLighting, read_save_settings, write_save_settings};
+use crate::game::ui::screens::{
+    MAX_LIGHT_INTENSITY, SaveSettingsLightSlider, SaveSettingsNumberField,
+};
+use crate::shared::save::{
+    FactoryBlockFilterMode, PlayerSave, PuzzleLighting, SaveSettingsData, write_save_settings,
+    write_save_skybox,
+};
+use crate::shared::{persistent_storage, save_format::SKYBOX_FILE};
 
 use super::types::{SaveSettingsAction, SaveSettingsUiState};
 
+/// 把表单按钮点击转为局部动作，装饰子节点不参与命中。
 pub fn emit_save_settings_actions(
-    mut click: On<Pointer<Click>>,
-    ui_navigation: Res<UiNavigation>,
+    mut click: On<PointerClick>,
+    navigation: Res<UiNavigation>,
     mut writer: MessageWriter<UiAction<SaveSettingsAction>>,
     actions: Query<&SaveSettingsAction>,
 ) {
-    if ui_navigation.modal().is_some()
+    if navigation.modal().is_some()
         || !primary_click(&mut click)
-        || !ui_navigation.is_save_settings_open()
+        || !navigation.is_save_settings_open()
     {
         return;
     }
@@ -33,169 +43,135 @@ pub fn emit_save_settings_actions(
     });
 }
 
-/// 保存设置快照，并同步全局平行光的方向与强度。
-fn persist_settings(state: &mut SaveSettingsUiState, lighting: &mut PuzzleLighting) {
-    let Some(slot) = state.slot.clone() else {
-        return;
-    };
-    if !write_save_settings(&slot, &state.data) {
-        return;
-    }
-    lighting.direction = state.data.light_direction;
-    lighting.illuminance = state.data.light_intensity;
-}
-
-fn parse_values(value: &str, count: usize) -> Option<Vec<f32>> {
-    let values: Vec<f32> = value
-        .split(|character: char| character == ',' || character.is_ascii_whitespace())
-        .filter(|part| !part.is_empty())
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    (values.len() == count && values.iter().all(|value| value.is_finite())).then_some(values)
-}
-
-fn open_value_prompt(
-    mut commands: &mut Commands,
-    action: SaveSettingsAction,
-    state: &SaveSettingsUiState,
+/// 原生滑条只修改草稿亮度，拖动期间不写存档。
+pub(super) fn light_slider_changed(
+    change: On<ValueChange<f32>>,
+    sliders: Query<(), With<SaveSettingsLightSlider>>,
+    mut state: ResMut<SaveSettingsUiState>,
 ) {
-    let (title, default_value, count) = match action {
-        SaveSettingsAction::EditLightDirection => (
-            "save_settings.light_direction",
-            state
-                .data
-                .light_direction
-                .map(|value| format!("{:.3}, {:.3}, {:.3}", value.x, value.y, value.z))
-                .unwrap_or_default(),
-            3,
-        ),
-        SaveSettingsAction::EditLightIntensity => (
-            "save_settings.light_intensity",
-            state.data.light_intensity.to_string(),
-            1,
-        ),
-        SaveSettingsAction::EditSolutionSpawn => (
-            "save_settings.solution_spawn",
-            state
-                .data
-                .solution_spawn
-                .as_ref()
-                .map(|save| {
-                    format!(
-                        "{:.3}, {:.3}, {:.3}, {:.3}, {:.3}",
-                        save.x, save.y, save.z, save.yaw, save.pitch
-                    )
-                })
-                .unwrap_or_default(),
-            5,
-        ),
-        _ => return,
-    };
-    let Some(slot) = state.slot.clone() else {
-        return;
-    };
-    ui.open_text_prompt_then(
-        &mut commands,
-        crate::game::ui::core::text_prompt::TextPromptProps {
-            title: i18n.t(title),
-            default_value,
-            save_text: i18n.t("button.confirm"),
-            cancel_text: i18n.t("button.cancel"),
-            max_characters: None,
-        },
-        move |result, world| {
-            let crate::game::ui::core::text_prompt::TextPromptResult::Saved(value) = result else {
-                return;
-            };
-            let Some(values) = parse_values(&value, count) else {
-                return;
-            };
-            let mut current = read_save_settings(&slot).unwrap_or_default();
-            match action {
-                SaveSettingsAction::EditLightDirection => {
-                    let direction = Vec3::new(values[0], values[1], values[2]).normalize_or_zero();
-                    if direction == Vec3::ZERO {
-                        return;
-                    }
-                    current.light_direction = Some(direction);
-                }
-                SaveSettingsAction::EditLightIntensity => {
-                    current.light_intensity = values[0].max(0.0);
-                }
-                SaveSettingsAction::EditSolutionSpawn => {
-                    current.solution_spawn = Some(crate::shared::save::PlayerSave {
-                        x: values[0],
-                        y: values[1],
-                        z: values[2],
-                        yaw: values[3],
-                        pitch: values[4],
-                        flying: false,
-                    });
-                }
-                _ => return,
-            }
-            if write_save_settings(&slot, &current) {
-                let mut state = world.resource_mut::<SaveSettingsUiState>();
-                state.data = current.clone();
-                let mut solution_state = world.resource_mut::<SolutionState>();
-                solution_state.solution_spawn = current.solution_spawn.clone();
-                solution_state.factory_block_filter = Some(current.factory_block_filter.clone());
-                let mut lighting = world.resource_mut::<PuzzleLighting>();
-                lighting.direction = current.light_direction;
-                lighting.illuminance = current.light_intensity;
-            }
-        },
-    );
+    if sliders.contains(change.source) && change.value.is_finite() {
+        state.data.light_intensity =
+            (change.value.clamp(0.0, 100.0) / 100.0 * MAX_LIGHT_INTENSITY).round();
+        state.status.clear();
+    }
 }
 
+/// 校验全部输入后一次性生成设置；失败时保持原草稿与存档不变。
+fn apply_numeric_fields(
+    data: &mut SaveSettingsData,
+    fields: impl Iterator<Item = (SaveSettingsNumberField, String)>,
+    edit_mode: bool,
+) -> Result<(), &'static str> {
+    use SaveSettingsNumberField::*;
+    let mut direction = crate::game::world::rendering::resolved_sun_direction(data.light_direction);
+    let mut spawn = data.solution_spawn.clone().unwrap_or(PlayerSave {
+        x: 0.5,
+        y: 2.78,
+        z: 10.5,
+        yaw: 0.0,
+        pitch: -0.15,
+        flying: false,
+    });
+    for (field, text) in fields {
+        let value = text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or("save_settings.invalid_number")?;
+        match field {
+            LightX => direction.x = value,
+            LightY => direction.y = value,
+            LightZ => direction.z = value,
+            SpawnX => spawn.x = value,
+            SpawnY => spawn.y = value,
+            SpawnZ => spawn.z = value,
+            SpawnYaw => spawn.yaw = (value % 360.0).to_radians(),
+            SpawnPitch => {
+                if !(-89.9..=89.9).contains(&value) {
+                    return Err("save_settings.invalid_pitch");
+                }
+                spawn.pitch = value.to_radians();
+            }
+        }
+    }
+    let direction = direction
+        .try_normalize()
+        .ok_or("save_settings.invalid_direction")?;
+    data.light_direction = Some(direction);
+    if edit_mode {
+        data.solution_spawn = Some(spawn);
+    }
+    Ok(())
+}
+
+/// 编辑、采集与文件选择只更新草稿，总保存成功后再同步游戏状态。
 pub fn dispatch_save_settings_actions(
-    mut commands: Commands,
     ui_context: UiContext,
+    navigation: Res<UiNavigation>,
     mut actions: MessageReader<UiAction<SaveSettingsAction>>,
     mut state: ResMut<SaveSettingsUiState>,
-    mut solution_state: ResMut<SolutionState>,
+    mut solution: ResMut<SolutionState>,
     mut lighting: ResMut<PuzzleLighting>,
     player: Query<(&FlyCamera, &Transform)>,
+    mut inputs: Query<(&SaveSettingsNumberField, &mut EditableText)>,
 ) {
-    let _ui_scope = ui_context.enter();
+    let _scope = ui_context.enter();
     for message in actions.read() {
-        if message.instance != UiInstanceId::SAVE_SETTINGS {
+        if message.instance != UiInstanceId::SAVE_SETTINGS || !navigation.is_save_settings_open() {
             continue;
         }
-        let action = message.kind.clone();
-        match action {
-            SaveSettingsAction::EditLightDirection
-            | SaveSettingsAction::EditLightIntensity
-            | SaveSettingsAction::EditSolutionSpawn => {
-                open_value_prompt(&mut commands, action, &state);
-            }
-            SaveSettingsAction::CaptureLightDirection => {
-                let Ok((_, transform)) = player.single() else {
-                    continue;
-                };
-                state.data.light_direction =
-                    Some((transform.rotation * Vec3::Z).normalize_or_zero());
-                persist_settings(&mut state, &mut lighting);
-            }
-            SaveSettingsAction::CaptureSolutionSpawn => {
+        if state.file_picker.is_some()
+            && matches!(
+                message.kind,
+                SaveSettingsAction::Save
+                    | SaveSettingsAction::UploadSkybox
+                    | SaveSettingsAction::ClearSkybox
+            )
+        {
+            continue;
+        }
+        state.status.clear();
+        state.status_error = false;
+        match message.kind {
+            SaveSettingsAction::CaptureLightDirection
+            | SaveSettingsAction::CaptureSolutionSpawn => {
                 let Ok((camera, transform)) = player.single() else {
                     continue;
                 };
-                state.data.solution_spawn = Some(capture_player_save(camera, transform));
-                solution_state.solution_spawn = state.data.solution_spawn.clone();
-                persist_settings(&mut state, &mut lighting);
+                let direction = (transform.rotation * Vec3::Z).normalize_or_zero();
+                let spawn = capture_player_save(camera, transform);
+                for (field, mut input) in &mut inputs {
+                    use SaveSettingsNumberField::*;
+                    let value = match (message.kind, field) {
+                        (SaveSettingsAction::CaptureLightDirection, LightX) => direction.x,
+                        (SaveSettingsAction::CaptureLightDirection, LightY) => direction.y,
+                        (SaveSettingsAction::CaptureLightDirection, LightZ) => direction.z,
+                        (SaveSettingsAction::CaptureSolutionSpawn, SpawnX) => spawn.x,
+                        (SaveSettingsAction::CaptureSolutionSpawn, SpawnY) => spawn.y,
+                        (SaveSettingsAction::CaptureSolutionSpawn, SpawnZ) => spawn.z,
+                        (SaveSettingsAction::CaptureSolutionSpawn, SpawnYaw) => {
+                            spawn.yaw.to_degrees()
+                        }
+                        (SaveSettingsAction::CaptureSolutionSpawn, SpawnPitch) => {
+                            spawn.pitch.to_degrees()
+                        }
+                        _ => continue,
+                    };
+                    input.clear();
+                    input.editor.set_text(&format!("{value:.3}"));
+                }
+                if message.kind == SaveSettingsAction::CaptureLightDirection {
+                    state.data.light_direction = Some(direction);
+                } else {
+                    state.data.solution_spawn = Some(spawn);
+                }
             }
-            SaveSettingsAction::SetFactoryFilterMode(mode) => {
-                state.data.factory_block_filter.mode = mode;
-                solution_state.factory_block_filter = Some(state.data.factory_block_filter.clone());
-                persist_settings(&mut state, &mut lighting);
-            }
-            SaveSettingsAction::OpenFactoryPicker => {
-                state.picker_open = true;
-            }
-            SaveSettingsAction::CloseFactoryPicker => {
-                state.picker_open = false;
+            SaveSettingsAction::ToggleFactoryFilterMode => {
+                state.data.factory_block_filter.mode = match state.data.factory_block_filter.mode {
+                    FactoryBlockFilterMode::Blacklist => FactoryBlockFilterMode::Whitelist,
+                    FactoryBlockFilterMode::Whitelist => FactoryBlockFilterMode::Blacklist,
+                };
             }
             SaveSettingsAction::ToggleFactoryBlock(kind) => {
                 if let Some(index) = state
@@ -209,38 +185,155 @@ pub fn dispatch_save_settings_actions(
                 } else {
                     state.data.factory_block_filter.kinds.push(kind);
                 }
-                solution_state.factory_block_filter = Some(state.data.factory_block_filter.clone());
-                persist_settings(&mut state, &mut lighting);
+            }
+            SaveSettingsAction::ClearSkybox => {
+                state.skybox_bytes = None;
+                state.skybox_dirty = true;
             }
             SaveSettingsAction::UploadSkybox => {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                state.file_picker = Some(std::sync::Mutex::new(receiver));
+                // 对话框与文件读取不占用游戏帧；回传结果只属于当前面板草稿。
+                #[cfg(all(
+                    not(target_arch = "wasm32"),
+                    not(any(target_os = "android", target_os = "ios"))
+                ))]
+                std::thread::spawn(move || {
+                    let result = bevy::tasks::block_on(async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("PNG", &["png"])
+                            .pick_file()
+                            .await
+                            .map(|file| std::fs::read(file.path()))
+                            .transpose()
+                            .map_err(|error| error.to_string())
+                    });
+                    let _ = sender.send(result);
+                });
+                #[cfg(target_arch = "wasm32")]
+                wasm_bindgen_futures::spawn_local(async move {
+                    let file = rfd::AsyncFileDialog::new()
+                        .add_filter("PNG", &["png"])
+                        .pick_file()
+                        .await;
+                    let bytes = if let Some(file) = file {
+                        Some(file.read().await)
+                    } else {
+                        None
+                    };
+                    let _ = sender.send(Ok(bytes));
+                });
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let _ = sender.send(Err(i18n.t("save_settings.mobile_picker_unavailable")));
+            }
+            SaveSettingsAction::Save => {
                 let Some(slot) = state.slot.clone() else {
                     continue;
                 };
-                ui.open_text_prompt_then(
-                    &mut commands,
-                    crate::game::ui::core::text_prompt::TextPromptProps {
-                        title: i18n.t("save_settings.skybox_upload"),
-                        default_value: String::new(),
-                        save_text: i18n.t("button.confirm"),
-                        cancel_text: i18n.t("button.cancel"),
-                        max_characters: None,
-                    },
-                    move |result, world| {
-                        let crate::game::ui::core::text_prompt::TextPromptResult::Saved(path) =
-                            result
-                        else {
-                            return;
-                        };
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if let Ok(bytes) = std::fs::read(path.trim()) {
-                            if crate::shared::save::write_save_skybox(&slot, &bytes) {
-                                world.resource_mut::<SaveSettingsUiState>().skybox_bytes =
-                                    Some(bytes.into());
-                            }
-                        }
-                    },
+                let mut next = state.data.clone();
+                let result = apply_numeric_fields(
+                    &mut next,
+                    inputs
+                        .iter()
+                        .map(|(field, input)| (*field, input.value().to_string())),
+                    state.edit_mode,
                 );
+                if let Err(error) = result {
+                    state.status = i18n.t(error);
+                    state.status_error = true;
+                    continue;
+                }
+                if !write_save_settings(&slot, &next) {
+                    state.status = i18n.t("save_settings.save_failed");
+                    state.status_error = true;
+                    continue;
+                }
+                if state.skybox_dirty {
+                    if let Some(bytes) = &state.skybox_bytes {
+                        write_save_skybox(&slot, bytes);
+                    } else {
+                        persistent_storage::remove_save_file(&slot.storage_path(), SKYBOX_FILE);
+                    }
+                }
+                lighting.direction = next.light_direction;
+                lighting.illuminance = next.light_intensity;
+                if state.edit_mode {
+                    solution.solution_spawn = next.solution_spawn.clone();
+                    solution.factory_block_filter = Some(next.factory_block_filter.clone());
+                }
+                state.data = next;
+                state.skybox_dirty = false;
+                state.status = i18n.t("save_settings.saved");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 非数值、非有限数和零方向必须在写入前被拒绝。
+    #[test]
+    fn numeric_validation_rejects_invalid_drafts() {
+        use SaveSettingsNumberField::*;
+        for (field, value) in [
+            (SpawnX, "NaN"),
+            (LightY, "abc"),
+            (SpawnZ, "inf"),
+            (SpawnPitch, "90"),
+        ] {
+            let mut data = SaveSettingsData::default();
+            assert!(
+                apply_numeric_fields(&mut data, [(field, value.to_string())].into_iter(), true)
+                    .is_err()
+            );
+            assert!(data.solution_spawn.is_none());
+        }
+        let mut data = SaveSettingsData::default();
+        assert!(
+            apply_numeric_fields(
+                &mut data,
+                [(LightX, "0"), (LightY, "0"), (LightZ, "0")]
+                    .into_iter()
+                    .map(|(field, value)| (field, value.to_string())),
+                false
+            )
+            .is_err()
+        );
+        assert!(data.light_direction.is_none());
+    }
+
+    /// 表单位置逐轴编辑，度数转换后保存，光源方向归一化。
+    #[test]
+    fn numeric_fields_preserve_positions_and_convert_angles() {
+        use SaveSettingsNumberField::*;
+        let mut data = SaveSettingsData::default();
+        apply_numeric_fields(
+            &mut data,
+            [
+                (LightX, "3"),
+                (LightY, "4"),
+                (LightZ, "0"),
+                (SpawnX, "12.5"),
+                (SpawnY, "-4"),
+                (SpawnZ, "9"),
+                (SpawnYaw, "450"),
+                (SpawnPitch, "-45"),
+            ]
+            .into_iter()
+            .map(|(field, value)| (field, value.to_string())),
+            true,
+        )
+        .unwrap();
+        assert!(
+            data.light_direction
+                .unwrap()
+                .abs_diff_eq(Vec3::new(0.6, 0.8, 0.0), 0.0001)
+        );
+        let spawn = data.solution_spawn.unwrap();
+        assert_eq!((spawn.x, spawn.y, spawn.z), (12.5, -4.0, 9.0));
+        assert!((spawn.yaw - std::f32::consts::FRAC_PI_2).abs() < 0.0001);
+        assert!((spawn.pitch + std::f32::consts::FRAC_PI_4).abs() < 0.0001);
     }
 }

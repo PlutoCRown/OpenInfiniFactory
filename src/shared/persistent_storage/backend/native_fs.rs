@@ -45,6 +45,13 @@ pub fn apply_ops(ops: &[PersistOp]) {
                     bevy::log::warn!("storage put failed `{key}`: {error}");
                 }
             }
+            PersistOp::Remove { key } => {
+                if let Err(error) = fs::remove_file(key_to_path(key)) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        bevy::log::warn!("storage remove `{key}`: {error}");
+                    }
+                }
+            }
             PersistOp::RemovePrefix { prefix } => {
                 if let Some(relative) = prefix.strip_prefix(SAVE_PREFIX) {
                     let relative = relative.trim_end_matches('/');
@@ -101,4 +108,31 @@ fn collect_tree(path: &Path, root: &Path, out: &mut HashMap<String, Vec<u8>>) {
         return;
     };
     out.insert(format!("{SAVE_PREFIX}{relative}"), bytes);
+}
+
+/// 原生附件删除只影响目标文件，确保天空盒清空真正落盘。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 写入后删除单个附件，保留同目录的其他文件和目录本身。
+    #[test]
+    fn remove_attachment_preserves_other_files() {
+        let directory =
+            std::env::temp_dir().join(format!("oif-attachment-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let sky = directory.join("skybox.png");
+        let meta = directory.join("meta.json");
+        fs::write(&meta, b"metadata").unwrap();
+        let key = sky.to_string_lossy().into_owned();
+        apply_ops(&[PersistOp::Put {
+            key: key.clone(),
+            value: vec![1, 2, 3],
+        }]);
+        assert!(sky.exists());
+        apply_ops(&[PersistOp::Remove { key }]);
+        assert!(!sky.exists());
+        assert_eq!(fs::read(&meta).unwrap(), b"metadata");
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

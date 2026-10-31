@@ -162,7 +162,7 @@ mod integration_tests {
         });
     }
 
-    /// 组合完整游戏插件，检查资源归属调整后的启动及更新调度图。
+    /// 组合真实 UI、变换、可见性与游戏插件，检查引擎和业务之间的调度循环。
     #[test]
     fn complete_game_plugin_graph_initializes_without_gpu_or_window() {
         use bevy::asset::{AssetApp, AssetPlugin};
@@ -179,7 +179,14 @@ mod integration_tests {
         .init_asset::<Font>()
         .init_asset::<StandardMaterial>()
         .init_asset::<AudioSource>()
+        .init_asset_loader::<bevy::audio::AudioLoader>()
         .init_resource::<crate::shared::launch::LaunchOptions>()
+        .add_plugins((
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::ui::UiPlugin,
+            bevy::ui_widgets::UiWidgetsPlugins,
+        ))
         .add_plugins(crate::game::GamePlugin);
         app.finish();
         app.cleanup();

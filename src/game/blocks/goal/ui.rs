@@ -1,5 +1,7 @@
-use bevy::picking::prelude::{Click, Pointer};
+use bevy::picking::hover::Hovered;
+use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
 
 use super::GoalBlock;
@@ -298,7 +300,7 @@ fn clear_unsupported_attachments(settings: &mut GoalSettings) -> bool {
 }
 
 fn on_click(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
     mut carried: ResMut<CarriedItem>,
@@ -740,8 +742,8 @@ fn sync_attachment_slot_blocked(
 fn update_face_tooltip(
     ui_context: UiContext,
     ui_navigation: Res<UiNavigation>,
-    stamp_slots: Query<(&GoalStampSlot, &Interaction), With<MaterialIconSlotBlocked>>,
-    paint_slots: Query<(&GoalPaintSlot, &Interaction), With<MaterialIconSlotBlocked>>,
+    stamp_slots: Query<(&GoalStampSlot, &Hovered), With<MaterialIconSlotBlocked>>,
+    paint_slots: Query<(&GoalPaintSlot, &Hovered), With<MaterialIconSlotBlocked>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     ui_scale: Res<UiScale>,
     mut tooltip: Query<(&mut Node, &mut Visibility), (With<GoalFaceTooltip>, Without<Button>)>,
@@ -753,12 +755,8 @@ fn update_face_tooltip(
     };
 
     let show = ui_navigation.active_panel() == Some(UiPanelId::Goal)
-        && (stamp_slots
-            .iter()
-            .any(|(_, interaction)| *interaction == Interaction::Hovered)
-            || paint_slots
-                .iter()
-                .any(|(_, interaction)| *interaction == Interaction::Hovered));
+        && (stamp_slots.iter().any(|(_, interaction)| interaction.get())
+            || paint_slots.iter().any(|(_, interaction)| interaction.get()));
 
     if !show {
         if tooltip_node.display != Display::None {
@@ -782,9 +780,13 @@ fn update_face_tooltip(
     };
 
     tooltip_visibility.set_if_neq(Visibility::Visible);
-    tooltip_node.display = Display::Flex;
-    tooltip_node.left = Val::Px(cursor.x + 16.0);
-    tooltip_node.top = Val::Px(cursor.y + 16.0);
+    let next = Node {
+        display: Display::Flex,
+        left: Val::Px(cursor.x + 16.0),
+        top: Val::Px(cursor.y + 16.0),
+        ..tooltip_node.clone()
+    };
+    tooltip_node.set_if_neq(next);
     if let Ok(mut text) = tooltip_text.single_mut() {
         let label = i18n.t("goal.face_not_attachable");
         if text.0 != label {

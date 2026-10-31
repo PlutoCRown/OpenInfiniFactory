@@ -1,5 +1,5 @@
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{Click, Pointer, Release};
+use bevy::picking::prelude::{PointerClick, PointerRelease};
 use bevy::prelude::*;
 use bevy::ui_widgets::{Slider, SliderRange, ValueChange};
 
@@ -114,14 +114,14 @@ pub fn settings_slider_changed(
 
 /// 轨道单击没有最终 ValueChange，指针松开时提交当前预览值
 pub fn settings_slider_released(
-    release: On<Pointer<Release>>,
+    release: On<PointerRelease>,
     sliders: Query<(), With<Slider>>,
     mut active_slider: ResMut<ActiveSettingsSlider>,
     mut ui_scale: ResMut<UiScale>,
     mut config: ResMut<GameConfig>,
     touch: Res<TouchProfile>,
 ) {
-    if release.event.button != PointerButton::Primary || !sliders.contains(release.entity) {
+    if release.button != PointerButton::Primary || !sliders.contains(release.entity) {
         return;
     }
     let Some(field) = active_slider.field else {
@@ -133,7 +133,7 @@ pub fn settings_slider_released(
 }
 
 pub fn emit_settings_actions(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
     mut writer: MessageWriter<UiAction<SettingsAction>>,
     actions: Query<&SettingsAction>,

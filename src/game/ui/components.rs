@@ -8,10 +8,9 @@ mod text;
 
 pub use button::{
     BUTTON_BG, BUTTON_BORDER_X, BUTTON_HOVER_BG, BUTTON_PRESSED_BG, DisabledButton,
-    auto_width_button, button_border, button_cancelled, button_hovered, button_pressed,
-    button_released, button_shadow, button_unhovered, disabled_border, full_width_button,
-    hover_border, inset_border, menu_button, pressed_border, raised_border, styled_button,
-    text_button,
+    auto_width_button, button_border, button_pressed, button_shadow, disabled_border,
+    full_width_button, hover_border, inset_border, menu_button, pressed_border, raised_border,
+    styled_button, text_button, update_button_styles,
 };
 pub use icon::{UiIconAssets, spawn_ui_icon};
 pub use layout::{
@@ -24,8 +23,7 @@ pub use panel::{
     spawn_panel_with_title_marker,
 };
 pub use scroll::{
-    fix_scroll_clip_picking, scroll_container, scroll_content, scroll_dragged,
-    update_scroll_containers,
+    HorizontalWheelScroll, horizontal_scroll, scroll_container, scroll_content, scroll_dragged,
 };
 pub use slider::{slider_bundle, slider_fill, slider_knob};
 pub use text::{default_button_size, default_font_size, localized_text, text};

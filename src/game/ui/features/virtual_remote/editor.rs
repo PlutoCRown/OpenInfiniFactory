@@ -2,7 +2,7 @@
 
 use bevy::ecs::system::SystemState;
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{Drag, Pointer, Press, Release};
+use bevy::picking::prelude::{PointerDrag, PointerPress, PointerRelease};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -460,7 +460,7 @@ fn percent_to_scale(percent: f32) -> f32 {
 }
 
 pub fn on_editor_control_press(
-    mut click: On<Pointer<Press>>,
+    mut click: On<PointerPress>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     mut editor: ResMut<VirtualLayoutEditorState>,
     draft: Res<VirtualLayoutDraft>,
@@ -472,7 +472,7 @@ pub fn on_editor_control_press(
     scale_sliders: Query<(), With<VirtualLayoutScaleSlider>>,
     mut commands: Commands,
 ) {
-    if !editor_open.0 || click.event.button != PointerButton::Primary {
+    if !editor_open.0 || click.button != PointerButton::Primary {
         return;
     }
     if exit_buttons.get(click.entity).is_ok() {
@@ -561,7 +561,7 @@ pub fn on_editor_control_press(
 }
 
 pub fn on_editor_drag(
-    mut drag: On<Pointer<Drag>>,
+    mut drag: On<PointerDrag>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     mut editor: ResMut<VirtualLayoutEditorState>,
     mut draft: ResMut<VirtualLayoutDraft>,
@@ -569,7 +569,7 @@ pub fn on_editor_drag(
     controls: Query<&VirtualRemoteControl>,
     scale_sliders: Query<(&ComputedNode, &UiGlobalTransform), With<VirtualLayoutScaleSlider>>,
 ) {
-    if !editor_open.0 || drag.event.button != PointerButton::Primary {
+    if !editor_open.0 || drag.button != PointerButton::Primary {
         return;
     }
 
@@ -587,9 +587,8 @@ pub fn on_editor_drag(
             return;
         }
         let start_percent = scale_to_percent(start_scale) / 100.0;
-        let percent = (start_percent
-            + (drag.pointer_location.position.x - start_x) / bounds.width())
-        .clamp(0.0, 1.0);
+        let percent =
+            (start_percent + (drag.pointer.position.x - start_x) / bounds.width()).clamp(0.0, 1.0);
         let mut t = draft.layout.transform(selected);
         t.scale = percent_to_scale(percent);
         draft.layout.set_transform(selected, t);
@@ -602,7 +601,7 @@ pub fn on_editor_drag(
         return;
     };
     drag.propagate(false);
-    let pos = drag.pointer_location.position;
+    let pos = drag.pointer.position;
     if editor.selected != Some(control.0) {
         editor.selected = Some(control.0);
         editor.drag_last = Some(pos);
@@ -646,11 +645,11 @@ pub fn on_editor_drag(
 }
 
 pub fn on_editor_release(
-    release: On<Pointer<Release>>,
+    release: On<PointerRelease>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     mut editor: ResMut<VirtualLayoutEditorState>,
 ) {
-    if !editor_open.0 || release.event.button != PointerButton::Primary {
+    if !editor_open.0 || release.button != PointerButton::Primary {
         return;
     }
     editor.drag_last = None;
@@ -658,13 +657,13 @@ pub fn on_editor_release(
 }
 
 pub fn on_editor_scale_press(
-    mut press: On<Pointer<Press>>,
+    mut press: On<PointerPress>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     mut editor: ResMut<VirtualLayoutEditorState>,
     draft: Res<VirtualLayoutDraft>,
     scale_sliders: Query<(), With<VirtualLayoutScaleSlider>>,
 ) {
-    if !editor_open.0 || press.event.button != PointerButton::Primary {
+    if !editor_open.0 || press.button != PointerButton::Primary {
         return;
     }
     if scale_sliders.get(press.entity).is_err() {
@@ -675,7 +674,7 @@ pub fn on_editor_scale_press(
         return;
     };
     editor.scale_drag_start = Some((
-        press.pointer_location.position.x,
+        press.pointer.position.x,
         draft.layout.transform(selected).scale,
     ));
 }
