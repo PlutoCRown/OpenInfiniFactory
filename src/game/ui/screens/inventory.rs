@@ -1,9 +1,9 @@
 use bevy::prelude::*;
-use bevy::ui_widgets::Button;
 
 use super::super::components::{
-    INVENTORY_SLOT_GAP, INVENTORY_TRAY_PADDING, PanelOptions, compact_raised_panel,
-    default_button_size, inventory_tray_row_bundle, spawn_panel_with_title, text,
+    INVENTORY_SLOT_GAP, INVENTORY_TRAY_PADDING, PANEL_INSET_BG, PanelOptions, compact_raised_panel,
+    default_button_size, default_font_size, inventory_tray_row_bundle, recessed_surface,
+    spawn_panel_with_title, tab_bar, tab_button, tab_content, text,
 };
 use super::super::types::{
     BACKPACK_SLOTS, CarriedItemPreview, GameplayHudVisibility, HOTBAR_SLOTS, InGameHudStyle,
@@ -103,6 +103,11 @@ pub fn spawn_inventory_panel(
     };
     let mut options =
         PanelOptions::new(inventory_panel_width(backpack_cols), "inventory.title").start_hidden();
+    if entry == WorldEntryMode::Free {
+        // 页签内容框比通用凹槽稍宽，补足边缘以保留原有槽位列数。
+        options.width += 12.0;
+        options = options.flat_content();
+    }
     // 触控无 Esc，标题栏需要关钮
     if touch.enabled {
         options = options.closable();
@@ -119,60 +124,67 @@ pub fn spawn_inventory_panel(
                 panel
                     .spawn(Node {
                         width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(6.0),
-                        margin: UiRect::bottom(Val::Px(8.0)),
+                        flex_direction: FlexDirection::Column,
                         ..default()
                     })
-                    .with_children(|tabs| {
-                        for (tab, key) in [
-                            (FreeInventoryTab::Edit, "mode.edit"),
-                            (FreeInventoryTab::Play, "mode.play"),
-                            (FreeInventoryTab::Material, "inventory.tab.material"),
-                        ] {
-                            tabs.spawn((
-                                Button,
-                                bevy::picking::hover::Hovered::default(),
-                                Node {
-                                    height: Val::Px(default_button_size(28.0)),
-                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                                    border: UiRect::all(Val::Px(2.0)),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.22, 0.24, 0.26)),
-                                BorderColor::all(Color::srgb(0.4, 0.42, 0.45)),
-                                InventoryTabButton(tab),
-                            ))
-                            .with_children(|button| {
-                                button.spawn(text(i18n.t(key), 13.0, Color::WHITE));
-                            });
-                        }
+                    .with_children(|body| {
+                        body.spawn(tab_bar()).with_children(|tabs| {
+                            for (tab, key) in [
+                                (FreeInventoryTab::Edit, "mode.edit"),
+                                (FreeInventoryTab::Play, "mode.play"),
+                                (FreeInventoryTab::Material, "inventory.tab.material"),
+                            ] {
+                                tabs.spawn((
+                                    tab_button(Node {
+                                        height: Val::Px(default_button_size(36.0)),
+                                        ..default()
+                                    }),
+                                    InventoryTabButton(tab),
+                                ))
+                                .with_children(|button| {
+                                    button.spawn(text(i18n.t(key), 13.0, Color::WHITE)).insert(
+                                        TextFont {
+                                            font_size: default_font_size(13.0),
+                                            weight: FontWeight::SEMIBOLD,
+                                            ..default()
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                        body.spawn(tab_content()).with_children(|frame| {
+                            frame
+                                .spawn(recessed_surface(inventory_grid_node(), PANEL_INSET_BG))
+                                .with_children(spawn_inventory_grid);
+                        });
                     });
+            } else {
+                panel
+                    .spawn(inventory_grid_node())
+                    .with_children(spawn_inventory_grid);
             }
-            // Panel 已有内凹，格子直接排，不再套一层凹陷框
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        display: Display::Flex,
-                        flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
-                        row_gap: Val::Px(INVENTORY_SLOT_GAP),
-                        column_gap: Val::Px(INVENTORY_SLOT_GAP),
-                        padding: UiRect::all(Val::Px(INVENTORY_TRAY_PADDING)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                ))
-                .with_children(|grid| {
-                    for index in 0..BACKPACK_SLOTS {
-                        spawn_slot(grid, SlotArea::Backpack, index);
-                    }
-                });
         },
     );
+}
+
+/// 背包网格沿用固定槽位间距，页签模式额外由灰框包住凹槽。
+fn inventory_grid_node() -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        flex_direction: FlexDirection::Row,
+        flex_wrap: FlexWrap::Wrap,
+        row_gap: Val::Px(INVENTORY_SLOT_GAP),
+        column_gap: Val::Px(INVENTORY_SLOT_GAP),
+        padding: UiRect::all(Val::Px(INVENTORY_TRAY_PADDING)),
+        ..default()
+    }
+}
+
+/// 向背包内容区挂载所有可交互的物品槽。
+fn spawn_inventory_grid(grid: &mut ChildSpawnerCommands) {
+    for index in 0..BACKPACK_SLOTS {
+        spawn_slot(grid, SlotArea::Backpack, index);
+    }
 }
 
 /// 手持物品预览：纯 Icon，居中跟在光标下

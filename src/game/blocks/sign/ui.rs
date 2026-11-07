@@ -19,9 +19,8 @@ use crate::game::session::EditableWorldParams;
 use crate::game::state::{GameMode, SolutionState, UiPanelId};
 use crate::game::ui::access::{UiContext, i18n, ui, ui_icons};
 use crate::game::ui::components::{
-    BUTTON_BG, PanelOptions, button_border, button_shadow, default_button_size, localized_text,
-    raised_border, spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text,
-    transparent_node,
+    BUTTON_BG, PanelOptions, button_border, default_button_size, localized_text, raised_border,
+    spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text, transparent_node,
 };
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
@@ -176,7 +175,6 @@ fn spawn_edit_text_button(parent: &mut ChildSpawnerCommands) {
                 raised_border(),
                 BUTTON_BG,
             ),
-            button_shadow(),
             SignAction::EditText,
         ))
         .with_children(|button| {

@@ -41,6 +41,7 @@ pub const DEFAULT_CONFIG: GameConfig = GameConfig {
     vsync_enabled: true,
     skybox_enabled: true,
     window_mode: ConfigWindowMode::Windowed,
+    window_state: None,
     language: None,
     place_selection_mode: ConfigSelectionMode::Point,
     delete_selection_mode: ConfigSelectionMode::Point,
@@ -80,6 +81,9 @@ pub struct GameConfig {
     /// 桌面窗口模式（Web/移动端忽略）
     #[serde(default)]
     pub window_mode: ConfigWindowMode,
+    /// 桌面窗口的普通尺寸、屏幕位置及最大化状态。
+    #[serde(default)]
+    pub window_state: Option<WindowState>,
     #[serde(default)]
     pub language: Option<Language>,
     #[serde(default)]
@@ -90,6 +94,15 @@ pub struct GameConfig {
     pub key_bindings: KeyBindings,
     #[serde(default = "default_virtual_controls")]
     pub virtual_controls: VirtualControlsLayout,
+}
+
+/// 桌面窗口恢复信息：尺寸使用逻辑像素，位置使用屏幕物理像素。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub width: f32,
+    pub height: f32,
+    pub position: Option<[i32; 2]>,
+    pub maximized: bool,
 }
 
 impl Default for GameConfig {

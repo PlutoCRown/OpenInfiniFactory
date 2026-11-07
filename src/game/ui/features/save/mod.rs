@@ -1,5 +1,8 @@
 mod actions;
 mod confirm;
+/// 原生 GPU 回读实际主菜单和存档列表，用于表面层次与状态截图验收。
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod preview_tests;
 mod prompt;
 pub mod types;
 mod update;

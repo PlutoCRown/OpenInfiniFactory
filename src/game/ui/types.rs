@@ -10,8 +10,9 @@ pub use crate::game::ui::core::{
 pub use crate::game::ui::features::save::types::{
     SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
     SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPanel,
-    SaveListPuzzleRows, SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName,
-    SaveListSaveRow, SaveListSolutionRows, SaveListSolutionSection, SaveListTitleText,
+    SaveListPreviewTitle, SaveListPuzzleRows, SaveListRenderState, SaveListRowKind,
+    SaveListRowMeta, SaveListRowName, SaveListSaveRow, SaveListSolutionRows,
+    SaveListSolutionSection, SaveListTitleText,
 };
 pub use crate::game::ui::features::settings::types::{
     AUDIO_SETTINGS, GAMEPLAY_SETTINGS, GRAPHICS_SETTINGS, OpenSettingsDropdown, PendingKeyBind,

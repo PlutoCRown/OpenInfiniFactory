@@ -34,7 +34,9 @@ impl Plugin for SettingsPlugin {
             .add_observer(settings_slider_released)
             .add_systems(
                 Update,
-                dispatch_settings_actions.in_set(crate::game::schedule::GameSet::Menus),
+                (dispatch_settings_actions, update_settings_tabs_ui)
+                    .chain()
+                    .in_set(crate::game::schedule::GameSet::Menus),
             )
             .add_systems(
                 Update,
@@ -42,7 +44,6 @@ impl Plugin for SettingsPlugin {
                     update_settings_text_ui,
                     update_settings_sliders_ui,
                     update_settings_dropdowns_ui,
-                    update_settings_tabs_ui,
                 )
                     .run_if(
                         |ui_navigation: Res<crate::game::ui::core::runtime::UiNavigation>| {

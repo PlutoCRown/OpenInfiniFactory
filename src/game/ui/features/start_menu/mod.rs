@@ -36,7 +36,11 @@ const START_MENU_BUTTONS: &[StartMenuButton] = &[
     #[cfg(not(target_arch = "wasm32"))]
     StartMenuButton {
         label_key: "button.quit_game",
-        on_click: |_commands| std::process::exit(0),
+        on_click: |commands| {
+            commands.queue(|world: &mut World| {
+                world.write_message(AppExit::Success);
+            });
+        },
     },
 ];
 
@@ -53,15 +57,53 @@ impl Plugin for StartMenuPlugin {
     }
 }
 
+/// 主要操作各占一个内凹分组，红色退出单独组成底栏。
 pub fn spawn_start_menu_buttons(panel: &mut ChildSpawnerCommands) {
-    for (index, button) in START_MENU_BUTTONS.iter().enumerate() {
-        spawn_menu_button(
-            panel,
-            MenuButtonSet::StartMenu,
-            index as u8,
-            button.label_key,
-        );
+    use crate::game::ui::components::recessed_surface;
+    for (index, button) in START_MENU_BUTTONS
+        .iter()
+        .enumerate()
+        .filter(|(_, button)| button.label_key != "button.quit_game")
+    {
+        panel
+            .spawn(recessed_surface(
+                Node {
+                    width: Val::Percent(100.0),
+                    padding: UiRect::all(Val::Px(6.0)),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                Color::srgb_u8(32, 30, 32),
+            ))
+            .with_children(|group| {
+                spawn_menu_button(
+                    group,
+                    MenuButtonSet::StartMenu,
+                    index as u8,
+                    button.label_key,
+                )
+            });
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    panel
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            height: Val::Px(42.0),
+            column_gap: Val::Px(12.0),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|footer| {
+            footer
+                .spawn(Node {
+                    width: Val::Px(140.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|button| {
+                    spawn_menu_button(button, MenuButtonSet::StartMenu, 2, "button.quit_game")
+                });
+        });
 }
 
 fn dispatch_start_menu_clicks(
@@ -123,4 +165,154 @@ fn start_menu_escape(
         return;
     }
     let _ = close.dismiss_start_menu_overlay(&mut commands);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::ui::components::UiIconAssets;
+    use crate::game::ui::core::UiMountState;
+    use crate::game::ui::features::save::SaveListRenderState;
+    use crate::game::ui::menu_button::{MenuButtonMarker, register_menu_button_clicks};
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::{
+        backend::HitData,
+        pointer::{Location, PointerButton, PointerId},
+        prelude::Pointer,
+    };
+
+    /// 提供真实菜单挂载所需资源，不启动窗口或渲染，也不写入存档。
+    fn menu_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<GameMode>()
+            .init_resource::<UiNavigation>()
+            .init_resource::<UiMountState>()
+            .init_resource::<crate::game::session::SessionBusy>()
+            .init_resource::<UiScale>()
+            .init_resource::<SaveState>()
+            .init_resource::<SolutionState>()
+            .init_resource::<SaveListRenderState>()
+            .insert_resource(crate::shared::i18n::I18n::new(
+                crate::shared::i18n::Language::English,
+            ))
+            .insert_resource(crate::game::ui::systems::UiFont(Handle::default()))
+            .insert_resource(UiIconAssets {
+                rules: Handle::default(),
+                crosshair: default(),
+                close: default(),
+                edit: default(),
+                delete: default(),
+            })
+            .add_systems(
+                Update,
+                (dispatch_start_menu_clicks, sync_start_menu_mounts).chain(),
+            );
+        register_menu_button_clicks(&mut app);
+        let root = app.world_mut().spawn(Node::default()).id();
+        app.insert_resource(UiRootEntity(root));
+        app
+    }
+
+    /// 从真实主菜单按钮点击进入存档列表，检查延迟挂载的完整组件组合。
+    #[test]
+    fn start_playing_click_mounts_save_list() {
+        let mut app = menu_app();
+        app.update();
+        let button = app
+            .world_mut()
+            .query::<(Entity, &MenuButtonMarker)>()
+            .iter(app.world())
+            .find(|(_, marker)| marker.set == MenuButtonSet::StartMenu && marker.index == 0)
+            .map(|(entity, _)| entity)
+            .unwrap();
+        app.world_mut().trigger(PointerClick {
+            entity: button,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: NormalizedRenderTarget::None {
+                        width: 1280,
+                        height: 720,
+                    },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            count: 1,
+            duration: std::time::Duration::from_millis(100),
+        });
+        app.update();
+        assert_eq!(
+            app.world().resource::<UiNavigation>().start_menu(),
+            StartMenuPage::SaveList
+        );
+        let mounts = app.world().resource::<UiMountState>();
+        assert!(mounts.main_menu.is_none());
+        assert!(
+            mounts
+                .save_list
+                .is_some_and(|entity| app.world().get_entity(entity).is_ok())
+        );
+        assert!(
+            app.world_mut()
+                .query::<&crate::game::ui::types::SaveListPanel>()
+                .iter(app.world())
+                .next()
+                .is_some()
+        );
+    }
+    /// 真实生成存档卡片、各模式游玩 UI 和全部方块面板，覆盖共用按钮的延迟调用点。
+    #[test]
+    fn lazy_gameplay_and_block_views_mount_without_duplicate_components() {
+        let mut app = menu_app();
+        let _scope = crate::game::ui::access::enter_ui_world(app.world());
+        let mut panel_count = 0;
+        {
+            let mut commands = app.world_mut().commands();
+            commands.spawn(Node::default()).with_children(|root| {
+                crate::game::ui::screens::spawn_save_puzzle_row(root, "test_puzzle".into());
+                crate::game::ui::screens::spawn_save_solution_card(
+                    root,
+                    Some("test_solution".into()),
+                );
+                crate::game::ui::screens::spawn_save_solution_card(root, None);
+                for hooks in inventory::iter::<crate::game::blocks::panels::BlockPanelHooks> {
+                    (hooks.spawn_panel)(root);
+                    (hooks.spawn_overlays)(root);
+                    panel_count += 1;
+                }
+            });
+            for entry in [
+                WorldEntryMode::EditPuzzle,
+                WorldEntryMode::PlaySolution,
+                WorldEntryMode::Free,
+            ] {
+                for enabled in [false, true] {
+                    crate::game::ui::layout::setup_playing_ui(
+                        &mut commands,
+                        Handle::default(),
+                        crate::shared::touch_profile::TouchProfile { enabled },
+                        if entry == WorldEntryMode::EditPuzzle {
+                            crate::game::state::BuilderMode::Edit
+                        } else {
+                            crate::game::state::BuilderMode::Play
+                        },
+                        entry,
+                        crate::game::session::SessionBusy::default(),
+                    );
+                }
+            }
+        }
+        app.world_mut().flush();
+        assert!(panel_count >= 2, "block panel registry was empty");
+        assert_eq!(
+            app.world_mut()
+                .query::<&crate::game::ui::types::PlayingUiRoot>()
+                .iter(app.world())
+                .count(),
+            6
+        );
+    }
 }

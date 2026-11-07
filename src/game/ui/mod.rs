@@ -28,7 +28,9 @@ use crate::game::ui::core::host::UiAction;
 use crate::game::ui::core::text_prompt::{
     PendingTextPromptHandler, emit_text_prompt_actions, update_text_prompt_ui,
 };
-use components::{button_pressed, horizontal_scroll, scroll_dragged, update_button_styles};
+use components::{
+    button_pressed, horizontal_scroll, scroll_dragged, update_button_styles, update_input_surfaces,
+};
 use core::UiMountState;
 use features::UiFeaturesPlugin;
 use menu_button::register_menu_button_clicks;
@@ -37,7 +39,8 @@ pub struct GameUiPlugin;
 
 impl Plugin for GameUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<UiAction>()
+        app.add_plugins(components::UiSurfacePlugin)
+            .add_message::<UiAction>()
             .insert_resource(UiNavigation::default())
             .insert_resource(UiMountState::default())
             .insert_resource(crate::game::ui::core::host::UiHost::default())
@@ -105,6 +108,7 @@ impl Plugin for GameUiPlugin {
                     update_text_prompt_ui,
                     update_confirm_dialog_ui,
                     update_button_styles,
+                    update_input_surfaces,
                     apply_ui_font,
                 )
                     .in_set(crate::game::schedule::GameSet::UiChrome),

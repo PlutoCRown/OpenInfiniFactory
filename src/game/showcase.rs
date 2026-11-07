@@ -23,8 +23,7 @@ use crate::game::ui::core::StartMenuPage;
 use crate::game::ui::core::host::UiRootEntity;
 use crate::game::ui::{LocalizedText, UiNavigation};
 use crate::game::world::animation::{
-    AnimationTiming, BreakDebrisParticle, LaserBeamBurst, SIMULATION_TURN_SECONDS,
-    WeldBurstParticle, WeldSpark,
+    AnimationTiming, BreakDebrisParticle, LaserBeamBurst, WeldBurstParticle, WeldSpark,
 };
 use crate::game::world::rendering::{
     BlockEntity, GoalGhostMaterial, PortalFlashQueue, PortalMaterial, SceneChunkMeshes,
@@ -459,7 +458,7 @@ fn setup_start_menu_showcase(
         &render_assets,
         &HashMap::new(),
         &HashMap::new(),
-        AnimationTiming::simulation(SIMULATION_TURN_SECONDS),
+        AnimationTiming::simulation(playback.turn_seconds),
         &HashSet::new(),
         &mut block_index,
         &mut scene_chunks,
@@ -617,7 +616,7 @@ fn resize_start_menu_showcase_view(
     });
 }
 
-/// 按固定节奏推进同一套 ECS 模拟，在材料交付后淡出并恢复初始快照。
+/// 按场景回合间隔连续播放模拟动画，在材料交付后淡出并恢复初始快照。
 fn advance_start_menu_showcase(
     time: Res<Time>,
     navigation: Res<UiNavigation>,
@@ -659,7 +658,7 @@ fn advance_start_menu_showcase(
         ShowcasePhase::Running => {
             showcase.turn_elapsed += delta;
             if showcase.turn_elapsed >= showcase.playback.turn_seconds {
-                showcase.turn_elapsed %= showcase.playback.turn_seconds;
+                showcase.turn_elapsed -= showcase.playback.turn_seconds;
                 let before = showcase.session.world.clone();
                 let output = showcase.session.simulate_next_turn_with_logging(false);
                 let after = showcase.session.world.clone();
@@ -677,7 +676,7 @@ fn advance_start_menu_showcase(
                     &after,
                     &output,
                     &previous_powered_wires,
-                    SIMULATION_TURN_SECONDS,
+                    showcase.playback.turn_seconds,
                     &mut scene,
                     &mut stats,
                     &mut portal_flash_queue,
@@ -732,7 +731,7 @@ fn advance_start_menu_showcase(
                     &render_assets,
                     &HashMap::new(),
                     &HashMap::new(),
-                    AnimationTiming::simulation(SIMULATION_TURN_SECONDS),
+                    AnimationTiming::simulation(showcase.playback.turn_seconds),
                     &HashSet::new(),
                     &mut showcase.block_index,
                     &mut showcase.scene_chunks,

@@ -23,25 +23,20 @@ use bevy::render::{
 use super::lighting::resolved_sun_direction;
 use crate::shared::save::PuzzleLighting;
 
-/// 随相机提取到渲染世界的太阳、曝光和连续动画时间。
+/// 随相机提取太阳方向和动画时间，背景颜色不参与场景光照。
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
 #[extract_app(RenderApp)]
+#[extract_component_sync_target((Self, DynamicUniformIndex<ProceduralSky>))]
 pub(super) struct ProceduralSky {
     pub sun_dir: Vec3,
-    exposure: f32,
-    sun_color: Vec3,
     pub time: f32,
 }
 
 impl ProceduralSky {
-    /// 初建天空和关卡光照变化共用同一组线性光照参数。
+    /// 只同步太阳圆盘方向，云不读取关卡灯光的强度和颜色。
     pub fn from_lighting(lighting: &PuzzleLighting) -> Self {
-        let color = lighting.color.to_linear();
         Self {
             sun_dir: resolved_sun_direction(lighting.direction),
-            exposure: 0.055,
-            sun_color: Vec3::new(color.red, color.green, color.blue)
-                * (lighting.illuminance / 9500.0).max(0.0),
             time: 0.0,
         }
     }
@@ -277,12 +272,15 @@ struct SkyTargetCache {
 
 /// 在不透明物体之后、透明物体之前写入远平面背景，保留 HDR 与场景深度。
 fn render_procedural_sky(
-    view: ViewQuery<(
-        &ViewTarget,
-        &ViewDepthStencilTexture,
-        &ViewUniformOffset,
-        &DynamicUniformIndex<ProceduralSky>,
-    )>,
+    view: ViewQuery<
+        (
+            &ViewTarget,
+            &ViewDepthStencilTexture,
+            &ViewUniformOffset,
+            &DynamicUniformIndex<ProceduralSky>,
+        ),
+        With<ProceduralSky>,
+    >,
     pipeline: Option<Res<SkyPipeline>>,
     pipelines: Res<PipelineCache>,
     views: Res<ViewUniforms>,
@@ -410,7 +408,34 @@ mod tests {
     #[derive(Resource, Default)]
     struct Captures(Vec<Image>);
 
-    /// 无窗口绘制云与前景，确认合成不覆盖物体且 resize 后仍有画面。
+    /// 等待实际 GPU 截图，供尺寸变化和关闭天空后的像素检查共用。
+    fn capture_image(app: &mut App, image: &Handle<Image>) -> Image {
+        let count = app.world().resource::<Captures>().0.len();
+        app.world_mut()
+            .spawn(Screenshot::image(image.clone()))
+            .observe(
+                |event: On<ScreenshotCaptured>, mut captures: ResMut<Captures>| {
+                    captures.0.push(event.image.clone());
+                },
+            );
+        for _ in 0..20 {
+            app.update();
+            app.world()
+                .resource::<RenderDevice>()
+                .poll(PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+            if app.world().resource::<Captures>().0.len() > count {
+                return app.world().resource::<Captures>().0.last().unwrap().clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("GPU screenshot timed out");
+    }
+
+    /// 验证天空遮挡、尺寸变化，以及关闭后透明前景不再透出残留云。
     #[test]
     #[ignore = "需要原生 GPU；cargo test --lib sky_gpu_smoke -- --ignored --nocapture"]
     fn sky_gpu_smoke() {
@@ -472,6 +497,10 @@ mod tests {
             .world_mut()
             .spawn((
                 Camera3d::default(),
+                Camera {
+                    clear_color: ClearColorConfig::Custom(Color::BLACK),
+                    ..default()
+                },
                 Hdr,
                 Msaa::Off,
                 Tonemapping::TonyMcMapface,
@@ -495,7 +524,7 @@ mod tests {
             });
         app.world_mut().spawn((
             Mesh3d(mesh),
-            MeshMaterial3d(material),
+            MeshMaterial3d(material.clone()),
             Transform::from_translation(camera_transform.forward() * 3.0),
         ));
         for (width, height) in [(640, 360), (801, 451)] {
@@ -552,35 +581,7 @@ mod tests {
                     pipelines.get_render_pipeline_state(id)
                 );
             }
-            app.world_mut()
-                .spawn(Screenshot::image(image.clone()))
-                .observe(
-                    |event: On<ScreenshotCaptured>, mut captures: ResMut<Captures>| {
-                        captures.0.push(event.image.clone());
-                    },
-                );
-            let count = app.world().resource::<Captures>().0.len();
-            for _ in 0..20 {
-                app.update();
-                app.world()
-                    .resource::<RenderDevice>()
-                    .poll(PollType::Wait {
-                        submission_index: None,
-                        timeout: None,
-                    })
-                    .unwrap();
-                if app.world().resource::<Captures>().0.len() > count {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let captures = app.world().resource::<Captures>();
-            assert!(captures.0.len() > count, "GPU screenshot timed out");
-            let rgba = captures
-                .0
-                .last()
-                .unwrap()
-                .clone()
+            let rgba = capture_image(&mut app, &image)
                 .try_into_dynamic()
                 .unwrap()
                 .to_rgba8();
@@ -596,12 +597,41 @@ mod tests {
                 rgba.save(path).unwrap();
             }
         }
-        // 主世界移除后，提取世界也必须清除天空，避免关闭后继续绘制。
+        // 改为半透明前景后再关闭天空，直接检查原先漏绘制的背景像素。
+        {
+            let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let material = materials.get_mut(&material).unwrap();
+            material.base_color = Color::srgb(1.0, 0.0, 0.5).with_alpha(0.5);
+            material.alpha_mode = AlphaMode::Blend;
+        }
+        // 关闭色调映射，避免其跨通道调色干扰黑色背景的像素断言。
+        app.world_mut().entity_mut(camera).insert(Tonemapping::None);
         app.world_mut().entity_mut(camera).remove::<ProceduralSky>();
         app.update();
         let render = app.sub_app_mut(RenderApp);
         let world = render.world_mut();
         let mut skies = world.query::<&ProceduralSky>();
         assert_eq!(skies.iter(world).count(), 0);
+        let mut indices = world.query::<&DynamicUniformIndex<ProceduralSky>>();
+        assert_eq!(indices.iter(world).count(), 0, "stale sky GPU index");
+        let rgba = capture_image(&mut app, &image)
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgba8();
+        let (width, height) = rgba.dimensions();
+        let corner = rgba.get_pixel(width / 4, height / 4);
+        assert!(
+            corner.0[..3].iter().all(|&c| c <= 1),
+            "sky still visible: {corner:?}"
+        );
+        let center = rgba.get_pixel(width / 2, height / 2);
+        assert!(
+            center[0] > 10 && center[2] > 10,
+            "transparent foreground missing: {center:?}"
+        );
+        assert!(
+            center[1] <= 1,
+            "sky visible through transparent foreground: {center:?}"
+        );
     }
 }

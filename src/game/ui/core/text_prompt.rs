@@ -8,8 +8,8 @@ use bevy::ui_widgets::TextInput;
 use bevy::window::PrimaryWindow;
 
 use crate::game::ui::components::{
-    BUTTON_BG, auto_width_button, default_button_size, default_font_size, flex_row_auto,
-    inset_border, panel_bundle, panel_content, panel_title_bar, panel_title_label, text,
+    CONTROL_TEXT, auto_width_button, default_button_size, default_font_size, flex_row_auto,
+    input_surface, panel_bundle, panel_content, panel_title_bar, panel_title_label, text,
 };
 use crate::game::ui::core::host::{UiAction, UiActionKind, UiHost};
 use crate::game::ui::core::text_input::primary_click;
@@ -123,7 +123,7 @@ pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
                 panel_content(),
                 children![
                     (
-                        Node {
+                        input_surface(Node {
                             width: Val::Percent(100.0),
                             min_height: Val::Px(default_button_size(38.0)),
                             padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
@@ -131,9 +131,7 @@ pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
                             align_items: AlignItems::Center,
                             overflow: Overflow::clip(),
                             ..default()
-                        },
-                        inset_border(),
-                        BackgroundColor(BUTTON_BG),
+                        }),
                         children![(
                             Node {
                                 width: Val::Percent(100.0),
@@ -150,7 +148,7 @@ pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
                                 font_size: default_font_size(16.0),
                                 ..default()
                             },
-                            TextColor(Color::WHITE),
+                            TextColor(CONTROL_TEXT),
                             TextLayout::no_wrap(),
                             TextCursorStyle::default(),
                             TextPromptInput,

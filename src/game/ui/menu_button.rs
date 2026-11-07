@@ -3,8 +3,12 @@
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
-use crate::game::ui::components::{full_width_button, localized_text};
+use crate::game::ui::access::{i18n, ui_font};
+use crate::game::ui::components::{
+    ButtonKind, ButtonSkin, CONTROL_TEXT, default_font_size, full_width_button,
+};
 use crate::game::ui::core::text_input::primary_click;
+use crate::game::ui::types::LocalizedText;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Message)]
 pub struct MenuButtonClick {
@@ -24,19 +28,46 @@ pub struct MenuButtonMarker {
     pub index: u8,
 }
 
+/// 主菜单使用宽大粗体操作按钮，暂停菜单继续使用紧凑尺寸。
 pub fn spawn_menu_button(
     parent: &mut ChildSpawnerCommands,
     set: MenuButtonSet,
     index: u8,
     label_key: &'static str,
 ) {
-    const HEIGHT: f32 = 38.0;
-    const FONT_SIZE: f32 = 16.0;
+    let is_main = set == MenuButtonSet::StartMenu;
+    let quit = label_key == "button.quit_game";
+    let height = if is_main && !quit { 50.0 } else { 34.0 };
+    let kind = if quit {
+        ButtonKind::Destructive
+    } else if is_main && index == 0 {
+        ButtonKind::Positive
+    } else {
+        ButtonKind::Standard
+    };
 
     parent
-        .spawn((full_width_button(HEIGHT), MenuButtonMarker { set, index }))
+        .spawn((
+            full_width_button(height),
+            MenuButtonMarker { set, index },
+            ButtonSkin { kind, ..default() },
+        ))
         .with_children(|button| {
-            button.spawn(localized_text(label_key, FONT_SIZE, Color::WHITE));
+            button.spawn((
+                Text::new(i18n.t(label_key)),
+                TextFont {
+                    font: ui_font().into(),
+                    font_size: default_font_size(if is_main { 18.0 } else { 16.0 }),
+                    weight: if is_main {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    },
+                    ..default()
+                },
+                TextColor(CONTROL_TEXT),
+                LocalizedText { key: label_key },
+            ));
         });
 }
 

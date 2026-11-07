@@ -9,8 +9,8 @@ use crate::game::blocks::{
 use crate::game::state::UiPanelId;
 use crate::game::ui::components::{
     BUTTON_BG, BUTTON_PRESSED_BG, default_button_size, default_font_size, hover_border,
-    inset_border, localized_text, menu_button, raised_border, styled_button, text,
-    transparent_node, ui_logical_bounds,
+    inset_border, localized_text, menu_button, raised_border, recessed_surface, styled_button,
+    text, transparent_node, ui_logical_bounds,
 };
 use crate::game::ui::core::DropdownSurface;
 use crate::game::ui::types::{CarriedItem, HoverTooltip, UiActionLabel};
@@ -461,27 +461,19 @@ pub fn sync_dropdown_overlay(
 
 fn material_slot_button() -> impl Bundle {
     // 与背包物品槽同款凹槽样式；不挂 HoverButton，避免移出后被恢复成凸起按钮边框
-    const SLOT_BORDER: f32 = 3.0;
     (
         Button,
         bevy::picking::hover::Hovered::default(),
         MaterialIconSlot,
-        Node {
-            width: Val::Px(default_button_size(54.0)),
-            height: Val::Px(default_button_size(54.0)),
-            border: UiRect::all(Val::Px(SLOT_BORDER)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        inset_border(),
-        BackgroundColor(Color::srgb(0.255, 0.251, 0.251)),
-        BoxShadow::new(
-            Color::srgba(0.0, 0.0, 0.0, 0.50),
-            Val::Px(0.0),
-            Val::Px(0.0),
-            Val::Px(0.0),
-            Val::Px(3.0),
+        recessed_surface(
+            Node {
+                width: Val::Px(default_button_size(54.0)),
+                height: Val::Px(default_button_size(54.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Color::srgb(0.255, 0.251, 0.251),
         ),
     )
 }

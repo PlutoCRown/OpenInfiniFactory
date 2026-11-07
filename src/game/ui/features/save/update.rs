@@ -1,23 +1,18 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageFormat, ImageType};
-use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, block_on, futures_lite::future};
-use bevy::ui::Pressed;
 use bevy::ui_widgets::Button;
 
 use crate::game::state::GameMode;
 use crate::game::ui::access::UiContext;
-use crate::game::ui::components::{
-    BUTTON_BG, BUTTON_HOVER_BG, BUTTON_PRESSED_BG, DisabledButton, disabled_border, hover_border,
-    pressed_border, raised_border,
-};
+use crate::game::ui::components::{ButtonSkin, DisabledButton};
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::screens::{spawn_save_puzzle_row, spawn_save_solution_card};
 use crate::game::ui::types::{
     SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
-    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPuzzleRows,
-    SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName, SaveListSaveRow,
+    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPreviewTitle,
+    SaveListPuzzleRows, SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName,
     SaveListSolutionRows, SaveListSolutionSection, SaveListTitleText,
 };
 use crate::shared::save::{SaveKind, SaveSlot, SaveState, read_cover_png};
@@ -38,7 +33,10 @@ pub fn update_save_list_rows(
     save_state: Res<SaveState>,
     mut render_state: ResMut<SaveListRenderState>,
     mut commands: Commands,
-    mut titles: Query<&mut Text, With<SaveListTitleText>>,
+    mut titles: Query<
+        (&mut Text, Has<SaveListPreviewTitle>),
+        Or<(With<SaveListTitleText>, With<SaveListPreviewTitle>)>,
+    >,
     puzzle_rows_query: Query<Entity, With<SaveListPuzzleRows>>,
     solution_rows_query: Query<Entity, With<SaveListSolutionRows>>,
     children_query: Query<&Children>,
@@ -102,9 +100,15 @@ pub fn update_save_list_rows(
 
     if structure_changed || locale_changed {
         let title = save_list_title();
-        for mut text in &mut titles {
-            if text.0 != title {
-                text.0 = title.clone();
+        let preview = save_state
+            .top_level_worlds()
+            .find(|entry| Some(&entry.slot.puzzle) == save_state.selected_puzzle.as_ref())
+            .map(|entry| entry.slot.display_name())
+            .unwrap_or_else(|| crate::game::ui::access::i18n.t("save.preview"));
+        for (mut text, is_preview) in &mut titles {
+            let label = if is_preview { &preview } else { &title };
+            if text.0 != *label {
+                text.0 = label.clone();
             }
         }
     }
@@ -319,19 +323,15 @@ pub fn update_save_list_styles(
     kind_texts: Query<(), With<SaveListRowKind>>,
     name_texts: Query<(), With<SaveListRowName>>,
     meta_texts: Query<(), With<SaveListRowMeta>>,
+    descendants: Query<&Children>,
     mut star_texts: Query<(&mut Text, &mut TextColor), With<SaveListFavoriteStar>>,
     mut meta_nodes: Query<&mut Node, (With<SaveListRowMeta>, Without<Button>)>,
     mut buttons: Query<
         (
             Entity,
             &SaveListAction,
-            Ref<Hovered>,
-            Has<Pressed>,
-            &Children,
-            &mut BackgroundColor,
-            &mut BorderColor,
+            &mut ButtonSkin,
             &mut Node,
-            Option<&SaveListSaveRow>,
             Option<&DisabledButton>,
         ),
         (With<Button>, Without<SaveListCloseButton>),
@@ -362,12 +362,6 @@ pub fn update_save_list_styles(
 
     let structure_changed = mode.is_changed() || navigation.is_changed() || save_state.is_changed();
     let paint_labels = structure_changed || locale_changed || render_state.paint_buttons;
-    let style_changed = paint_labels
-        || buttons
-            .iter_mut()
-            .any(|(_, _, hovered, _, _, background, border, _, _, _)| {
-                hovered.is_changed() || background.is_changed() || border.is_changed()
-            });
     if !render_state.rows_rebuilt {
         render_state.paint_buttons = false;
     }
@@ -392,33 +386,14 @@ pub fn update_save_list_styles(
         }
     }
 
-    if !style_changed {
+    if !paint_labels {
         return;
     }
 
     let ctx = SaveListViewCtx {
         save_state: &save_state,
     };
-    for (
-        entity,
-        action,
-        hovered,
-        pressed,
-        children,
-        mut background,
-        mut border,
-        mut node,
-        save_row,
-        disabled,
-    ) in &mut buttons
-    {
-        if !paint_labels
-            && !hovered.is_changed()
-            && !background.is_changed()
-            && !border.is_changed()
-        {
-            continue;
-        }
+    for (entity, action, mut skin, mut node, disabled) in &mut buttons {
         let view = action.button_view(&ctx);
         if let Some(display) = view.display {
             if node.display != display {
@@ -427,38 +402,10 @@ pub fn update_save_list_styles(
         } else if node.display == Display::None {
             node.display = Display::Flex;
         }
-        let hovered = view.enabled && hovered.get();
-
-        if save_row.is_some() {
-            *background = if view.selected {
-                Color::srgba(0.38, 0.28, 0.08, 0.98).into()
-            } else if hovered {
-                Color::srgba(0.20, 0.20, 0.21, 0.98).into()
-            } else {
-                Color::srgba(0.12, 0.12, 0.14, 0.96).into()
-            };
-            *border = BorderColor::all(Color::NONE);
-        } else {
-            *background = if view.enabled && view.selected {
-                Color::srgba(0.22, 0.35, 0.32, 0.96).into()
-            } else if view.enabled && pressed {
-                BUTTON_PRESSED_BG.into()
-            } else if hovered {
-                BUTTON_HOVER_BG.into()
-            } else if view.enabled {
-                BUTTON_BG.into()
-            } else {
-                Color::srgba(0.12, 0.12, 0.13, 0.82).into()
-            };
-            *border = if view.selected || (view.enabled && pressed) {
-                pressed_border()
-            } else if hovered {
-                hover_border()
-            } else if view.enabled {
-                raised_border()
-            } else {
-                disabled_border()
-            };
+        // 只提交业务选中状态；倒角、悬停和按压统一由公共按钮样式维护。
+        let selected = view.enabled && view.selected;
+        if skin.selected != selected {
+            skin.selected = selected;
         }
 
         // 同步禁用标记，挡住全局 HoverButton 的按下/悬停反馈
@@ -473,7 +420,7 @@ pub fn update_save_list_styles(
         }
 
         if paint_labels {
-            for child in children.iter() {
+            for child in descendants.iter_descendants(entity) {
                 if name_texts.contains(child) {
                     if let Ok(mut text) = texts.get_mut(child) {
                         if text.0 != view.label {

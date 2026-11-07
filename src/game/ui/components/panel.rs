@@ -1,19 +1,18 @@
 use bevy::prelude::*;
-use bevy::ui_widgets::Button;
 
 use super::super::types::{
     LocalizedText, PanelCloseButton, PanelFlowLayout, PanelPosition, PanelTitleBar, PanelTitleText,
     PanelWindow,
 };
-use super::button::{BUTTON_BG, HoverButton, button_border, raised_border};
+use super::button::{BUTTON_BG, button_border, raised_border, styled_button};
 use super::icon::spawn_ui_icon;
+use super::surface::{panel_gradient, recessed_surface, surface_shadow};
 use super::text::default_font_size;
 use crate::game::ui::access::{i18n, ui_font, ui_icons};
 
-pub const PANEL_BG: Color = Color::srgb(0.192, 0.188, 0.192);
-pub const PANEL_LIGHT_EDGE: Color = Color::srgb(0.40, 0.38, 0.36);
-pub const PANEL_DARK_EDGE: Color = Color::srgb(0.08, 0.06, 0.05);
-pub const PANEL_SHADOW: Color = Color::srgba(0.125, 0.094, 0.082, 0.85);
+pub const PANEL_BG: Color = Color::srgb_u8(45, 44, 45);
+pub const PANEL_LIGHT_EDGE: Color = Color::srgb(0.392, 0.384, 0.380);
+pub const PANEL_DARK_EDGE: Color = Color::srgb(0.065, 0.050, 0.043);
 pub const TITLE_TEXT: Color = Color::srgb(1.0, 0.902, 0.753);
 pub const STATUS_TEXT: Color = Color::srgb(0.90, 0.84, 0.76);
 const TITLE_FONT_SIZE: f32 = 14.0;
@@ -33,6 +32,8 @@ pub struct PanelOptions {
     pub start_hidden: bool,
     /// 父级 flex 居中：Relative + PanelFlowLayout，拖动后再切 Absolute
     pub flow: bool,
+    /// 内容自带分区凹槽时，保留平坦外壳而不再套一层内容框。
+    pub flat_content: bool,
 }
 
 impl PanelOptions {
@@ -44,6 +45,7 @@ impl PanelOptions {
             show_close: false,
             start_hidden: false,
             flow: false,
+            flat_content: false,
         }
     }
 
@@ -59,6 +61,12 @@ impl PanelOptions {
 
     pub const fn start_hidden(mut self) -> Self {
         self.start_hidden = true;
+        self
+    }
+
+    /// 使用独立分区组成内容，供主菜单及存档选择页面搭建参考图的层级。
+    pub const fn flat_content(mut self) -> Self {
+        self.flat_content = true;
         self
     }
 }
@@ -136,62 +144,60 @@ pub fn spawn_panel_with_title(
                 }
             }
         });
-        panel.spawn(panel_content()).with_children(content);
+        if options.flat_content {
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    ..default()
+                })
+                .with_children(content);
+        } else {
+            panel.spawn(panel_content()).with_children(content);
+        }
     });
 }
 
 pub fn panel_raised_border() -> BorderColor {
     BorderColor {
         top: PANEL_LIGHT_EDGE,
-        left: PANEL_LIGHT_EDGE,
-        right: PANEL_DARK_EDGE,
+        left: Color::srgb(0.24, 0.21, 0.19),
+        right: Color::srgb(0.12, 0.09, 0.08),
         bottom: PANEL_DARK_EDGE,
     }
 }
 
-pub fn panel_inset_border() -> BorderColor {
-    BorderColor {
-        top: PANEL_DARK_EDGE,
-        left: PANEL_DARK_EDGE,
-        right: PANEL_LIGHT_EDGE,
-        bottom: PANEL_LIGHT_EDGE,
-    }
-}
-
-pub const PANEL_INSET_BG: Color = Color::srgb(0.14, 0.137, 0.141);
+pub const PANEL_INSET_BG: Color = Color::srgb_u8(32, 30, 32);
 pub const INVENTORY_TRAY_PADDING: f32 = 8.0;
 pub const INVENTORY_SLOT_GAP: f32 = 6.0;
-const INVENTORY_TRAY_BORDER: f32 = 3.0;
-/// 面板主体内凹边框厚度
-const PANEL_BODY_BORDER: f32 = 3.0;
 
+/// 背包托盘使用与面板内容一致的柔和凹槽。
 pub fn inventory_tray_row_bundle() -> impl Bundle {
-    (
+    recessed_surface(
         Node {
             display: Display::Flex,
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(INVENTORY_SLOT_GAP),
             padding: UiRect::all(Val::Px(INVENTORY_TRAY_PADDING)),
-            border: UiRect::all(Val::Px(INVENTORY_TRAY_BORDER)),
             ..default()
         },
-        BackgroundColor(PANEL_INSET_BG),
-        panel_inset_border(),
+        PANEL_INSET_BG,
     )
 }
 
-pub fn compact_raised_panel(style: Node) -> impl Bundle {
+/// 紧凑浮层复用面板的薄边、柔光和近边缘阴影。
+pub fn compact_raised_panel(mut style: Node) -> impl Bundle {
+    style.border = UiRect::all(Val::Px(1.0));
+    style.border_radius = BorderRadius::all(Val::Px(3.0));
     (
         style,
         BackgroundColor(PANEL_BG),
         panel_raised_border(),
-        BoxShadow::new(
-            PANEL_SHADOW,
-            Val::Px(0.0),
-            Val::Px(0.0),
-            Val::Px(0.0),
-            Val::Px(3.0),
-        ),
+        panel_gradient(),
+        surface_shadow(false),
     )
 }
 
@@ -242,6 +248,7 @@ fn panel_window_bundle(
             margin: UiRect::ZERO,
             padding: UiRect::all(Val::Px(8.0)),
             border: UiRect::all(Val::Px(4.0)),
+            border_radius: BorderRadius::all(Val::Px(2.0)),
             display: if start_hidden {
                 Display::None
             } else {
@@ -266,11 +273,13 @@ fn panel_window_bundle(
         },
         BackgroundColor(PANEL_BG),
         panel_raised_border(),
+        BackgroundGradient::default(),
+        // 外框只保留一道薄投影，内层凹槽不再叠加整面高斯阴影。
         BoxShadow::new(
-            PANEL_SHADOW,
-            Val::Px(0.0),
-            Val::Px(0.0),
-            Val::Px(0.0),
+            Color::srgba(0.02, 0.015, 0.01, 0.85),
+            Val::ZERO,
+            Val::Px(2.0),
+            Val::ZERO,
             Val::Px(3.0),
         ),
         Pickable {
@@ -333,20 +342,19 @@ pub fn spawn_panel_close(
 ) {
     parent
         .spawn((
-            Button,
-            bevy::picking::hover::Hovered::default(),
-            Node {
-                width: Val::Px(TITLE_CLOSE_SIZE),
-                height: Val::Px(TITLE_CLOSE_SIZE),
-                border: button_border(),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            HoverButton,
-            raised_border(),
-            BackgroundColor(BUTTON_BG),
+            styled_button(
+                Node {
+                    width: Val::Px(TITLE_CLOSE_SIZE),
+                    height: Val::Px(TITLE_CLOSE_SIZE),
+                    border: button_border(),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                raised_border(),
+                BUTTON_BG,
+            ),
             extras,
         ))
         .with_children(|btn| {
@@ -354,8 +362,9 @@ pub fn spawn_panel_close(
         });
 }
 
+/// 面板内容使用统一深凹面，与外层凸起边框形成清晰层次。
 pub fn panel_content() -> impl Bundle {
-    (
+    recessed_surface(
         Node {
             width: Val::Percent(100.0),
             flex_grow: 1.0,
@@ -364,12 +373,10 @@ pub fn panel_content() -> impl Bundle {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(12.0),
             padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::all(Val::Px(PANEL_BODY_BORDER)),
             overflow: Overflow::clip(),
             ..default()
         },
-        BackgroundColor(PANEL_INSET_BG),
-        panel_inset_border(),
+        PANEL_INSET_BG,
     )
 }
 

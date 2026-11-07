@@ -6,6 +6,8 @@ mod runtime;
 mod vault;
 
 pub use keys::CONFIG_KEY;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub(crate) use runtime::flush_persist_queue;
 pub use runtime::{StoragePlugin, StorageReady};
 pub use vault::is_ready;
 

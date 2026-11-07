@@ -1,15 +1,10 @@
-use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::Pressed;
 use bevy::ui_widgets::Button;
 use bevy::ui_widgets::{Slider, SliderValue};
 use bevy::window::PrimaryWindow;
 
 use crate::game::ui::access::UiContext;
-use crate::game::ui::components::{
-    BUTTON_BG, BUTTON_HOVER_BG, BUTTON_PRESSED_BG, hover_border, pressed_border, raised_border,
-    ui_logical_bounds,
-};
+use crate::game::ui::components::{ButtonSkin, position_slider_thumb, ui_logical_bounds};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::types::KeyBindingButton;
 use crate::shared::config::{ActionKeyName, ConfigChord, ConfigInput, GameConfig};
@@ -189,10 +184,7 @@ pub fn update_settings_sliders_ui(
             .preview(knob.0)
             .map(|percent| percent * 100.0)
             .unwrap_or_else(|| knob.0.percent(&settings));
-        let next = Val::Percent(percent);
-        if style.left != next {
-            style.left = next;
-        }
+        position_slider_thumb(&mut style, percent);
     }
 }
 
@@ -331,47 +323,22 @@ fn dropdown_position(
     Some((left, top, trigger_width))
 }
 
-/// 设置按钮根据业务选择和内置悬停状态定向更新。
+/// 设置页只声明选中状态，外观统一交给公共按钮组件。
 pub fn update_settings_tabs_ui(
-    ui_navigation: Res<UiNavigation>,
-    settings_tab: Res<SettingsTab>,
+    navigation: Res<UiNavigation>,
+    tab: Res<SettingsTab>,
     config: Res<GameConfig>,
-    mut tab_buttons: Query<
-        (
-            &SettingsAction,
-            Ref<Hovered>,
-            Has<Pressed>,
-            &mut BackgroundColor,
-            &mut BorderColor,
-        ),
-        With<Button>,
-    >,
+    mut buttons: Query<(&SettingsAction, &mut ButtonSkin)>,
 ) {
-    if !ui_navigation.is_settings_open() {
+    if !navigation.is_settings_open() {
         return;
     }
-    let full_refresh =
-        settings_tab.is_changed() || config.is_changed() || ui_navigation.is_changed();
-    for (action, hovered, pressed, mut background, mut border) in &mut tab_buttons {
-        if !full_refresh
-            && !hovered.is_changed()
-            && !background.is_changed()
-            && !border.is_changed()
-        {
-            continue;
-        }
-        let selected = action.tab_selected(*settings_tab) || action.radio_selected(&config);
-        let (next_background, next_border) = if selected {
-            (BUTTON_BG, pressed_border())
-        } else if pressed {
-            (BUTTON_PRESSED_BG, pressed_border())
-        } else if hovered.get() {
-            (BUTTON_HOVER_BG, hover_border())
-        } else {
-            (BUTTON_BG, raised_border())
-        };
-        background.set_if_neq(next_background.into());
-        border.set_if_neq(next_border);
+    for (action, mut skin) in &mut buttons {
+        skin.set_if_neq(ButtonSkin {
+            tab: action.is_tab(),
+            selected: action.tab_selected(*tab) || action.radio_selected(&config),
+            ..default()
+        });
     }
 }
 
@@ -379,8 +346,13 @@ pub fn update_settings_tabs_ui(
 mod tests {
     use super::*;
     use crate::game::state::UiPanelId;
-    use crate::game::ui::components::{menu_button, update_button_styles};
+    use crate::game::ui::components::{
+        BUTTON_PRESSED_BG, TAB_PANEL_BG, hover_border, menu_button, tab_button,
+        update_button_styles,
+    };
     use crate::game::ui::core::UiPanelContext;
+    use bevy::picking::hover::Hovered;
+    use bevy::ui::Pressed;
 
     /// 松开原生按钮后，选中页签保持选中边框，普通按钮恢复悬停外观。
     #[test]
@@ -393,11 +365,11 @@ mod tests {
             .init_resource::<GameConfig>()
             .add_systems(
                 Update,
-                (update_button_styles, update_settings_tabs_ui).chain(),
+                (update_settings_tabs_ui, update_button_styles).chain(),
             );
         let selected = app
             .world_mut()
-            .spawn((menu_button(34.0), SettingsAction::TabGameplay))
+            .spawn((tab_button(Node::default()), SettingsAction::TabGameplay))
             .insert(Hovered(true))
             .id();
         let normal = app
@@ -418,9 +390,14 @@ mod tests {
             app.world_mut().entity_mut(entity).remove::<Pressed>();
         }
         app.update();
+        assert!(app.world().get::<ButtonSkin>(selected).unwrap().selected);
         assert_eq!(
-            *app.world().get::<BorderColor>(selected).unwrap(),
-            pressed_border()
+            app.world().get::<BackgroundColor>(selected).unwrap().0,
+            TAB_PANEL_BG
+        );
+        assert_eq!(
+            app.world().get::<BorderColor>(selected).unwrap().bottom,
+            TAB_PANEL_BG
         );
         assert_eq!(
             *app.world().get::<BorderColor>(normal).unwrap(),
@@ -434,6 +411,22 @@ mod tests {
                 .get_ref::<BorderColor>()
                 .unwrap()
                 .is_changed()
+        );
+        let join = app.world().get::<Children>(selected).unwrap()[0];
+        assert_eq!(
+            app.world().get::<Visibility>(join),
+            Some(&Visibility::Inherited)
+        );
+        assert!(app.world().get::<BoxShadow>(selected).unwrap().0.is_empty());
+        *app.world_mut().resource_mut::<SettingsTab>() = SettingsTab::Graphics;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(join),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            *app.world().get::<BorderColor>(selected).unwrap(),
+            hover_border()
         );
     }
 }

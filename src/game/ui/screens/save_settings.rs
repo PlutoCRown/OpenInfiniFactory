@@ -7,9 +7,9 @@ use crate::game::blocks::{BlockKind, all_blocks};
 use crate::game::state::UiPanelId;
 use crate::game::ui::access::i18n;
 use crate::game::ui::components::{
-    BUTTON_BG, PanelOptions, default_button_size, default_font_size, inset_border, raised_border,
-    scroll_container, scroll_content, slider_bundle, slider_fill, slider_knob, spawn_panel, text,
-    text_button,
+    BUTTON_BG, CONTROL_TEXT, PanelOptions, default_button_size, default_font_size, input_surface,
+    raised_border, recessed_surface, scroll_container, scroll_content, slider_bundle, slider_fill,
+    slider_knob, spawn_panel, text, text_button,
 };
 use crate::game::ui::features::save_settings::types::SaveSettingsAction;
 use crate::game::ui::types::UiPanelBinding;
@@ -294,16 +294,17 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                         grid.spawn((
                                             Button,
                                             bevy::picking::hover::Hovered::default(),
-                                            Node {
-                                                width: Val::Px(default_button_size(54.0)),
-                                                flex_direction: FlexDirection::Column,
-                                                align_items: AlignItems::Center,
-                                                padding: UiRect::all(Val::Px(4.0)),
-                                                border: UiRect::all(Val::Px(1.0)),
-                                                ..default()
-                                            },
-                                            BorderColor::all(Color::srgb(0.36, 0.38, 0.39)),
-                                            BackgroundColor(Color::srgb(0.17, 0.18, 0.19)),
+                                            recessed_surface(
+                                                Node {
+                                                    width: Val::Px(default_button_size(54.0)),
+                                                    flex_direction: FlexDirection::Column,
+                                                    align_items: AlignItems::Center,
+                                                    padding: UiRect::all(Val::Px(4.0)),
+                                                    border: UiRect::all(Val::Px(1.0)),
+                                                    ..default()
+                                                },
+                                                Color::srgb(0.255, 0.251, 0.251),
+                                            ),
                                             SaveSettingsAction::ToggleFactoryBlock(kind),
                                         ))
                                         .with_children(
@@ -371,7 +372,7 @@ fn section(
     content: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     parent
-        .spawn((
+        .spawn(recessed_surface(
             Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
@@ -380,7 +381,7 @@ fn section(
                 padding: UiRect::all(Val::Px(14.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.14, 0.15, 0.16)),
+            Color::srgb(0.192, 0.188, 0.192),
         ))
         .with_children(|card| {
             card.spawn((
@@ -469,18 +470,14 @@ fn number_row(
                         Pickable::IGNORE,
                     ));
                     column
-                        .spawn((
-                            Node {
-                                width: Val::Percent(100.0),
-                                min_height: Val::Px(38.0),
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            inset_border(),
-                            BackgroundColor(Color::srgb(0.08, 0.10, 0.12)),
-                        ))
+                        .spawn(input_surface(Node {
+                            width: Val::Percent(100.0),
+                            min_height: Val::Px(38.0),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        }))
                         .with_children(|input| {
                             input.spawn((
                                 Node {
@@ -500,7 +497,7 @@ fn number_row(
                                     font_size: default_font_size(13.0),
                                     ..default()
                                 },
-                                TextColor(Color::WHITE),
+                                TextColor(CONTROL_TEXT),
                                 TextLayout::no_wrap(),
                                 TextCursorStyle::default(),
                                 field,

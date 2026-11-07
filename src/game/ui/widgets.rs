@@ -5,9 +5,9 @@ use bevy::ui_widgets::Button;
 use crate::game::blocks::BlockPresent;
 
 use super::components::{
-    BUTTON_BG, default_button_size, default_font_size, full_width_button, inset_border,
-    localized_text, menu_button, raised_border, slider_bundle, slider_fill, slider_knob,
-    text_button,
+    BUTTON_BG, default_button_size, default_font_size, full_width_button, localized_text,
+    menu_button, raised_border, recessed_surface, slider_bundle, slider_fill, slider_knob,
+    tab_button, text_button,
 };
 use super::types::{
     AreaKind, DropdownSurface, InventoryItem, InventorySlot, KeyBindingButton, SettingsAction,
@@ -33,28 +33,19 @@ fn plain_node(style: Node) -> impl Bundle {
 
 pub(super) fn spawn_slot(parent: &mut ChildSpawnerCommands, area: SlotArea, index: usize) {
     // 凹槽物品格：不挂 HoverButton，避免移出后被全局按钮逻辑改成凸起边框
-    const SLOT_BORDER: f32 = 3.0;
-
     parent
         .spawn((
             Button,
             bevy::picking::hover::Hovered::default(),
-            Node {
-                width: Val::Px(default_button_size(54.0)),
-                height: Val::Px(default_button_size(54.0)),
-                border: UiRect::all(Val::Px(SLOT_BORDER)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            inset_border(),
-            BackgroundColor(Color::srgb(0.255, 0.251, 0.251)),
-            BoxShadow::new(
-                Color::srgba(0.0, 0.0, 0.0, 0.50),
-                Val::Px(0.0),
-                Val::Px(0.0),
-                Val::Px(0.0),
-                Val::Px(3.0),
+            recessed_surface(
+                Node {
+                    width: Val::Px(default_button_size(54.0)),
+                    height: Val::Px(default_button_size(54.0)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                Color::srgb(0.255, 0.251, 0.251),
             ),
             InventorySlot { area, index },
         ))
@@ -113,23 +104,26 @@ pub(super) fn spawn_localized_settings_button(
     });
 }
 
+/// 设置页签使用连续轨道和独立的选中连接面。
 pub(super) fn spawn_settings_tab(parent: &mut ChildSpawnerCommands, action: SettingsAction) {
     let key = action.label_key();
     parent
         .spawn((
-            text_button(
-                Node {
-                    min_width: Val::Px(default_button_size(150.0)),
-                    height: Val::Px(default_button_size(38.0)),
-                    ..default()
-                },
-                raised_border(),
-                BUTTON_BG,
-            ),
+            tab_button(Node {
+                width: Val::Px(default_button_size(150.0)),
+                min_width: Val::Px(0.0),
+                height: Val::Px(default_button_size(42.0)),
+                ..default()
+            }),
             action,
         ))
         .with_children(|tab| {
-            tab.spawn(localized_text(key, 15.0, Color::WHITE));
+            tab.spawn(localized_text(key, 15.0, Color::WHITE))
+                .insert(TextFont {
+                    font_size: default_font_size(15.0),
+                    weight: FontWeight::SEMIBOLD,
+                    ..default()
+                });
         });
 }
 

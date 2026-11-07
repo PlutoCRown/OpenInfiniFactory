@@ -16,6 +16,9 @@ pub mod simulation;
 pub mod state;
 pub mod systems;
 pub mod ui;
+/// 桌面窗口状态的持久化与恢复，Web 和移动端不启用。
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+mod window_state;
 pub mod world;
 
 use bevy::prelude::*;
@@ -56,6 +59,9 @@ impl Plugin for GamePlugin {
         {
             persistent_storage::set_config_path_override(path);
         }
+
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        app.add_plugins(window_state::WindowStatePlugin);
 
         let touch_profile = TouchProfile::detect_with_force(
             launch.as_ref().is_some_and(|options| options.force_touch),

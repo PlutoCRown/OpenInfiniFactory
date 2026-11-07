@@ -7,8 +7,8 @@ use crate::shared::config::{
 use crate::shared::platform::StoragePlatform;
 
 use super::super::components::{
-    PanelOptions, default_button_size, flex_row, localized_text, scroll_container, scroll_content,
-    spawn_panel, transparent_node,
+    PANEL_INSET_BG, PanelOptions, default_button_size, flex_row, localized_text, recessed_surface,
+    scroll_container, scroll_content, spawn_panel, tab_bar, tab_content, transparent_node,
 };
 use super::super::types::{
     AUDIO_SETTINGS, GAMEPLAY_SETTINGS, GRAPHICS_SETTINGS, SettingsAction, SettingsControl,
@@ -35,6 +35,7 @@ pub fn settings_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> (f32,
     )
 }
 
+/// 设置窗口由连续页签、灰色内容框和内部凹槽组成。
 pub fn spawn_settings_panel(
     root: &mut ChildSpawnerCommands,
     settings: &GameConfig,
@@ -46,35 +47,55 @@ pub fn spawn_settings_panel(
         root,
         PanelOptions::new(panel_w, "settings.title")
             .with_height(panel_h)
-            .closable(),
+            .closable()
+            .flat_content(),
         UiPanelBinding(UiPanelId::Settings),
         |panel| {
-            spawn_settings_tabs(panel);
-            spawn_gameplay_settings(panel, settings);
-            spawn_graphics_settings(panel, settings);
-            spawn_key_bindings(panel, settings, touch_enabled);
-            spawn_audio_settings(panel, settings);
+            panel
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|body| {
+                    spawn_settings_tabs(body);
+                    body.spawn(tab_content()).with_children(|frame| {
+                        frame
+                            .spawn(recessed_surface(
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    flex_grow: 1.0,
+                                    min_height: Val::Px(0.0),
+                                    flex_direction: FlexDirection::Column,
+                                    padding: UiRect::all(Val::Px(16.0)),
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                PANEL_INSET_BG,
+                            ))
+                            .with_children(|content| {
+                                spawn_gameplay_settings(content, settings);
+                                spawn_graphics_settings(content, settings);
+                                spawn_key_bindings(content, settings, touch_enabled);
+                                spawn_audio_settings(content, settings);
+                            });
+                    });
+                });
         },
     );
     spawn_settings_dropdown_layers(root);
 }
 
+/// 四个页签共享轨道并直接贴合下方内容框。
 fn spawn_settings_tabs(panel: &mut ChildSpawnerCommands) {
-    panel
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(default_button_size(42.0)),
-            display: Display::Flex,
-            column_gap: Val::Px(6.0),
-            flex_shrink: 0.0,
-            ..default()
-        }))
-        .with_children(|tabs| {
-            spawn_settings_tab(tabs, SettingsAction::TabGameplay);
-            spawn_settings_tab(tabs, SettingsAction::TabGraphics);
-            spawn_settings_tab(tabs, SettingsAction::TabKeyBindings);
-            spawn_settings_tab(tabs, SettingsAction::TabAudio);
-        });
+    panel.spawn(tab_bar()).with_children(|tabs| {
+        spawn_settings_tab(tabs, SettingsAction::TabGameplay);
+        spawn_settings_tab(tabs, SettingsAction::TabGraphics);
+        spawn_settings_tab(tabs, SettingsAction::TabKeyBindings);
+        spawn_settings_tab(tabs, SettingsAction::TabAudio);
+    });
 }
 
 fn spawn_settings_dropdown_row(

@@ -95,12 +95,12 @@ pub fn spawn_player(
             Msaa::Off,
             Tonemapping::TonyMcMapface,
             DebandDither::Enabled,
-            // 高阈值只让电线充能条和焊点等强自发光部分泛光。
+            // 保持发光强度，通过限制低频扩散收紧光晕，避免太阳和焊点大面积泛白。
             Bloom {
                 intensity: 0.7,
                 low_frequency_boost: 0.85,
                 low_frequency_boost_curvature: 0.85,
-                high_pass_frequency: 0.85,
+                high_pass_frequency: 0.3,
                 prefilter: BloomPrefilter {
                     threshold: 5.0,
                     threshold_softness: 0.5,

@@ -25,12 +25,16 @@ impl Plugin for StoragePlugin {
             .init_resource::<PersistFlushState>()
             .add_systems(PreStartup, begin_storage_hydrate)
             .add_systems(PreUpdate, poll_storage_hydrate)
-            .add_systems(Last, flush_persist_queue);
+            .add_systems(
+                Last,
+                flush_persist_queue.in_set(bevy::app::OnAppExitSystems),
+            );
     }
 }
 
+/// 当前后台刷盘任务，退出前等待其完成以保证写入顺序。
 #[derive(Resource, Default)]
-struct PersistFlushState {
+pub(crate) struct PersistFlushState {
     task: Option<Task<()>>,
 }
 
@@ -67,7 +71,17 @@ fn poll_storage_hydrate(mut ready: ResMut<StorageReady>) {
     bevy::log::info!("storage ready ({:?})", backend::backend_kind());
 }
 
-fn flush_persist_queue(mut state: ResMut<PersistFlushState>) {
+/// 平时异步刷盘，正常退出时等待已有任务并同步写完剩余变更。
+pub(crate) fn flush_persist_queue(
+    mut state: ResMut<PersistFlushState>,
+    #[cfg(not(target_arch = "wasm32"))] mut exit: MessageReader<AppExit>,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let exiting = exit.read().next().is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    if exiting && let Some(task) = state.task.take() {
+        bevy::tasks::block_on(task);
+    }
     if let Some(task) = state.task.as_mut() {
         if !task.is_finished() {
             return;
@@ -89,8 +103,12 @@ fn flush_persist_queue(mut state: ResMut<PersistFlushState>) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        state.task = Some(IoTaskPool::get().spawn(async move {
+        if exiting {
             backend::native_fs::apply_ops(&ops);
-        }));
+        } else {
+            state.task = Some(IoTaskPool::get().spawn(async move {
+                backend::native_fs::apply_ops(&ops);
+            }));
+        }
     }
 }

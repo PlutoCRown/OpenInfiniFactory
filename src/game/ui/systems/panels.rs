@@ -475,10 +475,21 @@ mod tests {
             bevy::state::app::StatesPlugin,
         ))
         .init_asset::<TextureAtlasLayout>()
-        .add_plugins((DefaultPickingPlugins, ButtonPlugin))
+        .add_plugins((
+            DefaultPickingPlugins,
+            ButtonPlugin,
+            crate::game::ui::components::UiSurfacePlugin,
+        ))
         .insert_resource(UiScale(scale))
         .insert_resource(I18n::new(Language::English))
         .insert_resource(crate::game::ui::systems::UiFont(Handle::default()))
+        .insert_resource(crate::game::ui::components::UiIconAssets {
+            rules: Handle::default(),
+            crosshair: Handle::default(),
+            edit: Handle::default(),
+            delete: Handle::default(),
+            close: Handle::default(),
+        })
         .init_resource::<PanelDragState>()
         .init_resource::<UiNavigation>()
         .init_resource::<WorldBlocks>()
@@ -632,6 +643,106 @@ mod tests {
                 app.update();
                 assert!(
                     (bounds(&app, host).center() - bounds(&app, panel).center()).length() < 1.1
+                );
+            }
+        }
+    }
+
+    /// 真实主菜单在窗口放大后保持正常宽度，首次拖动不能改变菜单尺寸。
+    #[test]
+    fn main_menu_size_stays_stable_across_resize_and_drag() {
+        for scale in [1.0, 2.0] {
+            let (mut app, host, _, _, _) = panel_test_app(scale, true);
+            let root = app.world().get::<ChildOf>(host).unwrap().parent();
+            app.world_mut().entity_mut(host).despawn();
+            {
+                let _scope = crate::game::ui::access::enter_ui_world(app.world());
+                app.world_mut()
+                    .commands()
+                    .entity(root)
+                    .with_children(crate::game::ui::screens::spawn_main_menu);
+                app.world_mut().flush();
+            }
+            for logical_width in [1280.0, 2560.0, 3840.0, 360.0] {
+                let size = UVec2::new((logical_width * scale) as u32, (900.0 * scale) as u32);
+                {
+                    let mut cameras = app.world_mut().query::<(&mut Camera, &mut RenderTarget)>();
+                    let (mut camera, mut target) = cameras.single_mut(app.world_mut()).unwrap();
+                    camera.computed.target_info.as_mut().unwrap().physical_size = size;
+                    camera.viewport.as_mut().unwrap().physical_size = size;
+                    *target = RenderTarget::None { size };
+                }
+                app.world_mut()
+                    .resource_mut::<UiNavigation>()
+                    .show_start_menu(StartMenuPage::SaveList);
+                app.update();
+                app.world_mut()
+                    .resource_mut::<UiNavigation>()
+                    .show_start_menu(StartMenuPage::Main);
+                for _ in 0..3 {
+                    app.update();
+                }
+                let panel = app
+                    .world_mut()
+                    .query::<(Entity, &PanelVisibility)>()
+                    .iter(app.world())
+                    .find(|(_, visibility)| {
+                        **visibility == PanelVisibility::StartMenuPage(StartMenuPage::Main)
+                    })
+                    .map(|(entity, _)| entity)
+                    .unwrap();
+                let bar = app
+                    .world_mut()
+                    .query_filtered::<(Entity, &ChildOf), With<PanelTitleBar>>()
+                    .iter(app.world())
+                    .find(|(_, parent)| parent.parent() == panel)
+                    .map(|(entity, _)| entity)
+                    .unwrap();
+                let before = app.world().get::<ComputedNode>(panel).unwrap().size() / scale;
+                if logical_width >= 1280.0 {
+                    assert!(
+                        (before.x - 420.0).abs() < 1.1,
+                        "width {logical_width}, scale {scale}: menu size {before:?}"
+                    );
+                } else {
+                    assert!(before.x > 250.0 && before.x <= logical_width);
+                }
+                let bar_bounds = ui_logical_bounds(
+                    app.world().get::<ComputedNode>(bar).unwrap(),
+                    app.world().get::<UiGlobalTransform>(bar).unwrap(),
+                );
+                let start = Vec2::new(bar_bounds.min.x + 15.0, bar_bounds.center().y) * scale;
+                let movement = Vec2::new(30.0, 20.0);
+                for (position, action) in [
+                    (start, PointerAction::Move { delta: Vec2::ZERO }),
+                    (start, PointerAction::Press(PointerButton::Primary)),
+                    (start + movement, PointerAction::Move { delta: movement }),
+                    (
+                        start + movement,
+                        PointerAction::Release(PointerButton::Primary),
+                    ),
+                ] {
+                    app.world_mut().write_message(PointerInput::new(
+                        PointerId::Mouse,
+                        Location {
+                            target: NormalizedRenderTarget::None {
+                                width: size.x,
+                                height: size.y,
+                            },
+                            position,
+                        },
+                        action,
+                    ));
+                    app.update();
+                }
+                assert!(
+                    app.world().get::<PanelPosition>(panel).unwrap().dragged,
+                    "width {logical_width}, scale {scale}: title bar drag was not triggered"
+                );
+                let after = app.world().get::<ComputedNode>(panel).unwrap().size() / scale;
+                assert!(
+                    (after - before).length() < 1.1,
+                    "width {logical_width}, scale {scale}: menu resized on drag {before:?} -> {after:?}"
                 );
             }
         }

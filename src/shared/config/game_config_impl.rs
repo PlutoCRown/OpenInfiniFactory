@@ -58,6 +58,12 @@ impl GameConfig {
                 default
             };
         }
+        self.window_state = self.window_state.filter(|state| {
+            state.width.is_finite()
+                && state.height.is_finite()
+                && state.width >= 1.0
+                && state.height >= 1.0
+        });
         self
     }
 

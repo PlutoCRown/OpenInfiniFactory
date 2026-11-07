@@ -1,0 +1,353 @@
+use bevy::audio::AudioPlugin;
+use bevy::camera::RenderTarget;
+use bevy::prelude::*;
+use bevy::render::{
+    RenderPlugin,
+    pipelined_rendering::PipelinedRenderingPlugin,
+    render_resource::{PollType, TextureFormat},
+    renderer::RenderDevice,
+    view::screenshot::{Screenshot, ScreenshotCaptured},
+};
+use bevy::winit::WinitPlugin;
+
+use crate::game::state::{GameMode, SolutionState};
+use crate::game::ui::components::{ButtonKind, ButtonSkin, UiIconAssets, update_button_styles};
+use crate::game::ui::core::host::UiRootEntity;
+use crate::game::ui::core::{StartMenuPage, UiMountState, UiNavigation};
+use crate::game::ui::features::start_menu_mounts::sync_start_menu_mounts;
+use crate::game::ui::systems::{UiFont, apply_ui_font};
+use crate::shared::i18n::{I18n, Language};
+use crate::shared::save::{SaveKind, SaveState};
+
+use super::{
+    SaveListAction, SaveListRenderState, update_save_list_cover, update_save_list_rows,
+    update_save_list_styles,
+};
+
+/// 保存真实 GPU 回读的界面图像。
+#[derive(Resource, Default)]
+struct UiCapture(Option<Image>);
+
+/// 绘制真实菜单挂载、存档状态和鼠标反馈，并按环境变量导出 PNG。
+#[test]
+#[ignore = "需要原生 GPU；OIF_UI_PREVIEW_DIR 指定截图输出目录"]
+fn menu_and_save_list_gpu_preview() {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<AudioPlugin>()
+            .disable::<PipelinedRenderingPlugin>(),
+    )
+    .add_plugins(crate::game::ui::components::UiSurfacePlugin)
+    .init_state::<GameMode>()
+    .init_resource::<UiNavigation>()
+    .init_resource::<UiMountState>()
+    .init_resource::<crate::game::session::SessionBusy>()
+    .init_resource::<SolutionState>()
+    .init_resource::<SaveState>()
+    .init_resource::<SaveListRenderState>()
+    .init_resource::<UiCapture>()
+    .insert_resource(I18n::new(Language::ChineseSimplified))
+    .add_systems(
+        Update,
+        (
+            sync_start_menu_mounts,
+            update_save_list_rows,
+            update_save_list_styles,
+            update_save_list_cover,
+            apply_ui_font,
+            update_button_styles,
+        )
+            .chain(),
+    );
+    let assets = app.world().resource::<AssetServer>();
+    let font = assets.load("fonts/MiSansVF.ttf");
+    let mut icons = UiIconAssets {
+        rules: Handle::default(),
+        close: assets.load("ui/icons/close.png"),
+        edit: assets.load("ui/icons/edit.png"),
+        delete: assets.load("ui/icons/delete.png"),
+        crosshair: Handle::default(),
+    };
+    icons.rules = crate::game::ui::components::create_ui_rules(
+        &mut app.world_mut().resource_mut::<Assets<Image>>(),
+    );
+    app.insert_resource(UiFont(font)).insert_resource(icons);
+    app.finish();
+    app.cleanup();
+    let (width, height) = std::env::var("OIF_UI_PREVIEW_SIZE")
+        .ok()
+        .and_then(|size| {
+            size.split_once('x')
+                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+        })
+        .unwrap_or((1440, 960));
+    let scale = std::env::var("OIF_UI_PREVIEW_SCALE")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .unwrap_or(1.0);
+    app.insert_resource(UiScale(scale));
+    let target = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            width,
+            height,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    app.world_mut().spawn((
+        Camera2d,
+        bevy::ui::IsDefaultUiCamera,
+        RenderTarget::Image(target.clone().into()),
+        Camera {
+            clear_color: ClearColorConfig::Custom(Color::srgb(0.17, 0.15, 0.13)),
+            ..default()
+        },
+    ));
+    app.world_mut().spawn((
+        Window {
+            resolution: (width, height).into(),
+            ..default()
+        },
+        bevy::window::PrimaryWindow,
+    ));
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        })
+        .id();
+    app.insert_resource(UiRootEntity(root));
+    // 只读取已有存档，不注册存储刷盘或存档修改系统。
+    app.world_mut().resource_mut::<SaveState>().refresh();
+    for page in ["main", "saves", "selected", "hovered", "pressed"] {
+        if page != "main" {
+            app.world_mut()
+                .resource_mut::<UiNavigation>()
+                .show_start_menu(StartMenuPage::SaveList);
+        }
+        if page == "selected" {
+            let puzzle = app
+                .world()
+                .resource::<SaveState>()
+                .entries
+                .iter()
+                .find(|entry| entry.kind == SaveKind::Puzzle)
+                .map(|entry| entry.slot.puzzle.clone());
+            let mut state = app.world_mut().resource_mut::<SaveState>();
+            state.select_puzzle(puzzle);
+            let solution = state
+                .selected_puzzle_solutions()
+                .first()
+                .and_then(|entry| entry.slot.solution.clone());
+            state.select_solution(solution);
+        }
+        let mut rendered_ms = 0.0;
+        let mut cpu_ms = 0.0;
+        for frame in 0..45 {
+            let started = std::time::Instant::now();
+            app.update();
+            let updated = std::time::Instant::now();
+            app.world()
+                .resource::<RenderDevice>()
+                .poll(PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+            if frame >= 30 {
+                rendered_ms += started.elapsed().as_secs_f64() * 1000.0;
+                cpu_ms += updated.duration_since(started).as_secs_f64() * 1000.0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        eprintln!(
+            "UI GPU-complete frame {page}: {:.2} ms (CPU submit {:.2} ms) at {width}x{height}, UI scale {scale}",
+            rendered_ms / 15.0,
+            cpu_ms / 15.0
+        );
+        if page == "hovered" || page == "pressed" {
+            let button = app
+                .world_mut()
+                .query::<(Entity, &SaveListAction)>()
+                .iter(app.world())
+                .find(|(_, action)| matches!(action, SaveListAction::NewPuzzle))
+                .map(|(entity, _)| entity)
+                .unwrap();
+            use bevy::picking::pointer::{Location, PointerAction, PointerId, PointerInput};
+            let position = app
+                .world()
+                .get::<UiGlobalTransform>(button)
+                .unwrap()
+                .translation;
+            app.world_mut().write_message(PointerInput::new(
+                PointerId::Mouse,
+                Location {
+                    target: RenderTarget::Image(target.clone().into())
+                        .normalize(None)
+                        .unwrap(),
+                    position,
+                },
+                if page == "pressed" {
+                    PointerAction::Press(bevy::picking::pointer::PointerButton::Primary)
+                } else {
+                    PointerAction::Move { delta: Vec2::ZERO }
+                },
+            ));
+            for _ in 0..4 {
+                app.update();
+            }
+            assert!(
+                app.world()
+                    .get::<bevy::picking::hover::Hovered>(button)
+                    .unwrap()
+                    .get()
+            );
+        }
+        if page == "pressed" {
+            let pressed = app
+                .world_mut()
+                .query_filtered::<Entity, With<bevy::ui::Pressed>>()
+                .iter(app.world())
+                .count();
+            assert!(pressed > 0, "real pointer press must reach a button");
+        }
+        if page == "selected" {
+            assert_save_layout(app.world_mut());
+            let state = app.world().resource::<SaveState>();
+            if let Some(selected) = state.selected_puzzle.as_ref() {
+                let selected = selected.clone();
+                let skin = app.world_mut().query::<(&SaveListAction, &ButtonSkin)>()
+                    .iter(app.world()).find(|(action, _)| matches!(action, SaveListAction::SelectPuzzle(name) if name == &selected))
+                    .map(|(_, skin)| *skin).unwrap();
+                assert!(skin.selected && skin.kind == ButtonKind::List);
+            }
+        }
+        app.world_mut().resource_mut::<UiCapture>().0 = None;
+        app.world_mut()
+            .spawn(Screenshot::image(target.clone()))
+            .observe(
+                |event: On<ScreenshotCaptured>, mut capture: ResMut<UiCapture>| {
+                    capture.0 = Some(event.image.clone());
+                },
+            );
+        for _ in 0..25 {
+            app.update();
+            app.world()
+                .resource::<RenderDevice>()
+                .poll(PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+            if app.world().resource::<UiCapture>().0.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let image = app
+            .world()
+            .resource::<UiCapture>()
+            .0
+            .clone()
+            .expect("menu screenshot timed out")
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgba8();
+        assert!(
+            image
+                .pixels()
+                .filter(|pixel| pixel[0] > 100 && pixel[1] > 100 && pixel[2] > 100)
+                .count()
+                > 1000
+        );
+        if let Ok(directory) = std::env::var("OIF_UI_PREVIEW_DIR") {
+            std::fs::create_dir_all(&directory).unwrap();
+            image
+                .save(std::path::Path::new(&directory).join(format!("{page}.png")))
+                .unwrap();
+        }
+    }
+}
+
+/// 用实际布局检查弹性按钮、标题栏操作对齐以及横排方案方块。
+fn assert_save_layout(world: &mut World) {
+    use crate::game::ui::components::ui_logical_bounds;
+    use crate::game::ui::types::{SaveListPreviewTitle, SaveListSolutionRows};
+    let buttons: Vec<_> = world
+        .query::<(
+            &SaveListAction,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &ChildOf,
+            &ButtonSkin,
+        )>()
+        .iter(world)
+        .map(|(action, node, transform, parent, skin)| {
+            (
+                action.clone(),
+                ui_logical_bounds(node, transform),
+                parent.parent(),
+                *skin,
+            )
+        })
+        .collect();
+    let find = |action: SaveListAction| buttons.iter().find(|button| button.0 == action).unwrap();
+    let puzzle = find(SaveListAction::NewPuzzle);
+    let free = find(SaveListAction::NewFree);
+    let parent = ui_logical_bounds(
+        world.get::<ComputedNode>(puzzle.2).unwrap(),
+        world.get::<UiGlobalTransform>(puzzle.2).unwrap(),
+    );
+    assert!((puzzle.1.width() - free.1.width()).abs() < 1.0);
+    assert!(((puzzle.1.min.x - parent.min.x) - (parent.max.x - free.1.max.x)).abs() < 1.0);
+    let edit = find(SaveListAction::EditSelectedPuzzle);
+    for action in [
+        SaveListAction::RenameSelectedPuzzle,
+        SaveListAction::DeleteSelectedPuzzle,
+    ] {
+        let icon = find(action);
+        assert!((icon.1.height() - edit.1.height()).abs() < 1.0);
+        assert!((icon.1.center().y - edit.1.center().y).abs() < 1.0);
+        assert_eq!(icon.2, edit.2);
+    }
+    let title_parent = world
+        .query_filtered::<&ChildOf, With<SaveListPreviewTitle>>()
+        .single(world)
+        .unwrap()
+        .parent();
+    assert_eq!(title_parent, edit.2);
+    for action in [
+        SaveListAction::DeleteSelectedPuzzle,
+        SaveListAction::DeleteSelectedSolution,
+    ] {
+        assert!(find(action).3.kind == ButtonKind::Destructive);
+    }
+    let host = world
+        .query_filtered::<Entity, With<SaveListSolutionRows>>()
+        .single(world)
+        .unwrap();
+    let mut cards: Vec<_> = buttons.iter().filter(|button| button.2 == host).collect();
+    cards.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    for card in &cards {
+        assert!((card.1.width() - card.1.height()).abs() < 1.0);
+    }
+    for pair in cards.windows(2) {
+        assert!((pair[0].1.center().y - pair[1].1.center().y).abs() < 1.0);
+        assert!(pair[1].1.min.x > pair[0].1.max.x);
+    }
+}

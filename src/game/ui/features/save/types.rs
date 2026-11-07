@@ -8,19 +8,19 @@ pub enum SaveListAction {
     NewSolution,
     /// 选中左侧顶层世界（Puzzle / Free）
     SelectPuzzle(String),
-    /// 选中上方方案卡片
+    /// 选中右下角方案方块
     SelectSolution(String),
     /// 切换左侧存档收藏状态
     ToggleFavorite(String),
-    /// 页脚左：编辑当前选中谜题
+    /// 封面标题右侧：编辑当前选中谜题
     EditSelectedPuzzle,
-    /// 页脚左：重命名当前选中顶层世界
+    /// 封面标题右侧：重命名当前选中顶层世界
     RenameSelectedPuzzle,
-    /// 页脚左：删除当前选中顶层世界
+    /// 封面标题右侧：删除当前选中顶层世界
     DeleteSelectedPuzzle,
-    /// 页脚右：重命名当前选中方案
+    /// 方案栏右侧：重命名当前选中方案
     RenameSelectedSolution,
-    /// 页脚右：删除当前选中方案
+    /// 方案栏右侧：删除当前选中方案
     DeleteSelectedSolution,
     /// 页脚右：开始游戏（Free 或 Puzzle+方案）
     StartGame,
@@ -37,11 +37,11 @@ pub struct SaveListPanel;
 #[derive(Component, Clone, Copy)]
 pub struct SaveListPuzzleRows;
 
-/// 右侧方案横滑内容容器
+/// 右下角方案横向网格容器
 #[derive(Component, Clone, Copy)]
 pub struct SaveListSolutionRows;
 
-/// 方案区（标题+横滑），Free 选中时隐藏
+/// 方案区（标题和横向方块），Free 选中时隐藏
 #[derive(Component)]
 pub struct SaveListSolutionSection;
 
@@ -63,6 +63,10 @@ pub struct SaveListCoverLoading;
 
 #[derive(Component)]
 pub struct SaveListTitleText;
+
+/// 右侧封面上方显示当前存档名称的标题。
+#[derive(Component)]
+pub struct SaveListPreviewTitle;
 
 /// 存档行主标题（名字）
 #[derive(Component)]

@@ -6,7 +6,9 @@ use bevy::window::PrimaryWindow;
 
 use crate::game::state::{BuilderMode, PlacementState, SolutionState, WorldEntryMode};
 use crate::game::ui::access::{UiContext, i18n};
-use crate::game::ui::components::{default_button_size, hover_border, inset_border, window_to_ui};
+use crate::game::ui::components::{
+    ButtonSkin, default_button_size, hover_border, inset_border, window_to_ui,
+};
 use crate::game::ui::core::UiNavigation;
 use crate::game::ui::features::inventory::InventoryTabButton;
 use crate::game::ui::types::{
@@ -62,11 +64,11 @@ pub(super) fn update_inventory_title(
     }
 }
 
-/// Free 背包页签选中样式
+/// Free 背包声明页签选中状态，交互外观由公共页签组件更新。
 pub(super) fn update_inventory_tabs(
     free_tab: Res<FreeInventoryTab>,
     solution_state: Res<SolutionState>,
-    mut tabs: Query<(&InventoryTabButton, &mut BackgroundColor, &mut BorderColor)>,
+    mut tabs: Query<(&InventoryTabButton, &mut ButtonSkin)>,
     added: Query<(), Added<InventoryTabButton>>,
 ) {
     if solution_state.entry != WorldEntryMode::Free {
@@ -75,18 +77,12 @@ pub(super) fn update_inventory_tabs(
     if !free_tab.is_changed() && added.is_empty() {
         return;
     }
-    for (button, mut background, mut border) in &mut tabs {
-        let selected = button.0 == *free_tab;
-        *background = if selected {
-            Color::srgba(0.22, 0.35, 0.32, 0.96).into()
-        } else {
-            Color::srgb(0.22, 0.24, 0.26).into()
-        };
-        *border = if selected {
-            BorderColor::all(Color::srgb(1.0, 0.94, 0.80))
-        } else {
-            BorderColor::all(Color::srgb(0.4, 0.42, 0.45))
-        };
+    for (button, mut skin) in &mut tabs {
+        skin.set_if_neq(ButtonSkin {
+            tab: true,
+            selected: button.0 == *free_tab,
+            ..default()
+        });
     }
 }
 

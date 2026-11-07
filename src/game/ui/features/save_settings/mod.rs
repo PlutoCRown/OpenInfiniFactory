@@ -9,6 +9,7 @@ pub use actions::{dispatch_save_settings_actions, emit_save_settings_actions};
 pub use types::{SaveSettingsSkyboxPreviewCache, SaveSettingsUiState};
 
 use crate::game::ui::access::{UiContext, i18n};
+use crate::game::ui::components::position_slider_thumb;
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::screens::{
     MAX_LIGHT_INTENSITY, SaveSettingsBlockIcon, SaveSettingsFilterMark, SaveSettingsLightSlider,
@@ -275,13 +276,13 @@ pub fn update_save_settings_ui(
     }
     if let Ok(value) = slider.single() {
         for (part, mut node) in &mut slider_parts {
-            let value = Val::Percent(value.0.clamp(0.0, 100.0));
             if part.0 {
-                if node.left != value {
-                    node.left = value;
+                position_slider_thumb(&mut node, value.0);
+            } else {
+                let width = Val::Percent(value.0.clamp(0.0, 100.0));
+                if node.width != width {
+                    node.width = width;
                 }
-            } else if node.width != value {
-                node.width = value;
             }
         }
     }
@@ -503,6 +504,7 @@ mod tests {
             ))
             .init_asset::<TextureAtlasLayout>()
             .insert_resource(crate::game::ui::components::UiIconAssets {
+                rules: Handle::default(),
                 close: Handle::default(),
                 crosshair: Handle::default(),
                 edit: Handle::default(),
@@ -644,10 +646,21 @@ mod tests {
                 .disable::<AudioPlugin>()
                 .disable::<PipelinedRenderingPlugin>(),
         )
+        .add_plugins(crate::game::ui::components::UiSurfacePlugin)
         .insert_resource(crate::shared::i18n::I18n::new(
             crate::shared::i18n::Language::ChineseSimplified,
         ))
-        .add_systems(Update, crate::game::ui::systems::apply_ui_font);
+        .init_resource::<crate::shared::config::GameConfig>()
+        .insert_resource(crate::shared::touch_profile::TouchProfile { enabled: false })
+        .add_plugins(crate::game::ui::features::settings::SettingsPlugin)
+        .add_systems(
+            Update,
+            (
+                crate::game::ui::systems::apply_ui_font,
+                crate::game::ui::components::update_button_styles,
+                crate::game::ui::components::update_input_surfaces,
+            ),
+        );
         let font = app
             .world()
             .resource::<AssetServer>()
@@ -657,7 +670,11 @@ mod tests {
             .world()
             .resource::<AssetServer>()
             .load("ui/icons/close.png");
+        let rules = crate::game::ui::components::create_ui_rules(
+            &mut app.world_mut().resource_mut::<Assets<Image>>(),
+        );
         app.insert_resource(crate::game::ui::components::UiIconAssets {
+            rules,
             close,
             crosshair: Handle::default(),
             edit: Handle::default(),
@@ -734,7 +751,140 @@ mod tests {
         #[derive(Resource, Default)]
         struct Capture(Option<Image>);
         app.init_resource::<Capture>();
-        for page in ["top", "bottom"] {
+        // 原生焦点驱动输入框状态，不靠截图专用样式替换。
+        let input = app
+            .world_mut()
+            .query_filtered::<Entity, With<crate::game::ui::screens::SaveSettingsNumberField>>()
+            .iter(app.world())
+            .next()
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<bevy::input_focus::InputFocus>()
+            .set(input, bevy::input_focus::FocusCause::Navigated);
+        for page in [
+            "top",
+            "bottom",
+            "tabs",
+            "tabs-active",
+            "inventory",
+            "inventory-touch",
+        ] {
+            if page.starts_with("inventory") {
+                use crate::game::ui::components::ButtonSkin;
+                use crate::game::ui::features::inventory::InventoryTabButton;
+                use crate::game::ui::types::{FreeInventoryTab, InventorySlot, SlotArea};
+                let panels: Vec<_> = app
+                    .world_mut()
+                    .query_filtered::<Entity, With<crate::game::ui::types::PanelWindow>>()
+                    .iter(app.world())
+                    .collect();
+                for panel in panels {
+                    app.world_mut().despawn(panel);
+                }
+                {
+                    let _scope = enter_ui_world(app.world());
+                    app.world_mut()
+                        .commands()
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        })
+                        .with_children(|root| {
+                            crate::game::ui::screens::spawn_inventory_panel(
+                                root,
+                                crate::game::state::BuilderMode::Edit,
+                                crate::game::state::WorldEntryMode::Free,
+                                crate::shared::touch_profile::TouchProfile {
+                                    enabled: page == "inventory-touch",
+                                },
+                            );
+                        });
+                    app.world_mut().flush();
+                }
+                for (mut node, mut visibility) in app
+                    .world_mut()
+                    .query_filtered::<(&mut Node, &mut Visibility), With<crate::game::ui::types::PanelWindow>>()
+                    .iter_mut(app.world_mut())
+                {
+                    node.display = Display::Flex;
+                    *visibility = Visibility::Visible;
+                }
+                for (tab, mut skin) in app
+                    .world_mut()
+                    .query::<(&InventoryTabButton, &mut ButtonSkin)>()
+                    .iter_mut(app.world_mut())
+                {
+                    skin.selected = tab.0 == FreeInventoryTab::Edit;
+                }
+                for _ in 0..4 {
+                    app.update();
+                }
+                let columns = if page == "inventory-touch" { 9 } else { 10 };
+                let mut slots: Vec<_> = app
+                    .world_mut()
+                    .query::<(&InventorySlot, &UiGlobalTransform)>()
+                    .iter(app.world())
+                    .filter(|(slot, _)| slot.area == SlotArea::Backpack)
+                    .map(|(slot, transform)| (slot.index, transform.translation.y))
+                    .collect();
+                slots.sort_by_key(|(index, _)| *index);
+                assert_eq!(slots.len(), 27);
+                for (index, y) in &slots {
+                    if *index < columns {
+                        assert!((y - slots[0].1).abs() < 1.0);
+                    } else {
+                        assert!(*y > slots[0].1 + 1.0);
+                    }
+                }
+            }
+            if page == "tabs" {
+                let panels: Vec<_> = app
+                    .world_mut()
+                    .query_filtered::<Entity, With<crate::game::ui::types::PanelWindow>>()
+                    .iter(app.world())
+                    .collect();
+                for panel in panels {
+                    app.world_mut().despawn(panel);
+                }
+                app.world_mut()
+                    .resource_mut::<UiNavigation>()
+                    .open(UiPanelId::Settings, UiPanelContext::SettingsFromPause);
+                let config = app
+                    .world()
+                    .resource::<crate::shared::config::GameConfig>()
+                    .clone();
+                {
+                    let _scope = enter_ui_world(app.world());
+                    app.world_mut()
+                        .commands()
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        })
+                        .with_children(|root| {
+                            crate::game::ui::screens::spawn_settings_panel(
+                                root, &config, panel_w, panel_h, false,
+                            )
+                        });
+                    app.world_mut().flush();
+                }
+                let hovered: Vec<_> = app
+                    .world_mut()
+                    .query::<(Entity, &crate::game::ui::features::settings::SettingsAction)>()
+                    .iter(app.world())
+                    .filter(|(_, action)| {
+                        **action == crate::game::ui::features::settings::SettingsAction::TabGraphics
+                    })
+                    .map(|(entity, _)| entity)
+                    .collect();
+                for entity in hovered {
+                    app.world_mut()
+                        .entity_mut(entity)
+                        .insert(bevy::picking::hover::Hovered(true));
+                }
+            }
             if page == "bottom" {
                 for mut scroll in app
                     .world_mut()
@@ -754,6 +904,79 @@ mod tests {
                     })
                     .unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if page.starts_with("tabs") {
+                use bevy::picking::pointer::{Location, PointerAction, PointerId, PointerInput};
+                let hovered_action = if page == "tabs-active" {
+                    crate::game::ui::features::settings::SettingsAction::TabAudio
+                } else {
+                    crate::game::ui::features::settings::SettingsAction::TabGraphics
+                };
+                if page == "tabs-active" {
+                    let position = app
+                        .world_mut()
+                        .query::<(
+                            &crate::game::ui::features::settings::SettingsAction,
+                            &UiGlobalTransform,
+                        )>()
+                        .iter(app.world())
+                        .find(|(action, _)| {
+                            **action
+                                == crate::game::ui::features::settings::SettingsAction::TabGraphics
+                        })
+                        .unwrap()
+                        .1
+                        .translation;
+                    for action in [
+                        PointerAction::Press(bevy::picking::pointer::PointerButton::Primary),
+                        PointerAction::Release(bevy::picking::pointer::PointerButton::Primary),
+                    ] {
+                        app.world_mut().write_message(PointerInput::new(
+                            PointerId::Mouse,
+                            Location {
+                                target: RenderTarget::Image(target.clone().into())
+                                    .normalize(None)
+                                    .unwrap(),
+                                position,
+                            },
+                            action,
+                        ));
+                        app.update();
+                    }
+                    assert!(
+                        *app.world()
+                            .resource::<crate::game::ui::features::settings::SettingsTab>()
+                            == crate::game::ui::features::settings::SettingsTab::Graphics
+                    );
+                }
+                let (entity, position) = app
+                    .world_mut()
+                    .query::<(
+                        Entity,
+                        &crate::game::ui::features::settings::SettingsAction,
+                        &UiGlobalTransform,
+                    )>()
+                    .iter(app.world())
+                    .find(|(_, action, _)| **action == hovered_action)
+                    .map(|(entity, _, transform)| (entity, transform.translation))
+                    .unwrap();
+                app.world_mut().write_message(PointerInput::new(
+                    PointerId::Mouse,
+                    Location {
+                        target: RenderTarget::Image(target.clone().into())
+                            .normalize(None)
+                            .unwrap(),
+                        position,
+                    },
+                    PointerAction::Move { delta: Vec2::ZERO },
+                ));
+                for _ in 0..4 {
+                    app.update();
+                }
+                assert_eq!(
+                    app.world().get::<BackgroundColor>(entity).unwrap().0,
+                    crate::game::ui::components::BUTTON_HOVER_BG
+                );
             }
             app.world_mut().resource_mut::<Capture>().0 = None;
             app.world_mut()
