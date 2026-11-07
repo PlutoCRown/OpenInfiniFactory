@@ -116,7 +116,8 @@ cargo run --bin oif-debug-http
 | `--debug-http` | 游戏内嵌 HTTP 调试，监听 `127.0.0.1:8765` |
 | `--debug-http=PORT` / `--debug-http-port PORT` | 同上，指定端口 |
 | `--load-save=PATH` | 启动后直接加载存档并进入世界（客户端与无头均可用；支持 Puzzle / Solution / Free） |
-| `--config=PATH` | 使用指定 `config.ron`，而不是默认 `saves/config.ron` |
+| `--saves-dir=PATH` | 使用指定的存档集合目录，并直接打开该集合的存档列表；也支持 `--saves-dir PATH` |
+| `--config=PATH` | 独立指定配置文件；默认使用所选集合里的 `config.ron` |
 | `--language=en` / `--language=zh-CN` | 本次启动覆盖 UI 语言（也接受 `zh`、`chinese` 等别名） |
 | `--touch` / `--virtual-remote` | 强制开启虚拟遥感（桌面调试触摸布局） |
 | `-h` / `--help` | 打印启动帮助并退出 |
@@ -129,7 +130,27 @@ cargo run -- --load-save=Important_Test/solutions/Solution1
 cargo run -- --load-save=free_sandbox
 ```
 
-相对路径相对存档根目录；也可传绝对路径（会自动剥掉 saves 前缀）。谜题、解法与自由模式槽位写法见上。
+`--load-save` 的相对路径以当前选中的存档根目录为基准；也可传该目录内部的绝对路径。解法仍使用 `谜题/solutions/解法` 层级。
+
+三个集合使用相同的存档结构和读写流程：
+
+```bash
+# 无参数：使用普通 saves 集合，进入正常主菜单
+cargo run
+
+# 直接打开首页背景动画的 Free 存档列表
+cargo run -- --saves-dir=assets/showcases
+
+# 直接打开外部自动化测试的 Free 存档列表
+cargo run -- --saves-dir=e2e/saves
+
+# 从指定集合直接进入某个世界，跳过存档选择
+cargo run -- --saves-dir=assets/showcases --load-save=welding
+```
+
+集合路径可以是绝对路径，也可以相对进程工作目录。命令行优先于 `OPEN_INFINIFACTORY_SAVES_DIR`，读写、封面和天空盒附件都跟随所选集合。原生平台使用文件系统，Web 保持 IndexedDB 存储，不接受本地目录参数。
+
+e2e 用例是普通 Free 存档，额外的 `test.json` 记录指定回合的预期状态。游戏保存初始场景时保留该文件，外部脚本加载同一份场景检查断言；使用方法见 [`e2e/README.md`](e2e/README.md)。
 
 常用组合：
 

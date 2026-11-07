@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "08 方向冲突：较大 X 优先",
+  "player": {
+    "x": 6.5,
+    "y": 5.5,
+    "z": 10.5,
+    "yaw": 0.5,
+    "pitch": -0.35,
+    "flying": true
+  }
+}

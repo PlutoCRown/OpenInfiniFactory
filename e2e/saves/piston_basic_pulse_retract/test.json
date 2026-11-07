@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "name": "07 活塞：材料触发后伸出并收回",
+  "description": "第1回合初生成的材料使传感器触发活塞，随后材料被北向传送带送离。第1回合末平台已被推出且网络已断电；第2回合活塞收回并拉回初始绑定的平台，第3回合保持。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/power?x=0&y=2&z=0",
+          "path": "powered",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "PusherHead"
+          }
+        },
+        {
+          "position": [
+            2,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/power?x=0&y=2&z=0",
+          "path": "powered",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          2,
+          2,
+          0
+        ]
+      ],
+      "queries": [
+        {
+          "endpoint": "/power?x=0&y=2&z=0",
+          "path": "powered",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          2,
+          2,
+          0
+        ]
+      ]
+    }
+  ]
+}

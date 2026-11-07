@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "10 吸盘：无电时不提供粘连",
+  "player": {
+    "x": 6.5,
+    "y": 5.5,
+    "z": 10.5,
+    "yaw": 0.5,
+    "pitch": -0.35,
+    "flying": true
+  }
+}

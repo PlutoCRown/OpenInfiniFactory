@@ -42,7 +42,23 @@ pub(in crate::simulation) fn merge_structure_movement_plan(
             )
         });
     }
-    planned_moves.sort_by_key(|movement| movement_priority_key(movement, history));
+    // 活塞自身结构仍先尝试形变，独立下落物体先登记运动，不能再被活塞卷入。
+    let active_pusher_structures: HashSet<StructureId> = planned_moves
+        .iter()
+        .filter_map(|movement| match movement {
+            StructureMove::Translate {
+                actors,
+                mark: MovementMark::Push,
+                ..
+            } => Some(actors.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|actor| structures.id_at(actor.pos))
+        .collect();
+    planned_moves.sort_by_key(|movement| {
+        movement_priority_key(movement, history, &active_pusher_structures)
+    });
     // 同结构同位移的 Push 合并推杆，粘头也能同回合同步推
     let mut out = Vec::new();
     let mut push_index: HashMap<(StructureId, IVec3), usize> = HashMap::new();
@@ -91,37 +107,47 @@ pub(in crate::simulation) fn merge_structure_movement_plan(
 fn movement_priority_key(
     movement: &StructureMove,
     history: &MovementHistory,
+    active_pusher_structures: &HashSet<StructureId>,
 ) -> (u8, u32, ConveyorSourcePriority) {
-    // 种类优先：活塞 > 抬升 > 下落 > 旋转 > 传送带
+    // 独立下落优先，其余维持活塞、抬升、活塞自身下落、旋转、传送带的顺序。
     (
-        movement_kind_priority(movement),
+        movement_kind_priority(movement, active_pusher_structures),
         history.count(movement),
         conveyor_source_priority(movement),
     )
 }
 
-fn movement_kind_priority(movement: &StructureMove) -> u8 {
+/// 独立下落物体先占用格子；活塞自身的重力仍作为形变失败后的回退。
+fn movement_kind_priority(
+    movement: &StructureMove,
+    active_pusher_structures: &HashSet<StructureId>,
+) -> u8 {
     match movement {
         StructureMove::Translate {
-            mark: MovementMark::Push,
-            ..
-        } => 0,
-        // 抬升器：有 source 的竖直移动
-        StructureMove::Translate {
             mark: MovementMark::Vertical,
-            source: Some(_),
+            source: None,
+            structure_id,
+            ..
+        } if !active_pusher_structures.contains(structure_id) => 0,
+        StructureMove::Translate {
+            mark: MovementMark::Push,
             ..
         } => 1,
         StructureMove::Translate {
             mark: MovementMark::Vertical,
-            source: None,
+            source: Some(_),
             ..
         } => 2,
-        StructureMove::Rotate { .. } => 3,
+        StructureMove::Translate {
+            mark: MovementMark::Vertical,
+            source: None,
+            ..
+        } => 3,
+        StructureMove::Rotate { .. } => 4,
         StructureMove::Translate {
             mark: MovementMark::Conveyor,
             ..
-        } => 4,
+        } => 5,
     }
 }
 

@@ -600,7 +600,7 @@ mod tests {
         // 改为半透明前景后再关闭天空，直接检查原先漏绘制的背景像素。
         {
             let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-            let material = materials.get_mut(&material).unwrap();
+            let mut material = materials.get_mut(&material).unwrap();
             material.base_color = Color::srgb(1.0, 0.0, 0.5).with_alpha(0.5);
             material.alpha_mode = AlphaMode::Blend;
         }

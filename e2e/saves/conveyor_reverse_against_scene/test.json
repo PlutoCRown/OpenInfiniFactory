@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "name": "05 传送带：固定顶面反推本体",
+  "description": "东向传送带顶着不可移动石块，顶面不与石块连接，因此反向向西移动一格，失去接触后停止。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Conveyor",
+            "structure": {
+              "anchored": false,
+              "size": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            -1,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Conveyor"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 3,
+      "blocks": [
+        {
+          "position": [
+            -1,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Conveyor"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          0,
+          0
+        ]
+      ]
+    }
+  ]
+}

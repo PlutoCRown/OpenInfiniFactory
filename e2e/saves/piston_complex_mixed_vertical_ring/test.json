@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "name": "11 活塞：上下同向异种活塞闭环",
+  "description": "参考原存档x=12..14,z=14竖直环。上边拦截器无电要伸出，下边普通活塞无电不伸；闭合两侧立柱不应被单杆撕开。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Pusher",
+            "structure": {
+              "size": 8
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            4,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Pusher",
+            "structure": {
+              "size": 8
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            4,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "structure": {
+              "size": 8
+            }
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 0
+        }
+      ]
+    }
+  ]
+}

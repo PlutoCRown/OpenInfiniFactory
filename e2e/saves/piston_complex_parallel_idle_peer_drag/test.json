@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "name": "11 活塞：同向前列相连时拖动未通电同伴",
+  "description": "参考原存档西侧平行双杆板块。两杆前方由三格平台相连，仅拦截器无电伸出；它推进前列时应连带拖走没有动作的普通活塞本体。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Pusher"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Pusher",
+            "facing": "East"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "PusherHead",
+            "facing": "East"
+          }
+        },
+        {
+          "position": [
+            2,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        },
+        {
+          "position": [
+            2,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        },
+        {
+          "position": [
+            2,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          2,
+          0
+        ]
+      ]
+    }
+  ]
+}

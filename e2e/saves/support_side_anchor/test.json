@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "name": "01 连接：侧面锚定的悬臂",
+  "description": "三块相连平台仅左端贴住石块，整条悬臂应保持在高度 3；连接不是逐块单独支撑。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        }
+      ],
+      "empty": [
+        [
+          2,
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        }
+      ],
+      "empty": [
+        [
+          2,
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 4,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": true,
+              "size": 3
+            }
+          }
+        }
+      ],
+      "empty": [
+        [
+          2,
+          2,
+          0
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "name": "11 方向冲突：优先方向受阻后回退",
+  "description": "较大 X 的北向带被固定传感器工作面挡住，货物不能连接到该面。北向失败后应整块采用另一条带的东向运动。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            -1
+          ],
+          "expect": {
+            "kind": "Detector",
+            "structure": {
+              "anchored": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            1,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            -1
+          ],
+          "expect": {
+            "kind": "Detector"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          1,
+          0
+        ]
+      ]
+    }
+  ]
+}

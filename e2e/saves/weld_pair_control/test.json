@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "name": "05 焊接：双焊点与单焊点对照",
+  "description": "左侧两个不同周期生成器在第1回合同时输出，材料被送到双焊点后必须焊成两格结构；右侧只有一个焊点，材料虽相邻仍须分离。第3回合两组结果保持。",
+  "checkpoints": [
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            5,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 1
+            }
+          }
+        },
+        {
+          "position": [
+            6,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            5,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 1
+            }
+          }
+        },
+        {
+          "position": [
+            6,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 1
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

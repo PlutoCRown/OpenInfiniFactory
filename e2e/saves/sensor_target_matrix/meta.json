@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "06 传感器：检测目标对照",
+  "player": {
+    "x": 6.5,
+    "y": 7.5,
+    "z": 14.5,
+    "yaw": 0.0,
+    "pitch": -0.35,
+    "flying": true
+  }
+}

@@ -301,6 +301,9 @@ struct SaveMeta {
     /// 旧字段：仅方向；若同时有 `sun` 则以 `sun` 为准，否则并入 `sun.direction`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sun_direction: Option<[f32; 3]>,
+    /// 保留橱窗播放等扩展字段，普通保存和更新游玩时间时不得丢失。
+    #[serde(flatten)]
+    extensions: serde_json::Map<String, serde_json::Value>,
 }
 
 /// meta.json 里的平行光 / 天空盒亮度配置（各项均可选）

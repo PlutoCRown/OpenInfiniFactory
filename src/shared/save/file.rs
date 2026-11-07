@@ -17,6 +17,7 @@ impl SaveFile {
                 sun: None,
                 ambient: None,
                 sun_direction: None,
+                extensions: default(),
             },
             blocks: SaveBlocksData {
                 scene_blocks: layer.scene_blocks,
@@ -45,6 +46,7 @@ impl SaveFile {
                 sun: None,
                 ambient: None,
                 sun_direction: None,
+                extensions: default(),
             },
             blocks: SaveBlocksData {
                 scene_blocks: world.scene_blocks,
@@ -79,6 +81,7 @@ impl SaveFile {
                 sun: None,
                 ambient: None,
                 sun_direction: None,
+                extensions: default(),
             },
             blocks: SaveBlocksData {
                 factory_blocks,
@@ -227,6 +230,7 @@ fn write_save(slot: &SaveSlot, mut save: SaveFile) -> bool {
         save.meta.created_at = existing.meta.created_at.or(Some(now));
         save.meta.last_play_time = existing.meta.last_play_time;
         save.meta.favorite = existing.meta.favorite;
+        save.meta.extensions = existing.meta.extensions.clone();
     } else {
         save.meta.created_at = Some(now);
     }
@@ -247,7 +251,8 @@ fn write_save(slot: &SaveSlot, mut save: SaveFile) -> bool {
         return false;
     }
     // 只为新建的顶层存档补默认图，已有存档清空天空盒后不得在普通保存时复原。
-    if existing.is_none() && slot.kind() != SaveKind::Solution
+    if existing.is_none()
+        && slot.kind() != SaveKind::Solution
         && persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_none()
     {
         persistent_storage::write_save_bytes(&path, SKYBOX_FILE, DEFAULT_SKYBOX_PNG);
@@ -382,6 +387,7 @@ fn kelvin_to_srgb(kelvin: f32) -> [f32; 3] {
     [(r / 255.0) as f32, (g / 255.0) as f32, (b / 255.0) as f32]
 }
 
+/// 从当前存档集合读取并解码标准元数据和方块文件。
 fn read_save(slot: &SaveSlot) -> Option<SaveFile> {
     let path = slot.storage_path();
     let meta_text = persistent_storage::read_save_text(&path, META_FILE)?;
@@ -389,4 +395,69 @@ fn read_save(slot: &SaveSlot) -> Option<SaveFile> {
     let blocks_bytes = persistent_storage::read_save_bytes(&path, BLOCKS_FILE)?;
     let blocks = save_format::decode_blocks(&blocks_bytes).ok()?;
     Some(SaveFile { meta, blocks })
+}
+
+/// 验证各类集合共享普通存档格式，并保留扩展配置。
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod collection_tests {
+    use super::*;
+
+    /// 更改游玩元数据后重新序列化，不得丢掉橱窗或其他扩展字段。
+    #[test]
+    fn save_metadata_keeps_extension_configuration() {
+        let source = serde_json::json!({
+            "version": 1, "kind": "free", "name": "Extension test",
+            "showcase": {"turn_seconds": 0.65},
+            "custom": {"labels": ["support", "conveyor"]},
+        });
+        let mut meta: SaveMeta = serde_json::from_value(source.clone()).unwrap();
+        meta.last_play_time = Some(123);
+        meta.favorite = true;
+        let written = serde_json::to_value(meta).unwrap();
+        assert_eq!(written["showcase"], source["showcase"]);
+        assert_eq!(written["custom"], source["custom"]);
+        assert_eq!(written["last_play_time"], 123);
+    }
+
+    /// 默认模板、首屏演示与所有外部测试用例均能被同一存档解码器读取。
+    #[test]
+    fn all_save_collections_use_standard_save_files() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let template: SaveMeta = serde_json::from_str(TEMPLATE_META_JSON).unwrap();
+        let template_blocks = save_format::decode_blocks(TEMPLATE_BLOCKS_BIN).unwrap();
+        assert!(
+            SaveFile {
+                meta: template,
+                blocks: template_blocks
+            }
+            .into_loaded(&SaveSlot::puzzle("template"))
+            .is_some()
+        );
+        for collection in ["assets/showcases", "e2e/saves"] {
+            let mut count = 0;
+            for entry in std::fs::read_dir(root.join(collection)).unwrap() {
+                let entry = entry.unwrap();
+                if !entry.path().join(META_FILE).is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let meta: SaveMeta =
+                    serde_json::from_slice(&std::fs::read(entry.path().join(META_FILE)).unwrap())
+                        .unwrap();
+                assert_eq!(meta.kind, SaveMetaKind::Free, "{collection}/{name}");
+                let blocks = save_format::decode_blocks(
+                    &std::fs::read(entry.path().join(BLOCKS_FILE)).unwrap(),
+                )
+                .unwrap();
+                assert!(
+                    SaveFile { meta, blocks }
+                        .into_loaded(&SaveSlot::free(&name))
+                        .is_some(),
+                    "{collection}/{name}"
+                );
+                count += 1;
+            }
+            assert!(count > 0, "empty collection: {collection}");
+        }
+    }
 }

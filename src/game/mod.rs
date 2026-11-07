@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use crate::shared::config::{GameConfig, load_config};
 use crate::shared::i18n::{I18n, resolve_language};
 use crate::shared::launch::LaunchOptions;
-use crate::shared::persistent_storage::{self, StoragePlugin, StorageReady};
+use crate::shared::persistent_storage::{StoragePlugin, StorageReady};
 use crate::shared::save::SaveState;
 use crate::shared::touch_profile::TouchProfile;
 
@@ -53,11 +53,11 @@ impl Plugin for GamePlugin {
         blocks::assert_registry_consistent();
 
         let launch = app.world().get_resource::<LaunchOptions>().cloned();
-        if let Some(path) = launch
-            .as_ref()
-            .and_then(|options| options.config_path.clone())
-        {
-            persistent_storage::set_config_path_override(path);
+        if let Some(launch) = &launch {
+            if let Err(error) = launch.apply_storage_paths() {
+                eprintln!("error: {error}");
+                std::process::exit(2);
+            }
         }
 
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -145,12 +145,14 @@ fn apply_storage_ready(
     save_state.refresh();
 }
 
-/// 启动参数 `--load-save`：等存储就绪后再排队加载
+/// 存储就绪后应用启动入口：直接加载世界优先，否则显示指定集合的存档列表。
 fn apply_launch_load_save_when_ready(
     ready: Res<StorageReady>,
     launch: Res<LaunchOptions>,
     mut applied: Local<bool>,
     mut commands: Commands,
+    mut navigation: ResMut<ui::UiNavigation>,
+    mut solution: ResMut<state::SolutionState>,
 ) {
     if *applied || !ready.0 {
         return;
@@ -169,10 +171,16 @@ fn apply_launch_load_save_when_ready(
         return;
     }
     let Some(raw) = launch.load_save.as_deref() else {
+        if launch.saves_dir.is_some() {
+            solution.save_list_entry = state::WorldEntryMode::PlaySolution;
+            navigation.show_start_menu(ui::core::StartMenuPage::SaveList);
+        }
         return;
     };
     let Some(slot) = crate::shared::launch::resolve_launch_save_slot(raw) else {
         bevy::log::warn!("--load-save ignored: save `{raw}` not found or path invalid");
+        solution.save_list_entry = state::WorldEntryMode::PlaySolution;
+        navigation.show_start_menu(ui::core::StartMenuPage::SaveList);
         return;
     };
     let entry = match slot.kind() {
@@ -181,4 +189,49 @@ fn apply_launch_load_save_when_ready(
         crate::shared::save::SaveKind::Free => state::WorldEntryMode::Free,
     };
     session::load_world(&mut commands, slot, entry);
+}
+
+/// 不启动窗口，验证目录启动入口等待存储并只应用一次。
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    /// 自定义集合在存储就绪后进入列表，之后用户返回主菜单不会被再次拉回。
+    #[test]
+    fn selected_collection_opens_its_list_once_storage_is_ready() {
+        let mut app = App::new();
+        app.insert_resource(LaunchOptions {
+            saves_dir: Some("e2e/saves".into()),
+            ..default()
+        })
+        .init_resource::<StorageReady>()
+        .init_resource::<ui::UiNavigation>()
+        .init_resource::<state::SolutionState>()
+        .add_systems(Update, apply_launch_load_save_when_ready);
+        app.update();
+        assert_eq!(
+            app.world().resource::<ui::UiNavigation>().start_menu(),
+            ui::core::StartMenuPage::Main
+        );
+        app.world_mut().resource_mut::<StorageReady>().0 = true;
+        app.update();
+        assert_eq!(
+            app.world().resource::<ui::UiNavigation>().start_menu(),
+            ui::core::StartMenuPage::SaveList
+        );
+        assert!(
+            app.world()
+                .resource::<state::SolutionState>()
+                .save_list_entry
+                == state::WorldEntryMode::PlaySolution
+        );
+        app.world_mut()
+            .resource_mut::<ui::UiNavigation>()
+            .show_start_menu(ui::core::StartMenuPage::Main);
+        app.update();
+        assert_eq!(
+            app.world().resource::<ui::UiNavigation>().start_menu(),
+            ui::core::StartMenuPage::Main
+        );
+    }
 }

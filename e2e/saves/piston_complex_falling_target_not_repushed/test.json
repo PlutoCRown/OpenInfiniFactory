@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "name": "11 活塞：不推动正在下落的目标",
+  "description": "拦截器稳定在斜面支座上，正面生成器下方悬空。第1回合材料应只向下落一格，不应在同回合再被向东叠加推动。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Generator"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            1,
+            1,
+            0
+          ],
+          "expect": {
+            "layer": "material",
+            "kind_detail": {
+              "type": "material"
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        }
+      ],
+      "empty": [
+        [
+          2,
+          1,
+          0
+        ]
+      ]
+    }
+  ]
+}

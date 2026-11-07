@@ -125,8 +125,7 @@ pub fn poll_pending_world_load(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::shared::platform::SAVE_DIR;
-        let puzzle_dir = std::path::PathBuf::from(SAVE_DIR).join(&slot.puzzle);
+        let puzzle_dir = crate::shared::platform::saves_directory().join(&slot.puzzle);
         if let Err(err) =
             crate::game::scene_blocks::merge_puzzle_scene_blocks(&mut scene_registry, &puzzle_dir)
         {

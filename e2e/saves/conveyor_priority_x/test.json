@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "name": "08 方向冲突：较大 X 优先",
+  "description": "两格长货物同时压住东向与北向传送带。北向带的 X 较大，第一回合应整块向北，不能拆开或同时走两个方向。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            1,
+            -1
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            -1
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ]
+      ]
+    }
+  ]
+}

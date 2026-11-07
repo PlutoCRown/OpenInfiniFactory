@@ -4,6 +4,8 @@
 .DS_Store
 /dist
 /logs
+/assets/showcases/config.ron
+/e2e/saves/config.ron
 
 # Python
 __pycache__/

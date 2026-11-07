@@ -10,8 +10,13 @@ use crate::shared::platform::saves_directory;
 
 /// 把 saves 目录与 config 灌进内存镜像
 pub fn load_all() -> HashMap<String, Vec<u8>> {
-    let mut entries = HashMap::new();
     let root = saves_directory();
+    load_directory(root, &config_path())
+}
+
+/// 将选定集合的配置和存档读取为逻辑键，便于验证目录隔离。
+fn load_directory(root: &Path, config_path: &Path) -> HashMap<String, Vec<u8>> {
+    let mut entries = HashMap::new();
     if let Err(error) = fs::create_dir_all(root) {
         bevy::log::warn!(
             "Failed to create saves directory {}: {error}",
@@ -19,8 +24,7 @@ pub fn load_all() -> HashMap<String, Vec<u8>> {
         );
     }
 
-    let config_path = config_path();
-    if let Ok(bytes) = fs::read(&config_path) {
+    if let Ok(bytes) = fs::read(config_path) {
         entries.insert(CONFIG_KEY.to_string(), bytes);
     }
 
@@ -69,10 +73,12 @@ pub fn apply_ops(ops: &[PersistOp]) {
     }
 }
 
+/// 取得本次启动的配置文件位置。
 fn config_path() -> PathBuf {
     crate::shared::persistent_storage::config_path_resolved()
 }
 
+/// 将逻辑键映射到所选集合，配置覆盖保持独立。
 fn key_to_path(key: &str) -> PathBuf {
     if key == CONFIG_KEY {
         return config_path();
@@ -83,6 +89,7 @@ fn key_to_path(key: &str) -> PathBuf {
     saves_directory().join(key)
 }
 
+/// 递归收集标准存档及其附件，保持根目录内的相对层级。
 fn collect_tree(path: &Path, root: &Path, out: &mut HashMap<String, Vec<u8>>) {
     if path.is_dir() {
         let Ok(entries) = fs::read_dir(path) else {
@@ -114,6 +121,28 @@ fn collect_tree(path: &Path, root: &Path, out: &mut HashMap<String, Vec<u8>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 普通集合、嵌套解法和测试附件使用同样的目录映射，集合之间不混入。
+    #[test]
+    fn selected_collection_keeps_saves_solutions_and_test_configuration_together() {
+        let base = std::env::temp_dir().join(format!("oif-collection-test-{}", std::process::id()));
+        let ordinary = base.join("ordinary");
+        let tests = base.join("tests");
+        fs::create_dir_all(ordinary.join("personal")).unwrap();
+        fs::write(ordinary.join("personal/meta.json"), b"personal").unwrap();
+        fs::create_dir_all(tests.join("case/solutions/answer")).unwrap();
+        fs::write(tests.join("case/meta.json"), b"case").unwrap();
+        fs::write(tests.join("case/test.json"), b"expectations").unwrap();
+        fs::write(tests.join("case/solutions/answer/meta.json"), b"solution").unwrap();
+        let config = base.join("isolated.ron");
+        fs::write(&config, b"settings").unwrap();
+        let entries = load_directory(&tests, &config);
+        assert_eq!(entries["save/case/test.json"], b"expectations");
+        assert_eq!(entries["save/case/solutions/answer/meta.json"], b"solution");
+        assert_eq!(entries[CONFIG_KEY], b"settings");
+        assert!(!entries.contains_key("save/personal/meta.json"));
+        fs::remove_dir_all(base).unwrap();
+    }
 
     /// 写入后删除单个附件，保留同目录的其他文件和目录本身。
     #[test]

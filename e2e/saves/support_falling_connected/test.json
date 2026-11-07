@@ -1,0 +1,226 @@
+{
+  "version": 1,
+  "name": "02 支撑：相连结构一起落地",
+  "description": "没有侧面锚点的三块平台保持连接，每回合整体下落一格，第二回合落到石基后不再下落。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 3
+            }
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          3,
+          0
+        ],
+        [
+          1,
+          3,
+          0
+        ],
+        [
+          2,
+          3,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          1,
+          2,
+          0
+        ],
+        [
+          2,
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 4,
+      "blocks": [
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 3
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

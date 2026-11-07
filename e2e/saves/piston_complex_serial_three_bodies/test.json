@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "name": "11 活塞：三个同向串联不能重叠活塞臂",
+  "description": "参考world_2/solutions/solution中x=4,z=-14..-12板块。三个北向拦截器前后串联，先手伸出及后手反推逐回合仲裁；已运动的同伴不能同回合再次被推动。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 3
+        },
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            -1
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 3
+        },
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 2
+        }
+      ]
+    }
+  ]
+}

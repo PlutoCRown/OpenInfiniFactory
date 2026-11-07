@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "name": "11 活塞：对向竖直闭环局部变形",
+  "description": "六格平台与上下两只对向拦截器组成竖直3×3环。伸出时应局部变形而不撕裂；两杆都有真实头，环仍是8格工厂结构。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "structure": {
+              "size": 8
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 2
+        },
+        {
+          "endpoint": "/blocks?kind=Platform",
+          "path": "matched",
+          "equals": 6
+        },
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 2
+        },
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "blocks.0.structure.size",
+          "equals": 8
+        },
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "blocks.1.structure.size",
+          "equals": 8
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 2
+        },
+        {
+          "endpoint": "/blocks?kind=Platform",
+          "path": "matched",
+          "equals": 6
+        },
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 2
+        },
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "blocks.0.structure.size",
+          "equals": 8
+        },
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "blocks.1.structure.size",
+          "equals": 8
+        }
+      ]
+    }
+  ]
+}

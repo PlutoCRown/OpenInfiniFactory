@@ -6,6 +6,22 @@ use crate::game::world::direction::Facing;
 use crate::shared::save::{SaveSlot, load_world};
 use oif_sim::SimSession;
 
+/// 无头服务复用客户端资源扫描器，确保碰撞、连接面和材料属性一致。
+pub fn load_headless_catalogs() -> Result<(), String> {
+    use crate::game::material_blocks::{
+        MaterialBlockRegistry, MaterialPackRegistries, PaintMaterialRegistry,
+        StampMaterialRegistry, load_global_material_packs,
+    };
+    use crate::game::scene_blocks::{SceneBlockRegistry, load_global_scene_blocks};
+
+    load_global_scene_blocks(&mut SceneBlockRegistry::default())?;
+    load_global_material_packs(MaterialPackRegistries {
+        materials: &mut MaterialBlockRegistry::default(),
+        stamps: &mut StampMaterialRegistry::default(),
+        paints: &mut PaintMaterialRegistry::default(),
+    })
+}
+
 /// 精确解析查询用的方块种类，不把未知名称静默转换为兜底材料
 pub fn parse_block_kind_exact(name: &str) -> Option<BlockKind> {
     let name = name.trim();

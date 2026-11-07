@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "03 传送带：顶面支撑但不连接",
+  "player": {
+    "x": 6.5,
+    "y": 5.5,
+    "z": 10.5,
+    "yaw": 0.5,
+    "pitch": -0.35,
+    "flying": true
+  }
+}

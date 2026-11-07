@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "name": "11 活塞：对向后手推动已有活塞臂",
+  "description": "北向拦截器先创建，占先手。第1回合它把南向杆推至z=-1；第2回合南向后手顶住已有头正推，将北向本体推至z=2，自己不反退。",
+  "checkpoints": [
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "North"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            -1
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "South"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "PusherHead",
+            "facing": "North"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "North"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            -1
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "South"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "PusherHead",
+            "facing": "South"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "PusherHead",
+            "facing": "North"
+          }
+        }
+      ]
+    }
+  ]
+}

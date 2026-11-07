@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "name": "11 活塞：顶住固定目标时反推一次",
+  "description": "生成器在第1回合产生材料，东侧石块挡住其去路。拦截器正推失败后向西退一格再伸出；之后保持，不继续后退。实验台顶面不粘接。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Generator"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            -1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "PusherHead",
+            "facing": "East"
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "layer": "material",
+            "kind_detail": {
+              "type": "material"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "blocks": [
+        {
+          "position": [
+            -1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "PusherHead",
+            "facing": "East"
+          }
+        }
+      ]
+    }
+  ]
+}

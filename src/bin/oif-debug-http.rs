@@ -1,14 +1,23 @@
-use open_infinifactory::debug_http::standalone::{run_headless_server, HeadlessDebugState};
-use open_infinifactory::debug_http::world_ops::load_save_into_session;
-use open_infinifactory::shared::launch::{LaunchOptions, DEFAULT_DEBUG_HTTP_PORT};
+use open_infinifactory::debug_http::standalone::{HeadlessDebugState, run_headless_server};
+use open_infinifactory::debug_http::world_ops::{load_headless_catalogs, load_save_into_session};
+use open_infinifactory::shared::launch::{
+    DEFAULT_DEBUG_HTTP_PORT, LaunchOptions, resolve_launch_save_slot,
+};
 use open_infinifactory::shared::save::create_test_free_from_single_block;
 use std::sync::{Arc, Mutex};
 
+/// 安装存储路径后创建无头会话，避免提前读取默认存档集合。
 fn main() {
     let launch = LaunchOptions::from_args();
-    let port = launch
-        .debug_http_port
-        .unwrap_or(DEFAULT_DEBUG_HTTP_PORT);
+    if let Err(error) = launch.apply_storage_paths() {
+        eprintln!("error: {error}");
+        std::process::exit(2);
+    }
+    if let Err(error) = load_headless_catalogs() {
+        eprintln!("failed to load simulation asset catalogs: {error}");
+        std::process::exit(1);
+    }
+    let port = launch.debug_http_port.unwrap_or(DEFAULT_DEBUG_HTTP_PORT);
 
     let mut state = HeadlessDebugState::new();
     state.with_core(|core| {
@@ -21,7 +30,14 @@ fn main() {
         };
         Some(slot.storage_path())
     } else {
-        launch.load_save.clone()
+        launch.load_save.as_deref().map(|raw| {
+            resolve_launch_save_slot(raw)
+                .unwrap_or_else(|| {
+                    eprintln!("failed to resolve save `{raw}` inside the selected collection");
+                    std::process::exit(1);
+                })
+                .storage_path()
+        })
     };
     if let Some(save) = launch_save {
         match state.with_core(|core| load_save_into_session(core, &save)) {

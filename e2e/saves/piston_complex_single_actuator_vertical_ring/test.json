@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "11 活塞：刚性旁路阻止单杆撕裂闭环",
+  "description": "参考原存档x=12..14,z=12竖直环。完整平台底边构成刚性旁路，只有顶边单杆驱动，环应保持原形，不能伸头撕裂。对照双驱动环用例。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            4,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "structure": {
+              "size": 8
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 1
+        },
+        {
+          "endpoint": "/blocks?kind=Platform",
+          "path": "matched",
+          "equals": 7
+        },
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 0
+        },
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "blocks.0.structure.size",
+          "equals": 8
+        }
+      ]
+    }
+  ]
+}

@@ -8,6 +8,36 @@ pub const SAVE_DIR: &str = "saves";
 #[cfg(not(target_arch = "wasm32"))]
 const ASSET_DIR_ENV: &str = "OPEN_INFINIFACTORY_ASSET_DIR";
 
+/// 本进程固定的存档根目录，启动参数必须在首次读取配置前设置。
+#[cfg(not(target_arch = "wasm32"))]
+static SAVES_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+/// 设置本次启动的存档根目录，并在启动阶段报告不可用路径。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_saves_directory(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("--saves-dir requires a non-empty directory path".into());
+    }
+    std::fs::create_dir_all(path)
+        .map_err(|error| format!("cannot create saves directory {}: {error}", path.display()))?;
+    let path = path
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve saves directory {}: {error}", path.display()))?;
+    if let Some(current) = SAVES_DIRECTORY.get() {
+        return if current == &path {
+            Ok(())
+        } else {
+            Err(format!(
+                "saves directory was already initialized as {}",
+                current.display()
+            ))
+        };
+    }
+    SAVES_DIRECTORY
+        .set(path)
+        .map_err(|_| "saves directory was initialized concurrently".into())
+}
+
 /// 运行时平台类别（存储 / 沙盒路径分流）
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoragePlatform {
@@ -109,11 +139,18 @@ fn app_bundle_resource_path(exe_dir: &std::path::Path) -> PathBuf {
 /// 存档根目录。桌面优先 `./saves`；Android 使用 app 内部数据目录
 #[cfg(not(target_arch = "wasm32"))]
 pub fn saves_directory() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| match StoragePlatform::current() {
-        StoragePlatform::Android | StoragePlatform::Ios => mobile_saves_directory(),
-        StoragePlatform::Desktop => desktop_saves_directory(),
-        StoragePlatform::Web => PathBuf::from(SAVE_DIR),
+    SAVES_DIRECTORY.get_or_init(|| {
+        if let Some(path) = std::env::var_os("OPEN_INFINIFACTORY_SAVES_DIR") {
+            if !path.is_empty() {
+                let path = PathBuf::from(path);
+                return path.canonicalize().unwrap_or(path);
+            }
+        }
+        match StoragePlatform::current() {
+            StoragePlatform::Android | StoragePlatform::Ios => mobile_saves_directory(),
+            StoragePlatform::Desktop => desktop_saves_directory(),
+            StoragePlatform::Web => PathBuf::from(SAVE_DIR),
+        }
     })
 }
 
@@ -157,12 +194,6 @@ fn mobile_saves_directory() -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        if let Ok(override_dir) = std::env::var("OPEN_INFINIFACTORY_SAVES_DIR") {
-            let path = PathBuf::from(override_dir);
-            if !path.as_os_str().is_empty() {
-                return path;
-            }
-        }
         desktop_saves_directory()
     }
 }

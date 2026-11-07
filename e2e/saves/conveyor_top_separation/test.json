@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "name": "03 传送带：顶面支撑但不连接",
+  "description": "固定传送带托住上方独立平台并向东送出；平台离开支撑后下落，传送带本体不跟随。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Conveyor",
+            "structure": {
+              "anchored": true,
+              "size": 1
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Conveyor"
+          }
+        },
+        {
+          "position": [
+            1,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Conveyor"
+          }
+        },
+        {
+          "position": [
+            1,
+            0,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          1,
+          1,
+          0
+        ]
+      ]
+    }
+  ]
+}

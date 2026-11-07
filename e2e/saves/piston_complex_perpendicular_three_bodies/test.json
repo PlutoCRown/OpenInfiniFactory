@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "name": "11 活塞：三只垂直方向级联",
+  "description": "参考原存档x=8..9,z=-13..-12的三杆板块，构成东、北、南三个方向的折弯级联。检查全部本体与伸出头保留，防止交叉推挤丢块。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "East"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "North"
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "South"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 3
+        },
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "East"
+          }
+        },
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "North"
+          }
+        },
+        {
+          "position": [
+            2,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Blocker",
+            "facing": "South"
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 3
+        }
+      ]
+    }
+  ]
+}

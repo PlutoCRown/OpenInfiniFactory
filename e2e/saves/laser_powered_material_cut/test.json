@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "08 激光：通电后直线切削材料",
+  "description": "生成器第1回合开始时吐料，东向通电激光在同回合直接清除材料，发射器与供电装置保留。",
+  "checkpoints": [
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            4,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Generator",
+            "layer": "system"
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/power?x=0&y=1&z=0",
+          "path": "powered",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            4,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Generator",
+            "layer": "system"
+          }
+        },
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Laser"
+          }
+        }
+      ]
+    }
+  ]
+}

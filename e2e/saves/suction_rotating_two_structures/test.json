@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "name": "10 吸盘：连续旋转保持两块独立结构",
+  "description": "底座旋转器与吸盘各自拥有常亮信号。吸盘粘住右侧两格平台旋转四次后回原位；平台结构始终为2格，吸盘结构始终为5格。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "SuctionCup",
+            "facing": "East",
+            "structure": {
+              "size": 5
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "SuctionCup",
+            "facing": "South",
+            "structure": {
+              "size": 5
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            3,
+            1
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            3,
+            2
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          1,
+          3,
+          0
+        ],
+        [
+          2,
+          3,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 4,
+      "blocks": [
+        {
+          "position": [
+            0,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "SuctionCup",
+            "facing": "East",
+            "structure": {
+              "size": 5
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            2,
+            3,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ]
+    }
+  ]
+}

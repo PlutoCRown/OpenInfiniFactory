@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "name": "06 传感器：检测目标对照",
+  "description": "从左到右依次检测平台、传送带、地形方块；只有平台应使导线通电。最右侧向下传感器检测下方平台，应通电。开始前和第3回合都检查，所有电路彼此隔离。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "queries": [
+        {
+          "endpoint": "/power?x=-1&y=1&z=0",
+          "path": "powered",
+          "equals": true
+        },
+        {
+          "endpoint": "/power?x=3&y=1&z=0",
+          "path": "powered",
+          "equals": false
+        },
+        {
+          "endpoint": "/power?x=7&y=1&z=0",
+          "path": "powered",
+          "equals": false
+        },
+        {
+          "endpoint": "/power?x=11&y=2&z=0",
+          "path": "powered",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "queries": [
+        {
+          "endpoint": "/power?x=-1&y=1&z=0",
+          "path": "powered",
+          "equals": true
+        },
+        {
+          "endpoint": "/power?x=3&y=1&z=0",
+          "path": "powered",
+          "equals": false
+        },
+        {
+          "endpoint": "/power?x=7&y=1&z=0",
+          "path": "powered",
+          "equals": false
+        },
+        {
+          "endpoint": "/power?x=11&y=2&z=0",
+          "path": "powered",
+          "equals": true
+        }
+      ]
+    }
+  ]
+}

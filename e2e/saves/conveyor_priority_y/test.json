@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "name": "09 方向冲突：同 X 时较大 Y 优先",
+  "description": "阶梯状五格货物同时接触高低两条相反方向的带，X 相同而高带 Y 较大，因此首回合向西；货物保持五格连通。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "anchored": false,
+              "size": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            -1,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "Platform",
+            "structure": {
+              "size": 5
+            }
+          }
+        },
+        {
+          "position": [
+            -1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        },
+        {
+          "position": [
+            -1,
+            2,
+            1
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        },
+        {
+          "position": [
+            -1,
+            2,
+            2
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        },
+        {
+          "position": [
+            -1,
+            2,
+            3
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          0,
+          2,
+          3
+        ]
+      ]
+    }
+  ]
+}

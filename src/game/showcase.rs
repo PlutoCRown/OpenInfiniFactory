@@ -328,7 +328,7 @@ fn showcase_view_size(window: &Window) -> (u32, u32) {
     )
 }
 
-/// 从随程序打包的标准 Free 存档构造独立橱窗模拟会话。
+/// 从运行时资源目录读取标准 Free 存档，打包资源不可读时回退嵌入内容。
 fn showcase_session(scene: ShowcaseScene) -> (SimSession, ShowcasePlayback) {
     let (meta_json, blocks_bytes): (&str, &[u8]) = match scene {
         ShowcaseScene::Transport => (
@@ -352,6 +352,21 @@ fn showcase_session(scene: ShowcaseScene) -> (SimSession, ShowcasePlayback) {
             include_bytes!("../../assets/showcases/lifter/blocks.bin"),
         ),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let runtime_files = {
+        let path = std::path::PathBuf::from(crate::shared::platform::asset_path())
+            .join("showcases")
+            .join(scene.id());
+        crate::shared::asset_io::read_to_string(&path.join("meta.json"))
+            .ok()
+            .zip(crate::shared::asset_io::read_bytes(&path.join("blocks.bin")).ok())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (meta_json, blocks_bytes) = runtime_files
+        .as_ref()
+        .map_or((meta_json, blocks_bytes), |(meta, blocks)| {
+            (meta.as_str(), blocks.as_slice())
+        });
     let meta = serde_json::from_str::<ShowcaseMetaFile>(meta_json)
         .unwrap_or_else(|error| panic!("invalid showcase {} meta.json: {error}", scene.id()));
     let blocks = decode_blocks(blocks_bytes)

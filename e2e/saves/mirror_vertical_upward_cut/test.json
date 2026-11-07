@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "name": "09 垂直镜：向上反射并切削",
+  "description": "东向激光经过南向垂直镜转向上方；高处材料下落进入竖直光路后被清除。右侧无激光的材料继续下落。",
+  "checkpoints": [
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            3,
+            4,
+            0
+          ],
+          "expect": {
+            "kind": "Generator",
+            "layer": "system"
+          }
+        },
+        {
+          "position": [
+            6,
+            3,
+            0
+          ],
+          "expect": {
+            "layer": "material",
+            "kind_detail": {
+              "type": "material"
+            }
+          }
+        }
+      ],
+      "empty": [
+        [
+          3,
+          3,
+          0
+        ]
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            3,
+            4,
+            0
+          ],
+          "expect": {
+            "kind": "Generator",
+            "layer": "system"
+          }
+        },
+        {
+          "position": [
+            6,
+            2,
+            0
+          ],
+          "expect": {
+            "layer": "material",
+            "kind_detail": {
+              "type": "material"
+            }
+          }
+        },
+        {
+          "position": [
+            3,
+            1,
+            0
+          ],
+          "expect": {
+            "kind": "VerticalMirror"
+          }
+        }
+      ],
+      "empty": [
+        [
+          3,
+          3,
+          0
+        ]
+      ]
+    }
+  ]
+}

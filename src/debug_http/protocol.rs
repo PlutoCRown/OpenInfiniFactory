@@ -219,17 +219,52 @@ fn parse_look_at(value: &str) -> Option<(f32, f32, f32)> {
     Some((x, y, z))
 }
 
+/// 解码 URL 查询参数，支持带斜杠的解法路径、空格和中文。
 fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
     query
         .split('&')
         .filter_map(|pair| {
             let mut parts = pair.splitn(2, '=');
             Some((
-                parts.next()?.to_ascii_lowercase(),
-                parts.next().unwrap_or("").to_string(),
+                decode_query_component(parts.next()?)?.to_ascii_lowercase(),
+                decode_query_component(parts.next().unwrap_or(""))?,
             ))
         })
         .collect()
+}
+
+/// 按表单 URL 编码解析字节；不完整或非 UTF-8 的参数不参与命令。
+fn decode_query_component(value: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'+' => decoded.push(b' '),
+            b'%' => {
+                let high = char::from(bytes.next()?).to_digit(16)? as u8;
+                let low = char::from(bytes.next()?).to_digit(16)? as u8;
+                decoded.push((high << 4) | low);
+            }
+            byte => decoded.push(byte),
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// 验证标准 URL 客户端编码后仍可寻址解法和非 ASCII 名称。
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    /// 分隔符只拆原始参数，编码后的斜杠、加号和等号保留为值。
+    #[test]
+    fn encoded_solution_paths_and_values_are_decoded() {
+        let params =
+            parse_query("NAME=world_2%2Fsolutions%2Fsolution&label=%E6%B5%8B%E8%AF%95+%2B%3D%26");
+        assert_eq!(params["name"], "world_2/solutions/solution");
+        assert_eq!(params["label"], "测试 +=&");
+        assert!(parse_query("name=%FF&other=%2").is_empty());
+    }
 }
 
 /// 端点帮助 JSON

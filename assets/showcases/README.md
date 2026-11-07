@@ -13,16 +13,17 @@
 scripts/showcase_author.sh edit welding
 ```
 
-脚本第一次运行时会把资源复制为 `saves/showcase_author_welding`，随后直接用游戏打开。
-像编辑普通 Free 世界一样移动、增删并配置方块，完成后在游戏中保存并退出。已有编辑副本不会被脚本覆盖。
+脚本直接以 `assets/showcases` 为存档集合打开 `welding`，不创建普通存档副本。
+像编辑普通 Free 世界一样移动、增删并配置方块，完成后在游戏中保存并退出。
+保存时会保留 `meta.json` 中的 `showcase` 配置。首页每次加载演示场景会优先读取运行时资源目录里的文件，无需重新编译或发布；Web 或资源文件不可读时使用内嵌版本。
 
-确认修改后显式发布：
+直接打开整个演示存档列表：
 
 ```bash
-scripts/showcase_author.sh publish welding
+cargo run -- --saves-dir=assets/showcases
 ```
 
-发布只替换对应资源的 `blocks.bin`，不会覆盖 `meta.json` 的播放和相机配置。重新编译或运行游戏后即可在启动菜单预览。
+也可以执行 `scripts/showcase_author.sh list`。该集合的窗口和界面配置默认位于 `assets/showcases/config.ron`；用 `--config=路径` 可单独指定配置位置。
 
 可用场景 ID：`transport`、`conversion`、`welding`、`pusher`、`lifter`。
 

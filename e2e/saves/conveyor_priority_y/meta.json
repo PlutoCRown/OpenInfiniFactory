@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "09 方向冲突：同 X 时较大 Y 优先",
+  "player": {
+    "x": 6.5,
+    "y": 5.5,
+    "z": 10.5,
+    "yaw": 0.5,
+    "pitch": -0.35,
+    "flying": true
+  }
+}

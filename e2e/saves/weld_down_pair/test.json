@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "name": "05 焊接：向下焊接器",
+  "description": "两台向下焊接器由后方石柱固定。两份不同周期生成的材料在第1回合从传送带进入下方相邻焊点，必须形成两格焊接结构，且第3回合保持。",
+  "checkpoints": [
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            3,
+            1
+          ],
+          "expect": {
+            "kind": "DownWelder"
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            1
+          ],
+          "expect": {
+            "kind": "DownWelder"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            1
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            0,
+            3,
+            1
+          ],
+          "expect": {
+            "kind": "DownWelder"
+          }
+        },
+        {
+          "position": [
+            1,
+            3,
+            1
+          ],
+          "expect": {
+            "kind": "DownWelder"
+          }
+        }
+      ]
+    }
+  ]
+}

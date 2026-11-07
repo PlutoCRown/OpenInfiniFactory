@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "11 活塞：交叉双杆共享目标只移动一次",
+  "description": "东向先手与南向后手同时面对同一格平台；先手向东推动后，后手不能把已运动目标再叠加向南。平台应位于(1,2,0)，不能斜移到(1,2,1)。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Platform"
+          }
+        }
+      ],
+      "empty": [
+        [
+          1,
+          2,
+          1
+        ]
+      ],
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=Platform",
+          "path": "matched",
+          "equals": 1
+        },
+        {
+          "endpoint": "/blocks?kind=Blocker",
+          "path": "matched",
+          "equals": 2
+        }
+      ]
+    }
+  ]
+}
