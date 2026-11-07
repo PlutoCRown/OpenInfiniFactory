@@ -78,11 +78,15 @@ default = ["native-tools"]
 native-tools = []
 webgpu = ["bevy/webgpu"]
 
-# 开发时优化游戏和 Bevy，避免未优化的布局、文字与 ECS 放大卡顿。
+# 开发时优化游戏侧单态化的 ECS 和渲染代码，保留调试信息与增量编译。
 [profile.dev]
-opt-level = 1
+opt-level = 3
 
 [profile.dev.package."*"]
+opt-level = 3
+
+# 通配依赖配置不覆盖工作区成员，模拟核心需要显式启用完整优化。
+[profile.dev.package.oif-sim]
 opt-level = 3
 
 # 无窗口逻辑测试不依赖帧率，保留快速编译。

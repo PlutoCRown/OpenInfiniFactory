@@ -272,6 +272,7 @@ pub fn handle_headless_command(
                         "stage_mean_ms": {
                             "prep": samples.iter().map(|stats| stats.prep_ms).sum::<f64>() / divisor,
                             "gravity": samples.iter().map(|stats| stats.gravity_ms).sum::<f64>() / divisor,
+                            "deform_prepare": samples.iter().map(|stats| stats.deform_prepare_ms).sum::<f64>() / divisor,
                             "signal": samples.iter().map(|stats| stats.signal_ms).sum::<f64>() / divisor,
                             "marker_before_move": samples.iter().map(|stats| stats.marker_before_move_ms).sum::<f64>() / divisor,
                             "movement_mark": samples.iter().map(|stats| stats.movement_mark_ms).sum::<f64>() / divisor,

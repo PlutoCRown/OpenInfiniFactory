@@ -74,6 +74,16 @@ impl SuctionLinks {
         structures: &StructureState,
         seed_ids: impl IntoIterator<Item = StructureId>,
     ) -> HashSet<StructureId> {
+        // 无通电吸盘时每个种子独立，避免连续推挤为每个目标遍历全图结构。
+        if self.parent.is_empty() {
+            let seeds: HashSet<_> = seed_ids.into_iter().collect();
+            let present: HashSet<_> = seeds
+                .iter()
+                .copied()
+                .filter(|id| structures.get(*id).is_some())
+                .collect();
+            return if present.is_empty() { seeds } else { present };
+        }
         let roots: HashSet<StructureId> = seed_ids.into_iter().map(|id| self.find(id)).collect();
         if roots.is_empty() {
             return HashSet::new();
@@ -91,6 +101,45 @@ impl SuctionLinks {
             }
         }
         component
+    }
+}
+
+/// 吸盘关联快速路径必须保持独立结构与有效种子的原有语义。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blocks::{BlockData, BlockKind};
+    use crate::world::direction::Facing;
+
+    /// 没有通电吸盘时，查询一个或多个种子不能带入其它独立工厂结构。
+    #[test]
+    fn unpowered_components_preserve_only_the_requested_structures() {
+        let mut world = WorldBlocks::default();
+        let positions = [
+            IVec3::new(0, 2, 0),
+            IVec3::new(3, 2, 0),
+            IVec3::new(6, 2, 0),
+        ];
+        for pos in positions {
+            world.insert(pos, BlockData::new(BlockKind::Platform, Facing::North));
+        }
+        let mut structures = StructureState::default();
+        structures.rebuild_for_simulation(&world);
+        let ids = positions.map(|pos| structures.id_at(pos).unwrap());
+        let links = SuctionLinks::default();
+        assert_eq!(
+            links.component_ids(&structures, [ids[0]]),
+            HashSet::from([ids[0]])
+        );
+        assert_eq!(
+            links.component_ids(&structures, [ids[0], ids[2]]),
+            HashSet::from([ids[0], ids[2]])
+        );
+        assert_eq!(
+            structures.linked_unanchored_positions_at(&links, positions[1]),
+            Some(HashSet::from([positions[1]]))
+        );
+        assert!(links.component_ids(&structures, []).is_empty());
     }
 }
 

@@ -6,6 +6,7 @@ use super::{
     movement_expansion_mode, own_extended_heads, rotate_facing, rotate_pos_y, rotate_structure,
     stamp_collisions, stamp_collisions_for_rotation, with_factory_attachment_children,
 };
+use std::borrow::Cow;
 
 pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
     world: &mut WorldBlocks,
@@ -201,13 +202,19 @@ pub(in crate::simulation) fn execute_structure_moves_with_pushers(
                     continue;
                 }
                 // 收回标签检查时忽略自己的头，否则粘头拉回会撞上尚未释放的头占位
-                let mut heads_for_check = heads.clone();
-                for actor in &actors {
-                    if matches!(actor.animation, PusherAnimationKind::Retract) {
-                        let actor_pos =
-                            block_positions.get(&actor.id).copied().unwrap_or(actor.pos);
-                        if let Some(block) = world.blocks.get(&actor_pos) {
-                            heads_for_check.remove(&(actor_pos + block.facing.forward_ivec3()));
+                let mut heads_for_check = Cow::Borrowed(&heads);
+                // 零位移不查询头格碰撞；普通正推也无需为每个候选复制全部已伸出头。
+                if offset != IVec3::ZERO {
+                    for actor in &actors {
+                        if matches!(actor.animation, PusherAnimationKind::Retract) {
+                            let actor_pos =
+                                block_positions.get(&actor.id).copied().unwrap_or(actor.pos);
+                            if let Some(block) = world.blocks.get(&actor_pos) {
+                                let head = actor_pos + block.facing.forward_ivec3();
+                                if heads_for_check.contains(&head) {
+                                    heads_for_check.to_mut().remove(&head);
+                                }
+                            }
                         }
                     }
                 }
@@ -270,6 +277,7 @@ pub(in crate::simulation) fn execute_structure_moves_with_pushers(
                         continue;
                     }
                 }
+                drop(heads_for_check);
                 // 平移前筛推杆：仅伸出时，伸头终点若落在同标签其它成员落点上则丢掉（A/B 同推 {B,C}）。
                 // 收回把物体拉进头格是预期，不能用同一规则滤掉收回动画。
                 let actors: Vec<PusherActor> = actors

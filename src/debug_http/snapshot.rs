@@ -199,7 +199,7 @@ pub fn structure_json(
         "head_of": structure
             .head_of
             .iter()
-            .map(|(body, head)| json!({ "body": body.0, "head": head.0 }))
+            .map(|(body, head)| json!({ "body": body.0, "head": head }))
             .collect::<Vec<_>>(),
         "deform_groups": structure
             .deform_groups
@@ -211,7 +211,7 @@ pub fn structure_json(
                         .iter()
                         .map(|(id, forward)| json!({ "body": id.0, "forward": forward }))
                         .collect::<Vec<_>>(),
-                    "nodes": group.nodes.iter().map(|id| id.0).collect::<Vec<_>>(),
+                    "nodes": group.nodes.as_ref(),
                 })
             })
             .collect::<Vec<_>>(),
@@ -476,6 +476,7 @@ pub fn sim_turn_stats_json(stats: &oif_sim::simulation::stats::SimulationStepSta
         "total_ms": stats.total_ms,
         "prep_ms": stats.prep_ms,
         "gravity_ms": stats.gravity_ms,
+        "deform_prepare_ms": stats.deform_prepare_ms,
         "signal_ms": stats.signal_ms,
         "marker_before_move_ms": stats.marker_before_move_ms,
         "movement_mark_ms": stats.movement_mark_ms,
@@ -847,6 +848,8 @@ pub fn perf_stats_json(
             "window": window.map(|window| json!({
                 "focused": window.focused,
                 "present_mode": format!("{:?}", window.present_mode),
+                "window_level": format!("{:?}", window.window_level),
+                "desired_maximum_frame_latency": window.desired_maximum_frame_latency.map(|latency| latency.get()),
                 "physical_width": window.physical_width(),
                 "physical_height": window.physical_height(),
                 "scale_factor": window.scale_factor(),

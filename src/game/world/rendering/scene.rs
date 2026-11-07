@@ -1,6 +1,9 @@
+use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfigStore};
-use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
+use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster, Skybox};
 use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
+use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 
 use super::components::{AimFaceHighlight, GameplayScene, HoverMarker, PlacementPreview};
@@ -182,29 +185,75 @@ pub fn teardown_playing_scene(commands: &mut Commands) {
     commands.remove_resource::<super::components::BlockIconAssets>();
 }
 
-/// 把配置里的 SSAO 质量同步到游玩相机
+/// 按当前几何和配置启停 SSAO 与泛光；须在本帧可见性继承完成后执行。
 pub fn sync_ssao_settings(
     mut commands: Commands,
     config: Res<crate::shared::config::GameConfig>,
+    world: Res<crate::game::world::grid::WorldBlocks>,
+    launch: Option<Res<crate::shared::launch::LaunchOptions>>,
+    meshes: Query<(&InheritedVisibility, Option<&RenderLayers>), With<Mesh3d>>,
     cameras: Query<
-        (Entity, Option<&ScreenSpaceAmbientOcclusion>),
+        (
+            Entity,
+            Option<&ScreenSpaceAmbientOcclusion>,
+            Has<NormalPrepass>,
+            Has<Bloom>,
+            Option<&Skybox>,
+            Has<DepthPrepass>,
+        ),
         With<crate::game::cameras::GameplayCamera>,
     >,
 ) {
-    if !config.is_changed() {
+    if cameras.is_empty() {
         return;
     }
-    for (entity, existing) in &cameras {
-        match (gameplay_ssao(config.ssao_quality), existing.is_some()) {
-            (Some(ssao), _) => {
-                commands.entity(entity).insert(ssao);
-            }
-            (None, true) => {
+    // 世界非空直接保持原效果；只有空世界才检查残留特效和放置预览等可见网格。
+    let has_geometry = !world.blocks().is_empty()
+        || !world.system_blocks().is_empty()
+        || meshes.iter().any(|(visibility, layers)| {
+            visibility.get()
+                && layers
+                    .unwrap_or_default()
+                    .intersects(&RenderLayers::default())
+        });
+    let disable_taa = launch
+        .as_ref()
+        .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_taa);
+    let disable_bloom = launch
+        .as_ref()
+        .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_bloom);
+    for (entity, existing, has_normals, has_bloom, skybox, has_depth) in &cameras {
+        let ssao = has_geometry
+            .then(|| gameplay_ssao(config.ssao_quality))
+            .flatten();
+        let needs_ssao = ssao.is_some();
+        match ssao {
+            Some(ssao) if existing != Some(&ssao) || !has_normals || !has_depth => {
                 commands
                     .entity(entity)
-                    .remove::<ScreenSpaceAmbientOcclusion>();
+                    .insert((ssao, DepthPrepass, NormalPrepass));
             }
-            (None, false) => {}
+            Some(_) => {}
+            None if existing.is_some() || has_normals => {
+                commands
+                    .entity(entity)
+                    .remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
+            }
+            None => {}
+        }
+        // 诊断模式关闭 TAA 后，空场景也不留下仅供旧 SSAO 使用的深度预通道。
+        if disable_taa && !needs_ssao && has_depth {
+            commands.entity(entity).remove::<DepthPrepass>();
+        }
+        // 程序化天空已限幅至 0～1，低于原泛光阈值；贴图天空亮度可更高，必须保留。
+        let needs_bloom =
+            !disable_bloom && (has_geometry || skybox.is_some_and(|skybox| skybox.image.is_some()));
+        if needs_bloom && !has_bloom {
+            commands
+                .entity(entity)
+                .insert(crate::game::cameras::gameplay_bloom());
+        } else if !needs_bloom && has_bloom {
+            commands.entity(entity).remove::<Bloom>();
         }
     }
 }
@@ -271,6 +320,250 @@ pub fn sync_window_mode_settings(
     for mut window in &mut windows {
         if window.mode != mode {
             window.mode = mode;
+        }
+    }
+}
+
+/// 画质设置切换应释放未使用的法线通道，同时保留时域抗锯齿需要的数据。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::blocks::{BlockData, BlockKind};
+    use crate::game::cameras::GameplayCamera;
+    use crate::game::world::direction::Facing;
+    use crate::game::world::grid::WorldBlocks;
+    use crate::shared::config::{ConfigSsaoQuality, GameConfig};
+    use bevy::anti_alias::taa::TemporalAntiAliasing;
+    use bevy::camera::visibility::{VisibilityPlugin, VisibilitySystems};
+    use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+
+    /// 使用引擎真实可见性继承检查新网格，避免只验证人工设置的可见性值。
+    fn post_process_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            VisibilityPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<SkinnedMeshInverseBindposes>()
+        .init_resource::<GameConfig>()
+        .init_resource::<WorldBlocks>()
+        .add_systems(
+            PostUpdate,
+            sync_ssao_settings.after(VisibilitySystems::VisibilityPropagate),
+        );
+        let camera = app
+            .world_mut()
+            .spawn((
+                GameplayCamera,
+                TemporalAntiAliasing::default(),
+                crate::game::cameras::gameplay_bloom(),
+            ))
+            .id();
+        (app, camera)
+    }
+
+    /// 核对空场景效果开关，同时保证默认时域抗锯齿依赖未被拆除。
+    fn assert_effects(app: &App, camera: Entity, enabled: bool) {
+        let world = app.world();
+        assert_eq!(
+            world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some(),
+            enabled
+        );
+        assert_eq!(world.get::<NormalPrepass>(camera).is_some(), enabled);
+        assert_eq!(world.get::<Bloom>(camera).is_some(), enabled);
+        assert!(world.get::<TemporalAntiAliasing>(camera).is_some());
+        assert!(world.get::<DepthPrepass>(camera).is_some());
+        assert!(world.get::<MotionVectorPrepass>(camera).is_some());
+    }
+
+    /// 空世界省掉无效果通道，首块与本帧新建特效立即恢复，隐藏特效后再关闭。
+    #[test]
+    fn empty_world_post_processing_tracks_first_block_and_visible_effects() {
+        let (mut app, camera) = post_process_app();
+        // 图标相机层中的网格不应让玩法相机执行全屏后处理。
+        app.world_mut().spawn((
+            Mesh3d::default(),
+            Transform::default(),
+            RenderLayers::layer(9),
+        ));
+        app.update();
+        assert_effects(&app, camera, false);
+        app.world_mut().resource_mut::<WorldBlocks>().insert(
+            IVec3::ZERO,
+            BlockData::new(BlockKind::Platform, Facing::North),
+        );
+        app.update();
+        assert_effects(&app, camera, true);
+        app.world_mut()
+            .resource_mut::<WorldBlocks>()
+            .remove(&IVec3::ZERO);
+        // 新特效的 InheritedVisibility 尚未传播，必须在本帧结束前恢复全部效果。
+        let effect = app
+            .world_mut()
+            .spawn((Mesh3d::default(), Transform::default()))
+            .id();
+        assert!(
+            !app.world()
+                .get::<InheritedVisibility>(effect)
+                .unwrap()
+                .get()
+        );
+        app.update();
+        assert_effects(&app, camera, true);
+        *app.world_mut().get_mut::<Visibility>(effect).unwrap() = Visibility::Hidden;
+        app.update();
+        assert_effects(&app, camera, false);
+        app.world_mut().entity_mut(effect).despawn();
+        app.update();
+        assert_effects(&app, camera, false);
+    }
+
+    /// 继承隐藏的残留网格不触发后处理，父级同帧显示后立即恢复。
+    #[test]
+    fn empty_world_post_processing_uses_propagated_parent_visibility() {
+        let (mut app, camera) = post_process_app();
+        let parent = app
+            .world_mut()
+            .spawn((Visibility::Hidden, Transform::default()))
+            .id();
+        app.world_mut()
+            .spawn((Mesh3d::default(), Transform::default(), ChildOf(parent)));
+        app.update();
+        assert_effects(&app, camera, false);
+        *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
+        app.update();
+        assert_effects(&app, camera, true);
+    }
+
+    /// 贴图天空可拥有任意高亮，空世界只能关闭 SSAO，不能擅自丢掉天空泛光。
+    #[test]
+    fn empty_world_preserves_bloom_for_bright_image_skybox() {
+        let (mut app, camera) = post_process_app();
+        app.world_mut().entity_mut(camera).insert(Skybox {
+            image: Some(Handle::default()),
+            brightness: 50_000.0,
+            ..default()
+        });
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(camera)
+                .is_none()
+        );
+        assert!(app.world().get::<NormalPrepass>(camera).is_none());
+        assert!(app.world().get::<Bloom>(camera).is_some());
+        app.world_mut().entity_mut(camera).remove::<Skybox>();
+        app.update();
+        assert_effects(&app, camera, false);
+    }
+
+    /// 禁用 TAA 的归因模式只为 SSAO 保留深度，空世界不得留下孤立的预通道。
+    #[test]
+    fn benchmark_without_taa_only_keeps_prepass_for_existing_ssao() {
+        use bevy::render::camera::TemporalJitter;
+        let (mut app, camera) = post_process_app();
+        app.world_mut()
+            .insert_resource(crate::shared::launch::LaunchOptions {
+                benchmark_render: true,
+                benchmark_no_taa: true,
+                ..default()
+            });
+        app.world_mut().entity_mut(camera).remove::<(
+            TemporalAntiAliasing,
+            TemporalJitter,
+            DepthPrepass,
+            MotionVectorPrepass,
+        )>();
+        app.world_mut().resource_mut::<WorldBlocks>().insert(
+            IVec3::ZERO,
+            BlockData::new(BlockKind::Platform, Facing::North),
+        );
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(camera)
+                .is_some()
+        );
+        assert!(app.world().get::<DepthPrepass>(camera).is_some());
+        assert!(app.world().get::<NormalPrepass>(camera).is_some());
+        assert!(app.world().get::<TemporalAntiAliasing>(camera).is_none());
+        assert!(app.world().get::<TemporalJitter>(camera).is_none());
+        assert!(app.world().get::<MotionVectorPrepass>(camera).is_none());
+        app.world_mut()
+            .resource_mut::<WorldBlocks>()
+            .remove(&IVec3::ZERO);
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(camera)
+                .is_none()
+        );
+        assert!(app.world().get::<DepthPrepass>(camera).is_none());
+        assert!(app.world().get::<NormalPrepass>(camera).is_none());
+        assert!(app.world().get::<TemporalJitter>(camera).is_none());
+        assert!(app.world().get::<MotionVectorPrepass>(camera).is_none());
+    }
+
+    /// 显式禁用泛光的归因模式不会在首块出现时被自动恢复逻辑覆盖。
+    #[test]
+    fn benchmark_without_bloom_stays_disabled_when_geometry_returns() {
+        let (mut app, camera) = post_process_app();
+        app.world_mut()
+            .insert_resource(crate::shared::launch::LaunchOptions {
+                benchmark_render: true,
+                benchmark_no_bloom: true,
+                ..default()
+            });
+        app.world_mut().resource_mut::<WorldBlocks>().insert(
+            IVec3::ZERO,
+            BlockData::new(BlockKind::Platform, Facing::North),
+        );
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(camera)
+                .is_some()
+        );
+        assert!(app.world().get::<Bloom>(camera).is_none());
+    }
+
+    /// 开关 SSAO 后法线通道随之装卸，TAA 的深度和运动矢量始终存在。
+    #[test]
+    fn ssao_toggle_releases_normals_without_breaking_taa() {
+        let mut app = App::new();
+        app.init_resource::<GameConfig>()
+            .init_resource::<WorldBlocks>()
+            .add_systems(Update, sync_ssao_settings);
+        app.world_mut().resource_mut::<WorldBlocks>().insert(
+            IVec3::ZERO,
+            BlockData::new(BlockKind::Platform, Facing::North),
+        );
+        let camera = app
+            .world_mut()
+            .spawn((GameplayCamera, TemporalAntiAliasing::default()))
+            .id();
+        for quality in [
+            ConfigSsaoQuality::High,
+            ConfigSsaoQuality::Off,
+            ConfigSsaoQuality::Low,
+            ConfigSsaoQuality::Off,
+        ] {
+            app.world_mut().resource_mut::<GameConfig>().ssao_quality = quality;
+            app.update();
+            let world = app.world();
+            let enabled = quality != ConfigSsaoQuality::Off;
+            assert_eq!(
+                world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some(),
+                enabled
+            );
+            assert_eq!(world.get::<NormalPrepass>(camera).is_some(), enabled);
+            assert!(world.get::<TemporalAntiAliasing>(camera).is_some());
+            assert!(world.get::<DepthPrepass>(camera).is_some());
+            assert!(world.get::<MotionVectorPrepass>(camera).is_some());
         }
     }
 }

@@ -12,6 +12,7 @@ impl StructureState {
 
     pub fn clear_turn_marks(&mut self) {
         self.held_blocks.clear();
+        self.held_heads.clear();
         self.moving_structures.clear();
     }
 
@@ -22,18 +23,6 @@ impl StructureState {
     fn alloc_id(&mut self) -> StructureId {
         self.next_structure_id += 1;
         StructureId(self.next_structure_id)
-    }
-
-    pub(super) fn alloc_head_id(&mut self) -> BlockId {
-        self.next_head_id = self.next_head_id.max(1);
-        let id = BlockId(self.next_head_id);
-        self.next_head_id += 1;
-        id
-    }
-
-    /// 逻辑头 ID 不得与世界方块 ID 冲突
-    pub(super) fn sync_head_counter(&mut self, world: &WorldBlocks) {
-        self.next_head_id = self.next_head_id.max(world.next_block_id).max(1);
     }
 
     /// 全量重建工厂连通、场景锚定、变形组、验收口与材料
@@ -48,9 +37,7 @@ impl StructureState {
 
     /// 按需重建完整结构；模拟开局可延迟尚未动作的推杆 deform
     fn rebuild_for_simulation_mode(&mut self, world: &WorldBlocks, rebuild_deform: bool) {
-        let next_head = self.next_head_id.max(world.next_block_id).max(1);
         *self = Self::default();
-        self.next_head_id = next_head;
         self.append_factory_structures(world);
         let factory_ids: Vec<_> = self.structures.keys().copied().collect();
         self.refresh_factory_anchors(world, factory_ids);
@@ -307,10 +294,13 @@ impl StructureState {
                     id,
                     kind: StructureKind::Material,
                     bounds: GridBounds::from_positions(&positions),
+                    positions_by_id: positions
+                        .iter()
+                        .filter_map(|pos| world.blocks.get(pos).map(|block| (block.id, *pos)))
+                        .collect(),
                     positions,
                     gravity_support,
                     head_of: HashMap::new(),
-                    body_of_head: HashMap::new(),
                     deform_groups: Vec::new(),
                     action_to_groups: HashMap::new(),
                     anchored_members: HashSet::new(),
@@ -348,10 +338,13 @@ impl StructureState {
                     id,
                     kind: StructureKind::Factory,
                     bounds: GridBounds::from_positions(&positions),
+                    positions_by_id: positions
+                        .iter()
+                        .filter_map(|pos| world.blocks.get(pos).map(|block| (block.id, *pos)))
+                        .collect(),
                     positions,
                     gravity_support: Vec::new(),
                     head_of: HashMap::new(),
-                    body_of_head: HashMap::new(),
                     deform_groups: Vec::new(),
                     action_to_groups: HashMap::new(),
                     anchored_members: HashSet::new(),

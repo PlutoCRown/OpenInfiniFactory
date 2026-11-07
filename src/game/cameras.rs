@@ -1,6 +1,7 @@
 use bevy::anti_alias::taa::TemporalAntiAliasing;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Hdr, RenderTarget};
-use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
 use bevy::light::ShadowFilteringMethod;
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
@@ -12,6 +13,7 @@ use bevy::window::PrimaryWindow;
 use crate::game::player::controller::{EYE_HEIGHT, FlyCamera};
 use crate::game::world::rendering::{GameplayScene, environment_map_light, gameplay_ssao};
 use crate::shared::config::{ConfigGameplayRenderRate, GameConfig};
+use crate::shared::launch::LaunchOptions;
 use crate::shared::save::PuzzleLighting;
 
 #[derive(Component)]
@@ -46,6 +48,23 @@ pub struct GameplayViewImage(pub Handle<Image>);
 pub const MENU_CLEAR: Color = Color::srgb(0.58, 0.68, 0.76);
 const INITIAL_PLAYER_EYE_Y: f32 = 1.0 + EYE_HEIGHT + 0.08 + 1.2;
 
+/// 统一玩法泛光预设，空场景恢复首个网格时沿用完全相同的视觉参数。
+pub(crate) fn gameplay_bloom() -> Bloom {
+    // 保持发光强度，通过限制低频扩散收紧光晕，避免太阳和焊点大面积泛白。
+    Bloom {
+        intensity: 0.7,
+        low_frequency_boost: 0.85,
+        low_frequency_boost_curvature: 0.85,
+        high_pass_frequency: 0.3,
+        prefilter: BloomPrefilter {
+            threshold: 5.0,
+            threshold_softness: 0.5,
+        },
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
+}
+
 /// 创建玩法 3D 离屏相机与覆盖其上的 2D UI 相机
 pub fn spawn_player(
     mut commands: Commands,
@@ -53,6 +72,7 @@ pub fn spawn_player(
     window: Query<&Window, With<PrimaryWindow>>,
     config: Res<GameConfig>,
     lighting: Res<PuzzleLighting>,
+    launch: Option<Res<LaunchOptions>>,
 ) {
     let (width, height) = window
         .single()
@@ -95,27 +115,27 @@ pub fn spawn_player(
             Msaa::Off,
             Tonemapping::TonyMcMapface,
             DebandDither::Enabled,
-            // 保持发光强度，通过限制低频扩散收紧光晕，避免太阳和焊点大面积泛白。
-            Bloom {
-                intensity: 0.7,
-                low_frequency_boost: 0.85,
-                low_frequency_boost_curvature: 0.85,
-                high_pass_frequency: 0.3,
-                prefilter: BloomPrefilter {
-                    threshold: 5.0,
-                    threshold_softness: 0.5,
-                },
-                composite_mode: BloomCompositeMode::Additive,
-                ..Bloom::NATURAL
-            },
-            TemporalAntiAliasing::default(),
-            TemporalJitter::default(),
-            DepthPrepass,
-            NormalPrepass,
-            MotionVectorPrepass,
             ShadowFilteringMethod::Temporal,
         ))
         .id();
+
+    let disable_taa = launch
+        .as_ref()
+        .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_taa);
+    let disable_bloom = launch
+        .as_ref()
+        .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_bloom);
+    if !disable_taa {
+        commands.entity(camera).insert((
+            TemporalAntiAliasing::default(),
+            TemporalJitter::default(),
+            DepthPrepass,
+            MotionVectorPrepass,
+        ));
+    }
+    if !disable_bloom {
+        commands.entity(camera).insert(gameplay_bloom());
+    }
 
     // SSAO 让接缝和贴地接触变暗；强阳光下效果会偏淡。
     if let Some(ssao) = gameplay_ssao(config.ssao_quality) {
@@ -132,6 +152,8 @@ pub fn spawn_player(
         Msaa::Off,
         IsDefaultUiCamera,
         PlayingUiCamera,
+        // UI 节点按目标相机绘制；排除世界网格，避免额外的 3D 可见性计算。
+        RenderLayers::none(),
         GameplayScene,
     ));
 }
@@ -163,6 +185,8 @@ pub fn spawn_ui_camera(mut commands: Commands) {
         Msaa::Off,
         IsDefaultUiCamera,
         UiCamera,
+        // 纯 UI 相机不参与世界网格可见性，节点和离屏图片仍正常绘制。
+        RenderLayers::none(),
     ));
 }
 
@@ -259,5 +283,96 @@ pub fn sync_gameplay_render_rate(
     throttle.rate = Some(rate);
     if camera.is_active != render {
         camera.is_active = render;
+    }
+}
+
+/// 纯 UI 相机隔离世界网格后，主菜单和游玩模式切换仍保留正确的相机角色。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// 诊断开关只能在显式基准模式中移除 TAA、预通道和泛光组件。
+    #[test]
+    fn benchmark_post_process_flags_do_not_change_normal_launch_quality() {
+        for benchmark_render in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<Assets<Image>>()
+                .insert_resource(GameConfig {
+                    ssao_quality: crate::shared::config::ConfigSsaoQuality::Off,
+                    ..default()
+                })
+                .init_resource::<PuzzleLighting>()
+                .insert_resource(LaunchOptions {
+                    benchmark_render,
+                    benchmark_no_taa: true,
+                    benchmark_no_bloom: true,
+                    ..default()
+                })
+                .add_systems(Startup, spawn_player);
+            app.update();
+            let world = app.world_mut();
+            let mut cameras = world.query_filtered::<Entity, With<GameplayCamera>>();
+            let camera = cameras.single(world).unwrap();
+            assert_eq!(
+                world.get::<TemporalAntiAliasing>(camera).is_some(),
+                !benchmark_render
+            );
+            assert_eq!(
+                world.get::<TemporalJitter>(camera).is_some(),
+                !benchmark_render
+            );
+            assert_eq!(
+                world.get::<DepthPrepass>(camera).is_some(),
+                !benchmark_render
+            );
+            assert_eq!(
+                world.get::<MotionVectorPrepass>(camera).is_some(),
+                !benchmark_render
+            );
+            assert_eq!(world.get::<Bloom>(camera).is_some(), !benchmark_render);
+        }
+    }
+
+    /// 实际创建两种 UI 相机及玩法相机，并在模式切换后验证渲染层隔离。
+    #[test]
+    fn ui_camera_layers_exclude_world_meshes_across_mode_switches() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<GameConfig>()
+            .init_resource::<PuzzleLighting>()
+            .add_systems(Startup, (spawn_ui_camera, spawn_player));
+        app.update();
+        for configure in [
+            configure_ui_camera_for_playing,
+            configure_ui_camera_for_start_menu,
+        ] {
+            app.world_mut().run_system_once(configure).unwrap();
+            let world = app.world_mut();
+            let mut cameras = world.query::<(
+                Option<&RenderLayers>,
+                Has<UiCamera>,
+                Has<PlayingUiCamera>,
+                Has<GameplayCamera>,
+            )>();
+            let mut ui_count = 0;
+            let mut game_count = 0;
+            for (layers, menu_ui, playing_ui, gameplay) in cameras.iter(world) {
+                if menu_ui || playing_ui {
+                    ui_count += 1;
+                    assert!(!layers.unwrap().intersects(&RenderLayers::default()));
+                }
+                if gameplay {
+                    game_count += 1;
+                    assert!(
+                        layers
+                            .unwrap_or_default()
+                            .intersects(&RenderLayers::default())
+                    );
+                }
+            }
+            assert_eq!(ui_count, 2);
+            assert_eq!(game_count, 1);
+        }
     }
 }

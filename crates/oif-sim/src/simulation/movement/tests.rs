@@ -9,6 +9,91 @@ use crate::world::Facing;
 use glam::IVec3;
 use std::collections::HashSet;
 
+/// 同伴就绪缓存必须保留当前演员的豁免，并区分正反动作。
+#[test]
+fn deform_peer_readiness_preserves_actor_exception() {
+    let a = BlockId(1);
+    let b = BlockId(2);
+    let c = BlockId(3);
+    let actions = [(a, true), (b, true), (c, false)];
+    let missing_a = DeformPeerReadiness::from_actions(&actions, true, &HashSet::from([b]));
+    assert!(missing_a.allows(a));
+    assert!(!missing_a.allows(b));
+    assert!(!missing_a.allows(c));
+    let missing_b = DeformPeerReadiness::from_actions(&actions, true, &HashSet::from([a]));
+    assert!(!missing_b.allows(a));
+    assert!(missing_b.allows(b));
+    let both_missing = DeformPeerReadiness::from_actions(&actions, true, &HashSet::new());
+    assert!(!both_missing.allows(a));
+    assert!(!both_missing.allows(b));
+    let ready = DeformPeerReadiness::from_actions(&actions, true, &HashSet::from([a, b]));
+    assert!(ready.allows(a));
+    assert!(ready.allows(b));
+    let reverse = DeformPeerReadiness::from_actions(&actions, false, &HashSet::new());
+    assert!(reverse.allows(c));
+    assert!(!reverse.allows(a));
+}
+
+/// 长杆链中同回合已移动的物体不可再推，缓存也不能把真实占格当作可用头格。
+#[test]
+fn long_serial_pistons_move_each_body_at_most_once() {
+    for size in [32, 128] {
+        let mut world = WorldBlocks::default();
+        for x in (0..size).rev() {
+            world.insert(
+                IVec3::new(x, 2, 0),
+                BlockData::new(BlockKind::Blocker, Facing::East),
+            );
+        }
+        let original: HashMap<_, _> = world
+            .blocks
+            .iter()
+            .map(|(pos, block)| (block.id, *pos))
+            .collect();
+        let mut structures = StructureState::default();
+        structures.rebuild_for_simulation(&world);
+        let mut state = PusherState::rebuild_from_world(&world);
+        for _ in 0..3 {
+            let before: HashMap<_, _> = world
+                .blocks
+                .iter()
+                .filter(|(_, block)| block.kind == BlockKind::Blocker)
+                .map(|(pos, block)| (block.id, *pos))
+                .collect();
+            run_pusher_phase(&mut world, &mut structures, &mut state, &HashSet::new());
+            let mut body_count = 0;
+            for (pos, block) in &world.blocks {
+                if block.kind != BlockKind::Blocker {
+                    continue;
+                }
+                body_count += 1;
+                assert!((pos.x - before[&block.id].x).abs() <= 1);
+                assert_eq!(pos.y, 2);
+                assert_eq!(pos.z, 0);
+                let structure = structures.get(structures.id_at(*pos).unwrap()).unwrap();
+                assert_eq!(
+                    structures.nodes_to_positions(
+                        &world,
+                        structure,
+                        &[crate::simulation::structure_state::DeformNode::Block(
+                            block.id
+                        )]
+                    ),
+                    HashSet::from([*pos])
+                );
+                if state.entries[&block.id].extended {
+                    assert_eq!(
+                        world.blocks.get(&(*pos + IVec3::X)).map(|head| head.kind),
+                        Some(BlockKind::PusherHead)
+                    );
+                }
+            }
+            assert_eq!(body_count, size);
+        }
+        assert!(world.blocks.iter().any(|(pos, block)| block.kind == BlockKind::Blocker && original[&block.id] != *pos));
+    }
+}
+
 /// 吸盘关联的独立结构连续旋转后仍保持各自成员、索引和方块身份
 #[test]
 fn suction_linked_rotation_preserves_structure_membership() {
@@ -96,6 +181,17 @@ fn suction_linked_rotation_preserves_structure_membership() {
                 );
                 for pos in members {
                     assert_eq!(structures.id_at(pos), Some(id));
+                    let member = world.blocks[&pos].id;
+                    assert_eq!(
+                        structures.nodes_to_positions(
+                            &world,
+                            structure,
+                            &[crate::simulation::structure_state::DeformNode::Block(
+                                member
+                            )]
+                        ),
+                        HashSet::from([pos])
+                    );
                 }
             }
             assert_eq!(structures.id_at(pivot), Some(rotator_id));
@@ -154,9 +250,32 @@ fn run_pusher_phase(
     pusher_state: &mut PusherState,
     powered: &HashSet<IVec3>,
 ) {
+    run_pusher_phase_with_geometry_cache(
+        world,
+        structures,
+        pusher_state,
+        powered,
+        MovementGeometryCache::default(),
+    );
+}
+
+/// 差分测试分别运行缓存和未缓存的同一套标记、仲裁与提交规则。
+fn run_pusher_phase_with_geometry_cache(
+    world: &mut WorldBlocks,
+    structures: &mut StructureState,
+    pusher_state: &mut PusherState,
+    powered: &HashSet<IVec3>,
+    cache: MovementGeometryCache,
+) {
     let suction = SuctionLinks::rebuild(world, structures, powered);
-    let (moves, _) =
-        mark_structure_movement_phase(world, powered, structures, pusher_state, &suction);
+    let (moves, _) = super::mark::mark_structure_movement_phase_with_cache(
+        world,
+        powered,
+        structures,
+        pusher_state,
+        &suction,
+        cache,
+    );
     let heads = PusherState::hard_head_occupancy(world);
     let mut influence = MovementHistory::default();
     let (_a, _p, commits) = execute_structure_moves_with_pushers(
@@ -169,6 +288,138 @@ fn run_pusher_phase(
     );
     for (id, (pos, extended)) in commits {
         pusher_state.set_extended(world, id, pos, extended);
+    }
+}
+
+/// 环、串联、面对面和同向并推在多回合伸缩中与未缓存参考逐块一致。
+#[test]
+fn cached_pusher_geometry_matches_uncached_execution() {
+    let mut fixtures = vec![face_to_face_cursor_world().0];
+    for variant in 0..4 {
+        let mut world = WorldBlocks::default();
+        if variant == 0 {
+            for x in (0..16).rev() {
+                world.insert(
+                    IVec3::new(x, 2, 0),
+                    BlockData::new(BlockKind::Blocker, Facing::East),
+                );
+            }
+        } else if variant == 1 {
+            for (pos, kind, facing) in [
+                (IVec3::new(0, 2, 0), BlockKind::Blocker, Facing::East),
+                (IVec3::new(1, 2, 0), BlockKind::Platform, Facing::North),
+                (IVec3::new(2, 2, 0), BlockKind::Blocker, Facing::South),
+                (IVec3::new(2, 2, 1), BlockKind::Platform, Facing::North),
+                (IVec3::new(2, 2, 2), BlockKind::Blocker, Facing::West),
+                (IVec3::new(1, 2, 2), BlockKind::Platform, Facing::North),
+                (IVec3::new(0, 2, 2), BlockKind::Blocker, Facing::North),
+                (IVec3::new(0, 2, 1), BlockKind::Platform, Facing::North),
+            ] {
+                world.insert(pos, BlockData::new(kind, facing));
+            }
+        } else {
+            for z in 0..3 {
+                world.insert(
+                    IVec3::new(0, 2, z),
+                    BlockData::new(
+                        if z == 1 && variant == 3 {
+                            BlockKind::Pusher
+                        } else {
+                            BlockKind::Blocker
+                        },
+                        Facing::East,
+                    ),
+                );
+                world.insert(
+                    IVec3::new(1, 2, z),
+                    BlockData::new(BlockKind::Platform, Facing::North),
+                );
+            }
+            if variant == 3 {
+                world.insert(
+                    IVec3::new(1, 2, 1),
+                    BlockData::new(BlockKind::Pusher, Facing::East),
+                );
+                world.insert(
+                    IVec3::new(2, 2, 1),
+                    BlockData::new(BlockKind::PusherHead, Facing::East),
+                );
+            }
+        }
+        fixtures.push(world);
+    }
+    for (fixture, mut cached_world) in fixtures.into_iter().enumerate() {
+        let mut reference_world = cached_world.clone();
+        let mut cached_structures = StructureState::default();
+        cached_structures.rebuild_for_simulation(&cached_world);
+        let mut reference_structures = cached_structures.clone();
+        let mut cached_state = PusherState::rebuild_from_world(&cached_world);
+        let mut reference_state = cached_state.clone();
+        for turn in 0..8 {
+            let powered: HashSet<_> = cached_world
+                .blocks
+                .iter()
+                .filter_map(|(pos, block)| {
+                    ((turn / 2) % 2 == 1
+                        && matches!(block.kind, BlockKind::Pusher | BlockKind::Blocker))
+                    .then_some(*pos)
+                })
+                .collect();
+            run_pusher_phase_with_geometry_cache(
+                &mut cached_world,
+                &mut cached_structures,
+                &mut cached_state,
+                &powered,
+                MovementGeometryCache::default(),
+            );
+            let mut reference_cache = MovementGeometryCache::default();
+            reference_cache.disabled = true;
+            run_pusher_phase_with_geometry_cache(
+                &mut reference_world,
+                &mut reference_structures,
+                &mut reference_state,
+                &powered,
+                reference_cache,
+            );
+            let snapshot = |world: &WorldBlocks| -> HashMap<_, _> {
+                world
+                    .blocks
+                    .iter()
+                    .map(|(pos, block)| {
+                        // 临时真实头由无序提交表重建，编号不属于宿主运动语义。
+                        (
+                            *pos,
+                            (
+                                if block.kind == BlockKind::PusherHead {
+                                    BlockId::NONE
+                                } else {
+                                    block.id
+                                },
+                                block.kind,
+                                block.facing,
+                            ),
+                        )
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                snapshot(&cached_world),
+                snapshot(&reference_world),
+                "fixture {fixture}, turn {turn}"
+            );
+            let states = |state: &PusherState| -> HashMap<_, _> {
+                state
+                    .entries
+                    .iter()
+                    .map(|(id, entry)| (*id, (entry.extended, entry.bound_front)))
+                    .collect()
+            };
+            assert_eq!(
+                states(&cached_state),
+                states(&reference_state),
+                "fixture {fixture}, turn {turn}"
+            );
+        }
     }
 }
 

@@ -4,6 +4,7 @@ mod block_icons;
 mod components;
 mod connectors;
 pub(crate) mod depth_bias;
+mod directional_shadows;
 mod frame_ready;
 mod fx;
 pub(crate) mod goal_ghost;
@@ -20,6 +21,7 @@ pub(crate) mod shadow_proxy;
 pub(crate) mod shadow_proxy_material;
 mod skybox;
 pub(crate) mod spawn;
+mod ssao_background;
 mod world_rebuild;
 
 pub use crate::game::world::render_assets::{EditPreviewKind, WorldRenderAssets};
@@ -76,6 +78,7 @@ pub use world_rebuild::{
 
 use crate::game::schedule::GameSet;
 use crate::game::{material_blocks, scene_blocks};
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 
 /// 拥有资源包、世界渲染索引和相机呈现系统。
@@ -83,6 +86,8 @@ pub struct WorldRenderingPlugin;
 
 impl Plugin for WorldRenderingPlugin {
     fn build(&self, app: &mut App) {
+        directional_shadows::install_3d_shadow_view_filter(app);
+        ssao_background::install_ssao_background_filter(app);
         app.init_resource::<crate::scene::BlockEntityIndex>()
             .init_resource::<SceneChunkMeshes>()
             .init_resource::<crate::game::cameras::GameplayRenderThrottle>()
@@ -125,12 +130,15 @@ impl Plugin for WorldRenderingPlugin {
                     sync_window_mode_settings,
                     sync_vsync_settings,
                     crate::game::cameras::sync_gameplay_view_image_size,
-                    sync_ssao_settings,
                     lighting::sync_puzzle_lighting,
                     crate::game::cameras::sync_gameplay_render_rate,
                 )
                     .chain()
                     .in_set(GameSet::View),
+            )
+            .add_systems(
+                PostUpdate,
+                sync_ssao_settings.after(VisibilitySystems::VisibilityPropagate),
             );
     }
 }

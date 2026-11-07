@@ -466,6 +466,7 @@ pub struct MouseLookBaseline {
 }
 
 pub fn sync_cursor_grab(
+    launch: Option<Res<crate::shared::launch::LaunchOptions>>,
     keys: Res<ButtonInput<KeyCode>>,
     touch: Res<crate::shared::touch_profile::TouchProfile>,
     gate: GameplayPlayGate,
@@ -482,7 +483,9 @@ pub fn sync_cursor_grab(
         .read()
         .any(|event| event.window == window_entity && event.focused);
 
-    if touch.enabled {
+    let benchmark = launch.is_some_and(|launch| launch.benchmark_render);
+    // 后台窗口与自动基准都不应捕获桌面鼠标，触屏也始终保留系统光标。
+    if touch.enabled || benchmark || !window.focused {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
         return;

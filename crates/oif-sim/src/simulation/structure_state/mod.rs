@@ -1,7 +1,9 @@
 //! 世界结构表：工厂/材料连通、可变形子集、回合 held
 
 use glam::IVec3;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use crate::blocks::{AcceptorId, BlockId, BlockKind, MovementRule};
 use crate::world::grid::WorldBlocks;
@@ -30,11 +32,29 @@ pub enum StructureKind {
 /// 重力支撑接触：成员格 → 支撑方向
 pub type GravitySupportContact = (IVec3, IVec3);
 
+/// 变形图节点：真实方块和以宿主身份标识的逻辑头使用独立类型，避免后续生成材料撞号。
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum DeformNode {
+    Block(BlockId),
+    Head(BlockId),
+}
+
+impl std::fmt::Display for DeformNode {
+    /// 调试文本明确区分真实方块与宿主的逻辑头。
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Block(id) => write!(formatter, "#{}", id.0),
+            Self::Head(body) => write!(formatter, "head(#{})", body.0),
+        }
+    }
+}
+
 /// 共轴可变形子集：同节点集的正/反推动作必须一起伸缩
 #[derive(Clone, Debug, Default)]
 pub struct DeformGroup {
     pub actions: Vec<(BlockId, bool)>,
-    pub nodes: Vec<BlockId>,
+    pub nodes: Arc<[DeformNode]>,
 }
 
 /// 单杆正/反推对应的格点两侧（由 DeformGroup 解析）
@@ -77,12 +97,12 @@ pub struct Structure {
     pub id: StructureId,
     pub kind: StructureKind,
     pub positions: HashSet<IVec3>,
+    /// 真实成员身份到当前位置，避免每个变形节点都扫描整个结构。
+    positions_by_id: HashMap<BlockId, IVec3>,
     pub bounds: Option<GridBounds>,
     gravity_support: Vec<GravitySupportContact>,
-    /// 推杆体 → 逻辑头 BlockId（放置/重建时分配，伸出前后稳定）
-    pub head_of: HashMap<BlockId, BlockId>,
-    /// 逻辑头 → 推杆体
-    body_of_head: HashMap<BlockId, BlockId>,
+    /// 推杆体 → 逻辑头节点；宿主身份在伸出、收回和重建前后保持稳定。
+    pub head_of: HashMap<BlockId, DeformNode>,
     pub deform_groups: Vec<DeformGroup>,
     /// (体, 正推?) → 候选组下标，按 nodes.len() 升序（优先多杆共轴、少节点）
     action_to_groups: HashMap<(BlockId, bool), Vec<u32>>,
@@ -118,10 +138,11 @@ pub struct StructureState {
     structures: HashMap<StructureId, Structure>,
     structure_by_pos: HashMap<IVec3, StructureId>,
     next_structure_id: u64,
-    next_head_id: u64,
     acceptor_structures: Vec<AcceptorStructure>,
-    /// 本回合已占用移动的方块（含逻辑头）；每回合清空
+    /// 本回合已占用移动的真实方块；每回合清空。
     pub held_blocks: HashSet<BlockId>,
+    /// 本回合已占用的逻辑头宿主，不得混入真实方块身份表。
+    held_heads: HashSet<BlockId>,
     /// 本回合已占用整段平移的结构
     pub moving_structures: HashSet<StructureId>,
 }

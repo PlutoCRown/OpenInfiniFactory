@@ -2,6 +2,7 @@ use super::*;
 use crate::blocks::BlockData;
 use crate::world::Facing;
 
+/// 放置测试方块并返回其真实身份。
 fn place(world: &mut WorldBlocks, pos: IVec3, kind: BlockKind, facing: Facing) -> BlockId {
     world.insert(pos, BlockData::new(kind, facing));
     world.blocks.get(&pos).unwrap().id
@@ -42,19 +43,84 @@ fn material_connectivity_follows_weld_and_block_removal() {
     assert_eq!(material_structure(&world, c_pos), HashSet::from([c_pos]));
 }
 
-fn preferred_nodes(structure: &Structure, body: BlockId, forward: bool) -> &[BlockId] {
+/// 读取指定活塞首选动作的类型化节点。
+fn preferred_nodes(structure: &Structure, body: BlockId, forward: bool) -> &[DeformNode] {
     let idx = structure.action_to_groups.get(&(body, forward)).unwrap()[0];
-    structure.deform_groups[idx as usize].nodes.as_slice()
+    structure.deform_groups[idx as usize].nodes.as_ref()
 }
 
-fn candidate_node_sets(structure: &Structure, body: BlockId, forward: bool) -> Vec<Vec<BlockId>> {
+/// 读取指定活塞的全部候选节点集。
+fn candidate_node_sets(
+    structure: &Structure,
+    body: BlockId,
+    forward: bool,
+) -> Vec<Vec<DeformNode>> {
     structure
         .action_to_groups
         .get(&(body, forward))
         .unwrap()
         .iter()
-        .map(|idx| structure.deform_groups[*idx as usize].nodes.clone())
+        .map(|idx| structure.deform_groups[*idx as usize].nodes.to_vec())
         .collect()
+}
+
+/// 已占用逻辑头不能误占其宿主或后续连续生成的真实材料编号。
+#[test]
+fn logical_head_reservation_never_reserves_later_generated_materials() {
+    let mut world = WorldBlocks::default();
+    let body = place(
+        &mut world,
+        IVec3::new(0, 2, 0),
+        BlockKind::Pusher,
+        Facing::East,
+    );
+    let mut state = StructureState::default();
+    state.rebuild_for_simulation(&world);
+    let structure_id = state.id_at(IVec3::new(0, 2, 0)).unwrap();
+    let head = state.get(structure_id).unwrap().head_of[&body];
+    assert_eq!(head, DeformNode::Head(body));
+    state.hold_nodes([head]);
+    assert!(state.node_is_held(head));
+    assert!(!state.node_is_held(DeformNode::Block(body)));
+    // 旧实现会从 next_block_id 起分配逻辑头，第一块新材料即与该头撞号。
+    for generation in 0..64 {
+        let material = place(
+            &mut world,
+            IVec3::new(10 + generation, 2, 0),
+            BlockKind::Material(crate::blocks::MaterialBlockId(0)),
+            Facing::North,
+        );
+        assert!(!state.node_is_held(DeformNode::Block(material)));
+        assert!(!state.held_blocks.contains(&material));
+    }
+    state.hold_nodes([DeformNode::Block(body)]);
+    assert!(state.node_is_held(DeformNode::Block(body)));
+    state.clear_turn_marks();
+    assert!(!state.node_is_held(head));
+    assert!(!state.node_is_held(DeformNode::Block(body)));
+}
+
+/// 后续添加到推杆前面的真实工厂块与逻辑头必须同时保留为两个图节点。
+#[test]
+fn later_factory_member_keeps_a_distinct_node_from_the_pusher_head() {
+    let mut world = WorldBlocks::default();
+    let body_pos = IVec3::new(0, 2, 0);
+    let front = body_pos + IVec3::X;
+    let body = place(&mut world, body_pos, BlockKind::Pusher, Facing::East);
+    let mut state = StructureState::default();
+    state.rebuild_for_simulation(&world);
+    let cargo = place(&mut world, front, BlockKind::Platform, Facing::North);
+    state.apply_factory_edit(&world, &HashSet::from([front]));
+    let structure_id = state.id_at(body_pos).unwrap();
+    state.rebuild_deform_for(&world, structure_id);
+    let (structure, _, nodes) = state.deform_action(&world, body_pos, true).unwrap();
+    assert!(nodes.contains(&DeformNode::Head(body)));
+    assert!(nodes.contains(&DeformNode::Block(cargo)));
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(
+        state.nodes_to_positions(&world, structure, nodes),
+        HashSet::from([front])
+    );
 }
 
 /// 图 A：三平行推杆 → 两组共轴 deform（体列成环丢掉独立 fork）
@@ -121,7 +187,11 @@ fn deform_figure_a_three_parallel() {
     let rev_nodes = &structure.deform_groups[rev[0] as usize].nodes;
     assert_eq!(fwd_nodes.len(), 6); // 3 heads + 3 fronts
     assert_eq!(rev_nodes.len(), 3); // 3 bodies
-    assert!(rev_nodes.contains(&b1) && rev_nodes.contains(&b2) && rev_nodes.contains(&b3));
+    assert!(
+        rev_nodes.contains(&DeformNode::Block(b1))
+            && rev_nodes.contains(&DeformNode::Block(b2))
+            && rev_nodes.contains(&DeformNode::Block(b3))
+    );
 }
 
 /// 图 B：折角三杆；fork 可产生多候选，须含文档中的最大成功集
@@ -160,32 +230,40 @@ fn deform_figure_b_bent() {
     assert!(
         fwd1_sets.iter().any(|n| {
             n.contains(&h1)
-                && n.contains(&b2)
+                && n.contains(&DeformNode::Block(b2))
                 && n.contains(&h2)
-                && n.contains(&b3)
+                && n.contains(&DeformNode::Block(b3))
                 && n.contains(&h3)
-                && !n.contains(&b1)
+                && !n.contains(&DeformNode::Block(b1))
         }),
         "missing full (1,true) set: {fwd1_sets:?}"
     );
-    assert_eq!(preferred_nodes(structure, b1, false), &[b1]);
+    assert_eq!(
+        preferred_nodes(structure, b1, false),
+        &[DeformNode::Block(b1)]
+    );
 
     let fwd3 = candidate_node_sets(structure, b2, true);
-    assert!(
-        fwd3.iter()
-            .any(|n| { n.contains(&h2) && n.contains(&b3) && n.contains(&h3) && !n.contains(&b2) })
-    );
+    assert!(fwd3.iter().any(|n| {
+        n.contains(&h2)
+            && n.contains(&DeformNode::Block(b3))
+            && n.contains(&h3)
+            && !n.contains(&DeformNode::Block(b2))
+    }));
     let rev3 = candidate_node_sets(structure, b2, false);
-    assert!(
-        rev3.iter()
-            .any(|n| n.contains(&b2) && n.contains(&b1) && n.contains(&h1))
-    );
+    assert!(rev3.iter().any(|n| n.contains(&DeformNode::Block(b2))
+        && n.contains(&DeformNode::Block(b1))
+        && n.contains(&h1)));
 
     let fwd5 = preferred_nodes(structure, b3, true);
-    assert!(fwd5.contains(&h3) && !fwd5.contains(&b3));
+    assert!(fwd5.contains(&h3) && !fwd5.contains(&DeformNode::Block(b3)));
     let rev5 = candidate_node_sets(structure, b3, false);
     assert!(rev5.iter().any(|n| {
-        n.contains(&b3) && n.contains(&h2) && n.contains(&b2) && n.contains(&h1) && n.contains(&b1)
+        n.contains(&DeformNode::Block(b3))
+            && n.contains(&h2)
+            && n.contains(&DeformNode::Block(b2))
+            && n.contains(&h1)
+            && n.contains(&DeformNode::Block(b1))
     }));
 }
 
@@ -224,9 +302,9 @@ fn deform_face_to_face_includes_back_cargo() {
         south_fwd.iter().any(|n| {
             n.contains(&h_south)
                 && n.contains(&h_north)
-                && n.contains(&north)
-                && n.contains(&cargo)
-                && !n.contains(&south)
+                && n.contains(&DeformNode::Block(north))
+                && n.contains(&DeformNode::Block(cargo))
+                && !n.contains(&DeformNode::Block(south))
         }),
         "missing independent south+: {south_fwd:?}"
     );
@@ -234,20 +312,29 @@ fn deform_face_to_face_includes_back_cargo() {
         south_fwd.iter().any(|n| {
             n.contains(&h_south)
                 && n.contains(&h_north)
-                && !n.contains(&north)
-                && !n.contains(&cargo)
+                && !n.contains(&DeformNode::Block(north))
+                && !n.contains(&DeformNode::Block(cargo))
         }),
         "missing coaxial heads-only south+: {south_fwd:?}"
     );
 
     let north_fwd = candidate_node_sets(structure, north, true);
     assert!(north_fwd.iter().any(|n| {
-        n.contains(&h_south) && n.contains(&h_north) && n.contains(&south) && !n.contains(&north)
+        n.contains(&h_south)
+            && n.contains(&h_north)
+            && n.contains(&DeformNode::Block(south))
+            && !n.contains(&DeformNode::Block(north))
     }));
 
-    assert_eq!(preferred_nodes(structure, south, false), &[south]);
+    assert_eq!(
+        preferred_nodes(structure, south, false),
+        &[DeformNode::Block(south)]
+    );
     let rev_north = preferred_nodes(structure, north, false);
-    assert!(rev_north.contains(&north) && rev_north.contains(&cargo));
+    assert!(
+        rev_north.contains(&DeformNode::Block(north))
+            && rev_north.contains(&DeformNode::Block(cargo))
+    );
 }
 
 /// 平行双杆正面列相连、体不相邻：共轴小集 + 各自独立拖对面体
@@ -301,13 +388,19 @@ fn deform_parallel_gap_fork_independent() {
         "a={a_fwd:?} b={b_fwd:?}"
     );
 
-    let coaxial = [p0, p1, p2, ha, hb];
+    let coaxial = [
+        DeformNode::Block(p0),
+        DeformNode::Block(p1),
+        DeformNode::Block(p2),
+        ha,
+        hb,
+    ];
     assert!(
         a_fwd.iter().any(|n| {
             n.len() == 5
                 && coaxial.iter().all(|id| n.contains(id))
-                && !n.contains(&a)
-                && !n.contains(&b)
+                && !n.contains(&DeformNode::Block(a))
+                && !n.contains(&DeformNode::Block(b))
         }),
         "missing coaxial: {a_fwd:?}"
     );
@@ -315,8 +408,8 @@ fn deform_parallel_gap_fork_independent() {
         a_fwd.iter().any(|n| {
             n.len() == 6
                 && coaxial.iter().all(|id| n.contains(id))
-                && n.contains(&b)
-                && !n.contains(&a)
+                && n.contains(&DeformNode::Block(b))
+                && !n.contains(&DeformNode::Block(a))
         }),
         "missing a independent: {a_fwd:?}"
     );
@@ -324,8 +417,8 @@ fn deform_parallel_gap_fork_independent() {
         b_fwd.iter().any(|n| {
             n.len() == 6
                 && coaxial.iter().all(|id| n.contains(id))
-                && n.contains(&a)
-                && !n.contains(&b)
+                && n.contains(&DeformNode::Block(a))
+                && !n.contains(&DeformNode::Block(b))
         }),
         "missing b independent: {b_fwd:?}"
     );
@@ -686,6 +779,13 @@ fn translation_preserves_structure_history_and_updates_bounds() {
         assert_eq!(structures.id_at(pos + offset), Some(id));
     }
     let structure = structures.get(id).unwrap();
+    for (&member, &pos) in &structure.positions_by_id {
+        assert_eq!(world.blocks[&pos].id, member);
+        assert_eq!(
+            structures.nodes_to_positions(&world, structure, &[DeformNode::Block(member)]),
+            HashSet::from([pos])
+        );
+    }
     assert_eq!(
         structure.bounds,
         Some(GridBounds {
@@ -720,4 +820,85 @@ fn topology_changes_refresh_material_membership() {
     structures.rebuild_factory_for_debug(&world);
     structures.refresh_material_structures(&world);
     assert_eq!(structures.structure_ids().count(), 2);
+    for structure in structures.structures.values() {
+        assert_eq!(structure.positions_by_id.len(), structure.positions.len());
+        for (&member, &pos) in &structure.positions_by_id {
+            assert_eq!(world.blocks[&pos].id, member);
+        }
+    }
+}
+
+/// 大量相互分离的工厂结构只收集自身成员，真实头桥仍正确连接两侧。
+#[test]
+fn many_independent_factory_components_preserve_membership() {
+    let mut world = WorldBlocks::default();
+    for x in 0..256 {
+        place(
+            &mut world,
+            IVec3::new(x * 4, 2, 0),
+            BlockKind::Platform,
+            Facing::North,
+        );
+    }
+    let body = IVec3::new(0, 2, 4);
+    place(&mut world, body, BlockKind::Pusher, Facing::East);
+    place(
+        &mut world,
+        body + IVec3::X,
+        BlockKind::PusherHead,
+        Facing::East,
+    );
+    place(
+        &mut world,
+        body + IVec3::X * 2,
+        BlockKind::Platform,
+        Facing::North,
+    );
+    let mut state = StructureState::default();
+    state.rebuild_for_runtime(&world);
+    for x in 0..256 {
+        let pos = IVec3::new(x * 4, 2, 0);
+        let structure = state.get(state.id_at(pos).unwrap()).unwrap();
+        assert_eq!(structure.positions, HashSet::from([pos]));
+    }
+    assert_eq!(state.id_at(body), state.id_at(body + IVec3::X * 2));
+}
+
+/// 局部成员被删除或同格替换后，旧身份不能解析成新方块的位置。
+#[test]
+fn replaced_structure_members_drop_stale_identity_positions() {
+    let mut world = WorldBlocks::default();
+    let a = IVec3::new(0, 2, 0);
+    let b = a + IVec3::X;
+    let a_id = place(&mut world, a, BlockKind::Platform, Facing::North);
+    let old_b = place(&mut world, b, BlockKind::Platform, Facing::North);
+    let mut state = StructureState::default();
+    state.rebuild_for_simulation(&world);
+    let structure_id = state.id_at(a).unwrap();
+    let original = HashSet::from([a, b]);
+    world.remove(&b);
+    state.replace_structure_positions(&world, &original, HashSet::from([a]));
+    let structure = state.get(structure_id).unwrap();
+    assert_eq!(
+        state.nodes_to_positions(&world, structure, &[DeformNode::Block(a_id)]),
+        HashSet::from([a])
+    );
+    assert!(
+        state
+            .nodes_to_positions(&world, structure, &[DeformNode::Block(old_b)])
+            .is_empty()
+    );
+    assert_eq!(state.id_at(b), None);
+    let replacement = place(&mut world, b, BlockKind::Platform, Facing::North);
+    state.replace_structure_positions(&world, &HashSet::from([a]), original);
+    let structure = state.get(structure_id).unwrap();
+    assert!(
+        state
+            .nodes_to_positions(&world, structure, &[DeformNode::Block(old_b)])
+            .is_empty()
+    );
+    assert_eq!(
+        state.nodes_to_positions(&world, structure, &[DeformNode::Block(replacement)]),
+        HashSet::from([b])
+    );
 }

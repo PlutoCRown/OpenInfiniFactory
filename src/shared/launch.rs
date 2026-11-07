@@ -16,6 +16,12 @@ pub struct LaunchOptions {
     pub load_save: Option<String>,
     /// 本次启动使用的存档集合目录；客户端直接打开该目录的存档列表。
     pub saves_dir: Option<PathBuf>,
+    /// 性能基准连续更新，避免窗口失焦后的后台 60Hz 限制影响测量。
+    pub benchmark_render: bool,
+    /// 仅在渲染基准中关闭 TAA，供全屏渲染成本归因。
+    pub benchmark_no_taa: bool,
+    /// 仅在渲染基准中关闭泛光，供全屏渲染成本归因。
+    pub benchmark_no_bloom: bool,
     /// 启动时创建并进入仅含一个测试方块的 Free 存档
     pub create_test_free: Option<String>,
     pub config_path: Option<PathBuf>,
@@ -43,6 +49,15 @@ impl LaunchOptions {
                 }
                 "--debug-http" => {
                     options.debug_http_port = Some(DEFAULT_DEBUG_HTTP_PORT);
+                }
+                "--benchmark-render" => {
+                    options.benchmark_render = true;
+                }
+                "--benchmark-no-taa" => {
+                    options.benchmark_no_taa = true;
+                }
+                "--benchmark-no-bloom" => {
+                    options.benchmark_no_bloom = true;
                 }
                 "--debug-http-port" => {
                     let Some(value) = args.next() else {
@@ -125,6 +140,8 @@ impl LaunchOptions {
             }
         }
 
+        options.benchmark_no_taa &= options.benchmark_render;
+        options.benchmark_no_bloom &= options.benchmark_render;
         options
     }
 
@@ -247,6 +264,9 @@ Options:
   --debug-http              Start local debug HTTP on 127.0.0.1:{DEFAULT_DEBUG_HTTP_PORT} (in-game)
   --debug-http=PORT         Start local debug HTTP on 127.0.0.1:PORT
   --debug-http-port PORT    Same as --debug-http=PORT
+  --benchmark-render       Disable background update throttling for rendering benchmarks
+  --benchmark-no-taa       Disable TAA only with --benchmark-render (cost attribution)
+  --benchmark-no-bloom     Disable bloom only with --benchmark-render (cost attribution)
   --saves-dir=PATH          Use this save collection; open its save list in the game client
                             Default: platform saves directory; config.ron follows this directory
                             Examples: assets/showcases, e2e/saves
@@ -271,6 +291,138 @@ Headless debug server (no window):
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 渲染归因参数只随基准模式生效，且独立组合、不依赖参数顺序。
+    #[test]
+    fn benchmark_effect_overrides_require_render_benchmark() {
+        let defaults = LaunchOptions::default();
+        assert!(!defaults.benchmark_no_taa);
+        assert!(!defaults.benchmark_no_bloom);
+        for (args, taa, bloom) in [
+            (vec![], false, false),
+            (vec!["--benchmark-render"], false, false),
+            (vec!["--benchmark-no-taa"], false, false),
+            (vec!["--benchmark-no-bloom"], false, false),
+            (
+                vec!["--benchmark-no-taa", "--benchmark-no-bloom"],
+                false,
+                false,
+            ),
+            (
+                vec!["--benchmark-render", "--benchmark-no-taa"],
+                true,
+                false,
+            ),
+            (
+                vec!["--benchmark-no-bloom", "--benchmark-render"],
+                false,
+                true,
+            ),
+            (
+                vec![
+                    "--benchmark-no-taa",
+                    "--benchmark-render",
+                    "--benchmark-no-bloom",
+                ],
+                true,
+                true,
+            ),
+            (
+                vec![
+                    "--benchmark-no-bloom",
+                    "--benchmark-no-taa",
+                    "--benchmark-render",
+                ],
+                true,
+                true,
+            ),
+        ] {
+            let options = LaunchOptions::from_arg_iter(args.into_iter().map(String::from));
+            assert_eq!(options.benchmark_no_taa, taa);
+            assert_eq!(options.benchmark_no_bloom, bloom);
+        }
+    }
+
+    /// 普通启动默认节能，只有显式性能参数才启用连续渲染且不吞掉其它选项。
+    #[test]
+    fn benchmark_render_is_opt_in_and_composes_with_launch_overrides() {
+        assert!(!LaunchOptions::default().benchmark_render);
+        assert!(!LaunchOptions::from_arg_iter(Vec::new()).benchmark_render);
+        let ordinary = LaunchOptions::from_arg_iter(
+            [
+                "--debug-http",
+                "--saves-dir=e2e/saves",
+                "--load-save=falling",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        assert!(!ordinary.benchmark_render);
+
+        for args in [
+            vec![
+                "--benchmark-render",
+                "--debug-http=9876",
+                "--saves-dir=e2e/saves",
+                "--load-save=falling",
+                "--config=benchmark.ron",
+                "--language=en",
+            ],
+            vec![
+                "--debug-http-port",
+                "9876",
+                "--saves-dir",
+                "e2e/saves",
+                "--load-save",
+                "falling",
+                "--config",
+                "benchmark.ron",
+                "--language",
+                "en",
+                "--benchmark-render",
+            ],
+        ] {
+            let options = LaunchOptions::from_arg_iter(args.into_iter().map(String::from));
+            assert!(options.benchmark_render);
+            assert_eq!(options.debug_http_port, Some(9876));
+            assert_eq!(options.saves_dir, Some(PathBuf::from("e2e/saves")));
+            assert_eq!(options.load_save.as_deref(), Some("falling"));
+            assert_eq!(options.config_path, Some(PathBuf::from("benchmark.ron")));
+            assert_eq!(options.language, Some(Language::English));
+        }
+    }
+
+    /// 性能开关不被可选测试存档名吸收，参数重复也不会改变其它启动意图。
+    #[test]
+    fn benchmark_render_stays_independent_of_optional_test_save_names() {
+        for args in [
+            vec!["--create-test-free", "--benchmark-render", "--debug-http"],
+            vec![
+                "--benchmark-render",
+                "--create-test-free",
+                "--debug-http",
+                "--benchmark-render",
+            ],
+        ] {
+            let options = LaunchOptions::from_arg_iter(args.into_iter().map(String::from));
+            assert!(options.benchmark_render);
+            assert_eq!(options.create_test_free.as_deref(), Some("test_free"));
+            assert_eq!(options.debug_http_port, Some(DEFAULT_DEBUG_HTTP_PORT));
+            assert!(options.load_save.is_none());
+            assert!(options.saves_dir.is_none());
+        }
+        let named = LaunchOptions::from_arg_iter(
+            [
+                "--create-test-free",
+                "benchmark_probe",
+                "--benchmark-render",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        assert!(named.benchmark_render);
+        assert_eq!(named.create_test_free.as_deref(), Some("benchmark_probe"));
+    }
 
     /// 两种目录参数写法都可与配置覆盖、直接加载及调试服务组合。
     #[test]

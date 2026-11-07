@@ -94,6 +94,7 @@ impl GameplayInputState {
 
 /// 从键盘鼠标采集并与虚拟遥感合并
 pub fn gather_gameplay_input(
+    launch: Option<Res<crate::shared::launch::LaunchOptions>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut mouse_motion: MessageReader<MouseMotion>,
@@ -102,6 +103,12 @@ pub fn gather_gameplay_input(
     touch: Res<TouchProfile>,
     mut input: ResMut<GameplayInputState>,
 ) {
+    // 基准画面只接受 HTTP 控制，防止焦点变化或实际键鼠输入改变测量视角。
+    if launch.is_some_and(|launch| launch.benchmark_render) {
+        mouse_motion.clear();
+        *input = GameplayInputState::default();
+        return;
+    }
     let bindings = &config.key_bindings;
     let mut move_axis = Vec2::ZERO;
     if keys.pressed(bindings.forward.key_code()) {

@@ -393,6 +393,7 @@ fn move_structures(
     }
 
     let suction = SuctionLinks::rebuild(world, structure_state, &powered_devices);
+    sample.deform_prepare_ms = mark_elapsed_ms(mark);
 
     // —— 阶段 2 运动标记：重力 + 通电设备，再 merge ——
     let hard_pusher_head_occupancy = PusherState::hard_head_occupancy(world);

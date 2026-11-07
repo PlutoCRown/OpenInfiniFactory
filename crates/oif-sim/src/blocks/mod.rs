@@ -169,14 +169,8 @@ pub enum BlockShape {
 
 #[derive(Clone, Copy)]
 pub enum MarkerBehavior {
-    WeldPoint {
-        offset: IVec3,
-        facing: Facing,
-    },
-    DrillHead {
-        offset: IVec3,
-        facing: Facing,
-    },
+    WeldPoint { offset: IVec3, facing: Facing },
+    DrillHead { offset: IVec3, facing: Facing },
 }
 
 #[derive(Clone, Copy)]
@@ -462,7 +456,9 @@ impl BlockLayer {
 }
 
 /// 方块实例 ID：放置/加载时分配，移动时保持不变，供动画与场景实体追踪
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
 pub struct BlockId(pub u64);
 
 impl BlockId {
@@ -774,10 +770,7 @@ impl BlockKind {
         // PusherHead 是运行时伸缩占位，不随 clear_generated_markers 清掉
         matches!(
             self.layer(),
-            BlockLayer::Virtual(
-                VirtualBlock::WeldPoint
-                    | VirtualBlock::DrillHead
-            )
+            BlockLayer::Virtual(VirtualBlock::WeldPoint | VirtualBlock::DrillHead)
         )
     }
 

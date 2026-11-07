@@ -1,13 +1,12 @@
 use super::{
-    BlockId, BlockKind, DeformGroup, HashMap, HashSet, IVec3, MovementRule, StructureId,
-    StructureKind, StructureState, VecDeque, WorldBlocks, bpos_facing_toward,
+    Arc, BlockId, BlockKind, DeformGroup, DeformNode, HashMap, HashSet, IVec3, MovementRule,
+    StructureId, StructureKind, StructureState, WorldBlocks, bpos_facing_toward,
     factory_faces_connect, signal_offsets,
 };
 
 impl StructureState {
     /// 为单个工厂结构分配逻辑头并构建共轴 DeformGroup
     pub(crate) fn rebuild_deform_for(&mut self, world: &WorldBlocks, id: StructureId) {
-        self.sync_head_counter(world);
         let Some(structure) = self.structures.get(&id) else {
             return;
         };
@@ -15,11 +14,9 @@ impl StructureState {
             return;
         }
         let positions = structure.positions.clone();
-        let mut prev_heads = structure.head_of.clone();
 
-        // body → head；复用旧 head id
-        let mut head_of: HashMap<BlockId, BlockId> = HashMap::new();
-        let mut body_of_head: HashMap<BlockId, BlockId> = HashMap::new();
+        // body → head；逻辑头由宿主身份确定，不向真实方块编号域分配数字
+        let mut head_of: HashMap<BlockId, DeformNode> = HashMap::new();
         let mut body_pos: HashMap<BlockId, IVec3> = HashMap::new();
         let mut facing_of: HashMap<BlockId, IVec3> = HashMap::new();
 
@@ -32,21 +29,19 @@ impl StructureState {
             else {
                 continue;
             };
-            let head_id = prev_heads
-                .remove(&block.id)
-                .unwrap_or_else(|| self.alloc_head_id());
+            let head_id = DeformNode::Head(block.id);
             head_of.insert(block.id, head_id);
-            body_of_head.insert(head_id, block.id);
             body_pos.insert(block.id, pos);
             facing_of.insert(block.id, source);
         }
 
         // 无向邻接 + 有向 body→head
-        let mut undirected: HashMap<BlockId, HashSet<BlockId>> = HashMap::new();
-        let link_u = |adj: &mut HashMap<BlockId, HashSet<BlockId>>, a: BlockId, b: BlockId| {
-            adj.entry(a).or_default().insert(b);
-            adj.entry(b).or_default().insert(a);
-        };
+        let mut undirected: HashMap<DeformNode, HashSet<DeformNode>> = HashMap::new();
+        let link_u =
+            |adj: &mut HashMap<DeformNode, HashSet<DeformNode>>, a: DeformNode, b: DeformNode| {
+                adj.entry(a).or_default().insert(b);
+                adj.entry(b).or_default().insert(a);
+            };
 
         let id_at: HashMap<IVec3, BlockId> = positions
             .iter()
@@ -80,7 +75,7 @@ impl StructureState {
                         link_u(&mut undirected, head, other_head);
                     }
                 } else if let Some(&front_id) = id_at.get(&front) {
-                    link_u(&mut undirected, head, front_id);
+                    link_u(&mut undirected, head, DeformNode::Block(front_id));
                 }
             }
         }
@@ -120,7 +115,11 @@ impl StructureState {
                 if neighbor_faces_here {
                     continue;
                 }
-                link_u(&mut undirected, block_id, neighbor_id);
+                link_u(
+                    &mut undirected,
+                    DeformNode::Block(block_id),
+                    DeformNode::Block(neighbor_id),
+                );
             }
         }
 
@@ -135,61 +134,123 @@ impl StructureState {
             }
         };
 
-        // 在给定切断集下传播；碰到 forbidden=成环。有向边仅当其体未切断时可走。
-        let propagate_with_cuts = |start: BlockId,
-                                   forbidden: BlockId,
-                                   cuts: &HashSet<BlockId>,
-                                   undirected_only: bool|
-         -> Option<Vec<BlockId>> {
-            let mut seen = HashSet::from([start]);
-            let mut queue = VecDeque::from([start]);
-            while let Some(node) = queue.pop_front() {
-                if let Some(neighbors) = undirected.get(&node) {
-                    for &next in neighbors {
-                        if next == forbidden {
-                            return None;
-                        }
-                        if seen.insert(next) {
-                            queue.push_back(next);
-                        }
-                    }
-                }
-                if undirected_only {
-                    continue;
-                }
-                // 体→头
-                if let Some(&head_n) = head_of.get(&node) {
-                    if !cuts.contains(&node) {
-                        if head_n == forbidden {
-                            return None;
-                        }
-                        if seen.insert(head_n) {
-                            queue.push_back(head_n);
-                        }
-                    }
-                }
-                // 头→体
-                if let Some(&body_n) = body_of_head.get(&node) {
-                    if head_of.get(&body_n) == Some(&node) && !cuts.contains(&body_n) {
-                        if body_n == forbidden {
-                            return None;
-                        }
-                        if seen.insert(body_n) {
-                            queue.push_back(body_n);
-                        }
-                    }
-                }
+        // 把图压成连续索引，遍历热路径不再反复哈希节点或分配邻接集合。
+        let mut graph_nodes: Vec<_> = id_at
+            .values()
+            .copied()
+            .map(DeformNode::Block)
+            .chain(head_of.values().copied())
+            .collect();
+        graph_nodes.sort_unstable();
+        let node_indices: HashMap<_, _> = graph_nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (*node, index))
+            .collect();
+        let mut edges: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new(); graph_nodes.len()];
+        for (node, neighbors) in &undirected {
+            let from = node_indices[node];
+            for neighbor in neighbors {
+                edges[from].push((node_indices[neighbor], None));
             }
-            let mut nodes: Vec<_> = seen.into_iter().collect();
-            nodes.sort_by_key(|id| id.0);
-            Some(nodes)
-        };
-
-        // (nodes_key, move_dir) → group；同节点且同推动方向才共组
-        let mut groups_by_key: HashMap<(Vec<u64>, IVec3), DeformGroup> = HashMap::new();
+        }
+        for (&body, &head) in &head_of {
+            let from = node_indices[&DeformNode::Block(body)];
+            let to = node_indices[&head];
+            edges[from].push((to, Some(from)));
+            edges[to].push((from, Some(from)));
+        }
 
         let mut bodies: Vec<BlockId> = head_of.keys().copied().collect();
         bodies.sort_by_key(|id| id.0);
+        // 全部同轴切断和全部无向切断的分量固定，整次构图各计算一次即可。
+        let fixed_components = |axis: Option<u8>| {
+            let mut component_of = vec![usize::MAX; graph_nodes.len()];
+            let mut components: Vec<Arc<[DeformNode]>> = Vec::new();
+            for start in 0..graph_nodes.len() {
+                if component_of[start] != usize::MAX {
+                    continue;
+                }
+                let component = components.len();
+                let mut queue = vec![start];
+                component_of[start] = component;
+                let mut cursor = 0;
+                while cursor < queue.len() {
+                    let node = queue[cursor];
+                    cursor += 1;
+                    for &(next, cut_body) in &edges[node] {
+                        if let Some(body_index) = cut_body {
+                            let DeformNode::Block(body) = graph_nodes[body_index] else {
+                                unreachable!()
+                            };
+                            if axis.is_none_or(|axis| axis_of(facing_of[&body]) == axis) {
+                                continue;
+                            }
+                        }
+                        if component_of[next] == usize::MAX {
+                            component_of[next] = component;
+                            queue.push(next);
+                        }
+                    }
+                }
+                queue.sort_unstable();
+                components.push(
+                    queue
+                        .into_iter()
+                        .map(|index| graph_nodes[index])
+                        .collect::<Vec<_>>()
+                        .into(),
+                );
+            }
+            (component_of, components)
+        };
+        let axis_components: [_; 3] =
+            std::array::from_fn(|axis| fixed_components(Some(axis as u8)));
+        let all_cut_components = fixed_components(None);
+        let fixed_nodes =
+            |components: &(Vec<usize>, Vec<Arc<[DeformNode]>>), start: usize, forbidden: usize| {
+                let component = components.0[start];
+                (component != components.0[forbidden]).then(|| components.1[component].clone())
+            };
+        let mut seen = vec![0_u32; graph_nodes.len()];
+        let mut generation = 0_u32;
+        let mut queue = Vec::new();
+        // 单杆切断仍依照原图传播，访问标记和队列在所有杆间复用。
+        let mut single_cut_nodes =
+            |start: usize, forbidden: usize, cut: usize| -> Option<Arc<[DeformNode]>> {
+                generation += 1;
+                queue.clear();
+                queue.push(start);
+                seen[start] = generation;
+                let mut cursor = 0;
+                while cursor < queue.len() {
+                    let node = queue[cursor];
+                    cursor += 1;
+                    for &(next, cut_body) in &edges[node] {
+                        if cut_body == Some(cut) {
+                            continue;
+                        }
+                        if next == forbidden {
+                            return None;
+                        }
+                        if seen[next] != generation {
+                            seen[next] = generation;
+                            queue.push(next);
+                        }
+                    }
+                }
+                Some(
+                    graph_nodes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, node)| (seen[index] == generation).then_some(*node))
+                        .collect::<Vec<_>>()
+                        .into(),
+                )
+            };
+
+        // 同节点和同推动方向才合组，节点数组共享给候选、键和最终动作。
+        let mut groups_by_key: HashMap<(Arc<[DeformNode]>, IVec3), DeformGroup> = HashMap::new();
 
         for &body in &bodies {
             let Some(&head) = head_of.get(&body) else {
@@ -199,50 +260,31 @@ impl StructureState {
                 continue;
             };
             let axis = axis_of(b_fwd);
-
-            // 候选只保留“该杆独立动作”和“全部同轴杆共同行动”；中间子集会让复杂度指数增长，
-            // 也会产生依赖 BlockId 截断顺序的不稳定结果。
-            let coaxial_cuts: HashSet<BlockId> = bodies
-                .iter()
-                .copied()
-                .filter(|peer| facing_of.get(peer).is_some_and(|f| axis_of(*f) == axis))
-                .collect();
-
-            let mut candidate_sets: Vec<(bool, Vec<BlockId>)> = Vec::new();
-            let mut cut_sets = vec![HashSet::from([body])];
-            if coaxial_cuts.len() > 1 {
-                cut_sets.push(coaxial_cuts);
-            }
-            for cuts in cut_sets {
-                if let Some(nodes) = propagate_with_cuts(head, body, &cuts, false) {
-                    if !nodes.is_empty() {
-                        candidate_sets.push((true, nodes));
-                    }
+            let body_index = node_indices[&DeformNode::Block(body)];
+            let head_index = node_indices[&head];
+            let mut candidate_sets: Vec<(bool, Arc<[DeformNode]>)> = Vec::new();
+            for (forward, start, forbidden) in [
+                (true, head_index, body_index),
+                (false, body_index, head_index),
+            ] {
+                if let Some(nodes) = single_cut_nodes(start, forbidden, body_index) {
+                    candidate_sets.push((forward, nodes));
                 }
-                if let Some(nodes) = propagate_with_cuts(body, head, &cuts, false) {
-                    if !nodes.is_empty() {
-                        candidate_sets.push((false, nodes));
-                    }
+                if let Some(nodes) = fixed_nodes(&axis_components[axis as usize], start, forbidden)
+                {
+                    candidate_sets.push((forward, nodes));
                 }
             }
-
-            // 全部同轴单切都成环 → 全切仅无向（对向环）
+            // 正反缺侧时只走全部切断的无向图，保留原有对向环候选规则。
             let any_fwd = candidate_sets.iter().any(|(f, _)| *f);
             let any_rev = candidate_sets.iter().any(|(f, _)| !*f);
-            if !any_fwd || !any_rev {
-                let all_cuts: HashSet<BlockId> = head_of.keys().copied().collect();
-                if !any_fwd {
-                    if let Some(nodes) = propagate_with_cuts(head, body, &all_cuts, true) {
-                        if !nodes.is_empty() {
-                            candidate_sets.push((true, nodes));
-                        }
-                    }
-                }
-                if !any_rev {
-                    if let Some(nodes) = propagate_with_cuts(body, head, &all_cuts, true) {
-                        if !nodes.is_empty() {
-                            candidate_sets.push((false, nodes));
-                        }
+            for (forward, missing, start, forbidden) in [
+                (true, !any_fwd, head_index, body_index),
+                (false, !any_rev, body_index, head_index),
+            ] {
+                if missing {
+                    if let Some(nodes) = fixed_nodes(&all_cut_components, start, forbidden) {
+                        candidate_sets.push((forward, nodes));
                     }
                 }
             }
@@ -256,7 +298,7 @@ impl StructureState {
 
             for (forward, nodes) in candidate_sets {
                 let move_dir = if forward { b_fwd } else { -b_fwd };
-                let key = (nodes.iter().map(|id| id.0).collect::<Vec<_>>(), move_dir);
+                let key = (nodes.clone(), move_dir);
                 if let Some(group) = groups_by_key.get_mut(&key) {
                     if !group.actions.contains(&(body, forward)) {
                         group.actions.push((body, forward));
@@ -300,7 +342,6 @@ impl StructureState {
 
         if let Some(structure) = self.structures.get_mut(&id) {
             structure.head_of = head_of;
-            structure.body_of_head = body_of_head;
             structure.deform_groups = deform_groups;
             structure.action_to_groups = action_to_groups;
         }

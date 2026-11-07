@@ -228,6 +228,7 @@ pub(super) use collision::stamp_collisions_for_rotation;
 use collision::structure_id_gravity_grounded;
 use collision::structure_supported_by_lifter;
 use collision::with_factory_attachment_children;
+pub(super) use collision::{MovementGeometryCache, can_translate_structure_cached};
 mod occupancy;
 pub(super) use occupancy::MovingOccupancy;
 pub(super) use occupancy::arbitrate_movement_plan;

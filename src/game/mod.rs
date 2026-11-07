@@ -58,6 +58,14 @@ impl Plugin for GamePlugin {
                 eprintln!("error: {error}");
                 std::process::exit(2);
             }
+            // 基准进程按前台游戏的连续节奏运行，普通启动仍保留后台节能策略。
+            if launch.benchmark_render {
+                app.insert_resource(bevy::winit::WinitSettings::continuous());
+                app.add_systems(
+                    Update,
+                    exit_benchmark_on_escape.before(GameSet::InputGather),
+                );
+            }
         }
 
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -116,6 +124,13 @@ impl Plugin for GamePlugin {
             OnExit(GameMode::Playing),
             (on_exit_playing, cameras::configure_ui_camera_for_start_menu).chain(),
         );
+    }
+}
+
+/// 性能测试仍允许随时按 ESC 退出，避免固定输入的测试窗口困住用户。
+fn exit_benchmark_on_escape(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+    if keys.just_pressed(KeyCode::Escape) {
+        exit.write(AppExit::Success);
     }
 }
 
@@ -195,6 +210,22 @@ fn apply_launch_load_save_when_ready(
 #[cfg(test)]
 mod launch_tests {
     use super::*;
+
+    /// ESC 直接结束基准进程，不依赖被固定的玩法输入或暂停菜单。
+    #[test]
+    fn benchmark_escape_exits_without_gameplay_input() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<AppExit>()
+            .add_systems(Update, exit_benchmark_on_escape);
+        app.update();
+        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert_eq!(app.world().resource::<Messages<AppExit>>().len(), 1);
+    }
 
     /// 自定义集合在存储就绪后进入列表，之后用户返回主菜单不会被再次拉回。
     #[test]

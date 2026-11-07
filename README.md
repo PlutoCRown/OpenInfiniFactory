@@ -115,6 +115,7 @@ cargo run --bin oif-debug-http
 |------|------|
 | `--debug-http` | 游戏内嵌 HTTP 调试，监听 `127.0.0.1:8765` |
 | `--debug-http=PORT` / `--debug-http-port PORT` | 同上，指定端口 |
+| `--benchmark-render` | 性能测量时保持连续更新，排除窗口失焦后的后台限帧；普通启动保持后台节能策略 |
 | `--load-save=PATH` | 启动后直接加载存档并进入世界（客户端与无头均可用；支持 Puzzle / Solution / Free） |
 | `--saves-dir=PATH` | 使用指定的存档集合目录，并直接打开该集合的存档列表；也支持 `--saves-dir PATH` |
 | `--config=PATH` | 独立指定配置文件；默认使用所选集合里的 `config.ron` |
@@ -171,6 +172,50 @@ cargo run --bin oif-debug-http -- --load-save=Important_Test --debug-http=8765
 |------|------|
 | `OPEN_INFINIFACTORY_ASSET_DIR` | 覆盖资源目录 |
 | `OPEN_INFINIFACTORY_SAVES_DIR` | 覆盖存档目录 |
+
+### 渲染性能基准
+
+`scripts/perf_baseline.py` 使用临时的标准 Free 存档，依次测量首页、空世界、8192 方块混合静态场景，以及带生成与验收的 4224 方块产线。默认请求 3840×2160 物理分辨率，并校验实际窗口尺寸；测试配置关闭垂直同步并让 3D 刷新跟随 UI，保持正常阴影、SSAO 和天空质量。
+
+```bash
+cargo build --bin oif
+python3 scripts/perf_baseline.py --binary target/debug/oif --output /tmp/oif-dev-4k.json
+
+cargo build --release --bin oif
+python3 scripts/perf_baseline.py --binary target/release/oif --label release --output /tmp/oif-release-4k.json
+
+# 1080p 对照；非高 DPI 屏幕可显式传 --scale-factor=1
+python3 scripts/perf_baseline.py --width 1920 --height 1080 --output /tmp/oif-dev-1080p.json
+
+# 活塞专项：256 个独立活塞持续伸缩，64 对活塞交替推动 16 格焊接材料
+python3 scripts/perf_baseline.py --suite=pistons --binary target/release/oif --label release --output /tmp/oif-pistons-4k.json
+
+# 只测空世界，分别关闭 TAA、泛光做成本归因；可与 --profile=no_sky 或 no_ssao 组合
+python3 scripts/perf_baseline.py --case empty --disable-taa --output /tmp/oif-empty-no-taa.json
+python3 scripts/perf_baseline.py --case empty --disable-bloom --output /tmp/oif-empty-no-bloom.json
+python3 scripts/perf_baseline.py --case empty --disable-taa --disable-bloom --profile=no_sky --output /tmp/oif-empty-effects-off.json
+```
+
+`--case NAME` 可重复，未指定时仍测完整套件，并按套件原定顺序执行。渲染套件接受 `home`、`empty`、`many_static`、`many_simulated`；活塞套件接受 `pistons_independent_256`、`pistons_welded_128x16`。不属于所选套件的名称会直接报错，例如 `--case empty --case many_static` 只测这两组，不测首页。
+
+`--disable-taa` 和 `--disable-bloom` 分别转发 `--benchmark-no-taa`、`--benchmark-no-bloom`；游戏仅在同时传入 `--benchmark-render` 时应用这两个开关，普通启动不会受影响。结果 JSON 明确保存 `selected_cases`、`render_overrides` 和 `quality_mode`：默认正常全画质为 `full_quality`，关闭效果或采用其它画质 profile 的归因测试为 `attribution`，比较时应使用同一组开关。
+
+默认 `--suite=render` 保留上述四组场景。`--suite=pistons` 使用两个相同远景相机的标准 Free 存档：一组有 256 个独立活塞；另一组有 64 对对向活塞，共 128 个，每对交替推动一条由相邻生成器同回合生成并自动焊接的 16 格材料。各工位通过生成器、传送带、传感器和电线构成四回合周期脉冲；两个方向错开两回合，材料条持续来回移动。材料条只在开始时生成，脉冲材料送入验收器后清除。焊接材料不是预先放置的工厂平台。
+
+活塞专项在计时前完整单步八回合，核对两周期的全部活塞伸缩；对向组在第 1、5 回合向东推，第 3、7 回合向西推，偶数回合全部收回，并检查材料结构实际包含 16 块且存在焊缝。随后连续模拟并预热，采样至少覆盖一个真实脉冲周期，避免把停止工作的活塞计作压力负载。JSON 同时记录实际存档方块总数及种类计数、运行时方块/实体数、采样前后回合数，以及功能校验结果。可用 `--screenshots=/tmp/oif-piston-images` 在各组计时结束后保存窗口截图。
+
+脚本自动添加 `--benchmark-render`，固定测试视角并保持连续更新；测试不置顶、不捕获鼠标，按 ESC 可立即退出。每个帧采样还会核对玩家位置与存档固定视点一致，位置漂移则报错并丢弃该组结果。脚本只操作本轮启动的测试进程和临时存档，不修改普通存档或个人配置。`--profile=cpu` 是关闭天空、阴影和 SSAO 的归因对照，不作为正常画质的性能结果。JSON 保存每次原始采样、实际分辨率、帧时间、主线程阶段和模拟回合耗时；报告使用稳定预热后的采样中位数。
+
+同时修改模型时可用 `--assets=固定的资源目录` 让前后构建使用同一份模型和贴图。macOS/Linux 的 `--reject-background-work` 会等待并行的 Blender 烘焙或 Rust 编译结束，受干扰的场景重新预热和采样。`--screenshots=目录` 在计时结束后保存真实窗口，供核对场景与画面。
+
+活塞与结构算法另用无头压力测试，排除 GPU、窗口和输入干扰：
+
+```bash
+cargo build --bin oif-debug-http
+python3 scripts/perf_simulation.py --binary target/debug/oif-debug-http --sizes 32 128 512 --output /tmp/oif-simulation.json
+```
+
+它比较独立多活塞、单活塞推大焊接载荷、同样生成但不推动的对照、独立结构连续推挤、远处有告示附着的推挤链，以及串联活塞。每种规模先核验真实运动与结构大小，再分别记录加载、启动、动作首回合和后续回合；`--binary` 可重复传入两个构建做对照。
 
 ### 多平台打包
 

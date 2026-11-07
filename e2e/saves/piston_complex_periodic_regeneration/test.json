@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "name": "11 活塞：64组重复生成焊接材料不串号",
+  "description": "64组独立材料脉冲驱动活塞，每4回合新生成一条16格焊接材料并推入验收器。第1、5、9、13回合必须全部64杆伸出，随后全部收回；后续材料身份不能与变形图逻辑头混淆。",
+  "checkpoints": [
+    {
+      "turn": 1,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 1
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 1
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 0
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 1
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 1
+        }
+      ]
+    },
+    {
+      "turn": 5,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 2
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 6,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 0
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 2
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 9,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 3
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 3
+        }
+      ]
+    },
+    {
+      "turn": 10,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 0
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 3
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 3
+        }
+      ]
+    },
+    {
+      "turn": 13,
+      "queries": [
+        {
+          "endpoint": "/blocks?kind=PusherHead",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/blocks?kind=Pusher",
+          "path": "matched",
+          "equals": 64
+        },
+        {
+          "endpoint": "/block?x=2&y=2&z=0",
+          "path": "block.acceptor_count",
+          "equals": 4
+        },
+        {
+          "endpoint": "/block?x=51&y=2&z=140",
+          "path": "block.acceptor_count",
+          "equals": 4
+        }
+      ]
+    }
+  ]
+}

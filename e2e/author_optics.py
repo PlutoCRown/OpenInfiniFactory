@@ -283,6 +283,43 @@ def piston_moving_targets():
                ])
 
 
+def piston_periodic_regeneration_case():
+    """重复生成材料跨过旧逻辑头号域，检查全部活塞在后续周期仍能动作。"""
+    blocks = []
+    for row in range(8):
+        for column in range(8):
+            x, z = column * 7, row * 20
+            blocks.extend([
+                block("Pusher", x, 2, z, "East"), block("stone", x, 1, z),
+                block("Detector", x - 2, 2, z, "East"), block("stone", x - 2, 1, z),
+                block("Generator", x - 1, 2, z, settings={"period": 4, "offset": 1, "material": "material_1"}),
+                block("Conveyor", x - 1, 1, z, "North"), block("stone", x - 1, 0, z),
+                block("Goal", x - 1, 2, z - 1, settings={"material": "material_1"}),
+            ])
+            for step in range(3):
+                blocks.extend([block("Wire", x - step, 2, z + 1), block("stone", x - step, 1, z + 1)])
+            for offset in range(16):
+                zz = z + offset
+                blocks.extend([
+                    block("Generator", x + 1, 2, zz, settings={"period": 4, "offset": 1, "material": "material_1"}),
+                    block("Goal", x + 2, 2, zz, settings={"material": "material_1"}),
+                    block("stone", x + 1, 1, zz), block("stone", x + 2, 1, zz),
+                ])
+    checkpoints = []
+    for turn in (1, 2, 5, 6, 9, 10, 13):
+        active = turn % 4 == 1
+        checkpoints.append({"turn": turn, "queries": [
+            {"endpoint": "/blocks?kind=PusherHead", "path": "matched", "equals": 64 if active else 0},
+            {"endpoint": "/blocks?kind=Pusher", "path": "matched", "equals": 64},
+            {"endpoint": "/block?x=2&y=2&z=0", "path": "block.acceptor_count", "equals": (turn + 3) // 4},
+            {"endpoint": "/block?x=51&y=2&z=140", "path": "block.acceptor_count", "equals": (turn + 3) // 4},
+        ]})
+    write_case("piston_complex_periodic_regeneration", "11 活塞：64组重复生成焊接材料不串号",
+               "64组独立材料脉冲驱动活塞，每4回合新生成一条16格焊接材料并推入验收器。第1、5、9、13回合必须全部64杆伸出，随后全部收回；后续材料身份不能与变形图逻辑头混淆。",
+               blocks, checkpoints,
+               player={"x": 24.5, "y": 35.0, "z": 175.0, "yaw": 0.0, "pitch": -0.55, "flying": True})
+
+
 if __name__ == "__main__":
     drill_cases()
     laser_cases()
@@ -294,3 +331,4 @@ if __name__ == "__main__":
     piston_ring_cases()
     piston_reference_variants()
     piston_moving_targets()
+    piston_periodic_regeneration_case()

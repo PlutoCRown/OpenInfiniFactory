@@ -573,6 +573,10 @@ pub fn update_lifter_disk_glow(
     mut disks: Query<(&LifterDiskGlow, &mut MeshMaterial3d<StandardMaterial>)>,
     mut last: Local<(bool, u64)>,
 ) {
+    // 没有抬升器顶盘时不需要按回合扫描整个世界来解析方块身份。
+    if disks.is_empty() {
+        return;
+    }
     let active = simulation.is_active();
     let turn = simulation.turn;
     let (was_active, last_turn) = *last;

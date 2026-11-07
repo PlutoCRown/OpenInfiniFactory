@@ -99,11 +99,6 @@ pub(super) fn collect_gravity_support(
 
 /// 收集工厂连通成员，真实活塞头可作为连接桥
 pub(super) fn factory_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IVec3> {
-    let allowed: HashSet<IVec3> = world
-        .blocks
-        .iter()
-        .filter_map(|(pos, block)| block.kind.is_factory().then_some(*pos))
-        .collect();
     let mut structure = HashSet::new();
     let mut queue = VecDeque::from([start]);
     structure.insert(start);
@@ -124,7 +119,7 @@ pub(super) fn factory_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IV
                 }
                 for offset2 in signal_offsets() {
                     let beyond = neighbor + offset2;
-                    if structure.contains(&beyond) || !allowed.contains(&beyond) {
+                    if structure.contains(&beyond) || !world.is_factory_at(beyond) {
                         continue;
                     }
                     if !factory_faces_connect(world, neighbor, beyond) {
@@ -135,7 +130,7 @@ pub(super) fn factory_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IV
                 }
                 continue;
             }
-            if !allowed.contains(&neighbor) || !factory_faces_connect(world, pos, neighbor) {
+            if !world.is_factory_at(neighbor) || !factory_faces_connect(world, pos, neighbor) {
                 continue;
             }
             structure.insert(neighbor);

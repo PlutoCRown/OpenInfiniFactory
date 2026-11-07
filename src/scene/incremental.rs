@@ -338,19 +338,17 @@ pub fn collect_sim_refresh_positions(
         refresh.insert(to);
     }
 
-    // 装饰漆变化：材料格未动也要重建
-    let id_to_pos: HashMap<crate::game::blocks::BlockId, IVec3> = after
-        .blocks()
-        .iter()
-        .map(|(pos, block)| (block.id, *pos))
-        .collect();
-    for face in before
+    // 先找真正变色的材料；没有漆或漆没变时，不为整张世界创建身份映射。
+    let repainted: HashSet<_> = before
         .material_paints()
         .keys()
         .chain(after.material_paints().keys())
-    {
-        if before.material_paints().get(face) != after.material_paints().get(face) {
-            if let Some(&pos) = id_to_pos.get(&face.block) {
+        .filter(|face| before.material_paints().get(*face) != after.material_paints().get(*face))
+        .map(|face| face.block)
+        .collect();
+    if !repainted.is_empty() {
+        for (&pos, block) in after.blocks() {
+            if repainted.contains(&block.id) {
                 refresh.insert(pos);
             }
         }

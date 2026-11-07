@@ -1,9 +1,10 @@
 use super::{
-    BlockId, BlockKind, HashMap, HashSet, IVec3, MovementMark, MovementRule,
+    BlockId, BlockKind, HashMap, HashSet, IVec3, MovementGeometryCache, MovementMark, MovementRule,
     PUSHER_REVERSE_ENABLED, PusherActor, PusherAnimationKind, PusherState, PusherStateEntry,
     SimMovementMarkCtx, StructureId, StructureKind, StructureMove, StructureState, SuctionLinks,
-    WorldBlocks, can_translate_structure,
+    WorldBlocks, can_translate_structure, can_translate_structure_cached,
 };
+use std::borrow::Cow;
 
 pub(in crate::simulation) fn mark_structure_movement_phase(
     world: &mut WorldBlocks,
@@ -11,6 +12,25 @@ pub(in crate::simulation) fn mark_structure_movement_phase(
     structures: &mut StructureState,
     pusher_state: &mut PusherState,
     suction: &SuctionLinks,
+) -> (Vec<StructureMove>, ConveyorMarkDiag) {
+    mark_structure_movement_phase_with_cache(
+        world,
+        powered_devices,
+        structures,
+        pusher_state,
+        suction,
+        MovementGeometryCache::default(),
+    )
+}
+
+/// 标记期间独占几何缓存，提交任何世界变更前即销毁，测试可关闭以差分规则。
+pub(super) fn mark_structure_movement_phase_with_cache(
+    world: &mut WorldBlocks,
+    powered_devices: &HashSet<IVec3>,
+    structures: &mut StructureState,
+    pusher_state: &mut PusherState,
+    suction: &SuctionLinks,
+    mut geometry_cache: MovementGeometryCache,
 ) -> (Vec<StructureMove>, ConveyorMarkDiag) {
     world.sync_rotator_arrivals();
     structures.clear_turn_marks();
@@ -122,6 +142,8 @@ pub(in crate::simulation) fn mark_structure_movement_phase(
     }
     let mut motion_held: HashSet<IVec3> = HashSet::new();
     let mut succeeded_deform: HashSet<(StructureId, u32)> = HashSet::new();
+    let mut blocked_deform = HashSet::new();
+    let mut deform_readiness = HashMap::new();
     // 本回合欲伸出 / 欲收回的推杆体（共轴组校验用）
     let mut actuating_extend: HashSet<BlockId> = HashSet::new();
     let mut actuating_retract: HashSet<BlockId> = HashSet::new();
@@ -216,6 +238,9 @@ pub(in crate::simulation) fn mark_structure_movement_phase(
             claimed_heads: &mut claimed_heads,
             motion_held: &mut motion_held,
             succeeded_deform: &mut succeeded_deform,
+            blocked_deform: &mut blocked_deform,
+            deform_readiness: &mut deform_readiness,
+            geometry_cache: &mut geometry_cache,
             actuating_extend: &actuating_extend,
             actuating_retract: &actuating_retract,
         };
@@ -510,9 +535,7 @@ fn mark_pusher_movement(
             .structures
             .deform_action(ctx.world, pos, true)
             .is_some_and(|(seed, _, nodes)| {
-                ctx.structures
-                    .nodes_to_positions(ctx.world, seed, nodes)
-                    .is_empty()
+                !ctx.structures.nodes_have_positions(ctx.world, seed, nodes)
             })
             || lazy_anchored;
         if forward_physical_empty && !ctx.world.is_fragile_material_at(head) {
@@ -535,16 +558,20 @@ fn mark_pusher_movement(
                         MovementMark::Push,
                         ctx.suction,
                     ) {
-                        let mut heads = ctx.claimed_heads.clone();
-                        heads.remove(&head);
-                        if can_translate_structure(
+                        let mut heads = Cow::Borrowed(&*ctx.claimed_heads);
+                        if heads.contains(&head) {
+                            heads.to_mut().remove(&head);
+                        }
+                        if can_translate_structure_cached(
                             ctx.world,
                             movement.structure(),
                             offset,
                             ctx.structures,
                             ctx.suction,
                             &heads,
+                            ctx.geometry_cache,
                         ) {
+                            drop(heads);
                             ctx.claimed_heads.insert(head);
                             ctx.motion_held.extend(movement.structure().iter().copied());
                             for &p in movement.structure() {
@@ -556,7 +583,7 @@ fn mark_pusher_movement(
                                 ctx.structures.deform_action(ctx.world, pos, true)
                             {
                                 let node_ids: Vec<_> = nodes.to_vec();
-                                ctx.structures.held_blocks.extend(node_ids);
+                                ctx.structures.hold_nodes(node_ids);
                             }
                             if let StructureMove::Translate { actors, .. } = &mut movement {
                                 actors.push(PusherActor { id, pos, animation });
@@ -656,30 +683,42 @@ fn try_deform_action(
             );
         }
 
+        // 节点和运动占用在本标记阶段只增不减，已占用组不会因换演员而恢复。
+        if ctx.blocked_deform.contains(&(structure_id, group_idx)) {
+            continue;
+        }
         let nodes = {
             let structure = ctx.structures.get(structure_id)?;
             let group = structure.deform_groups.get(group_idx as usize)?;
             // 共轴组：actions 里列出的同伴本回合必须同样在伸/缩（与是否在 nodes 无关）。
             // 同组已成功后的其余 actor 走上方快速路径，不再重复扫描整组同伴。
-            let peers_ready = group.actions.iter().all(|(body, action_fwd)| {
-                if *body == id || *action_fwd != forward {
-                    return true;
-                }
-                if forward {
-                    ctx.actuating_extend.contains(body)
-                } else {
-                    ctx.actuating_retract.contains(body)
-                }
-            });
-            if !peers_ready {
+            let readiness = ctx
+                .deform_readiness
+                .entry((structure_id, group_idx, forward))
+                .or_insert_with(|| {
+                    super::DeformPeerReadiness::from_actions(
+                        &group.actions,
+                        forward,
+                        if forward {
+                            ctx.actuating_extend
+                        } else {
+                            ctx.actuating_retract
+                        },
+                    )
+                });
+            if !readiness.allows(id) {
+                continue;
+            }
+            if group
+                .nodes
+                .iter()
+                .any(|node| ctx.structures.node_is_held(*node))
+            {
+                ctx.blocked_deform.insert((structure_id, group_idx));
                 continue;
             }
             group.nodes.clone()
         };
-
-        if nodes.iter().any(|n| ctx.structures.held_blocks.contains(n)) {
-            continue;
-        }
 
         let subset = {
             let structure = ctx.structures.get(structure_id)?;
@@ -687,6 +726,7 @@ fn try_deform_action(
                 .nodes_to_positions(ctx.world, structure, &nodes)
         };
         if subset.iter().any(|p| ctx.motion_held.contains(p)) {
+            ctx.blocked_deform.insert((structure_id, group_idx));
             continue;
         }
 
@@ -719,7 +759,7 @@ fn try_deform_action(
                     ctx.claimed_heads.insert(head);
                 }
             }
-            ctx.structures.held_blocks.extend(nodes.iter().copied());
+            ctx.structures.hold_nodes(nodes.iter().copied());
             ctx.succeeded_deform.insert((structure_id, group_idx));
             return Some(
                 StructureMove::translate_by_pusher_actor(
@@ -739,28 +779,27 @@ fn try_deform_action(
         else {
             continue;
         };
-        let mut heads_for_check = ctx.claimed_heads.clone();
-        if let Some(body) = PusherState::body_at_extended_head(ctx.world, head) {
-            if expanded.contains(&body) {
-                heads_for_check.remove(&head);
-            }
+        let ignore_head = !claim_head
+            || expanded.contains(&head)
+            || PusherState::body_at_extended_head(ctx.world, head)
+                .is_some_and(|body| expanded.contains(&body));
+        // 新伸出头通常还没被登记，只有实际需要过滤已占头格时才复制集合。
+        let mut heads_for_check = Cow::Borrowed(&*ctx.claimed_heads);
+        if ignore_head && heads_for_check.contains(&head) {
+            heads_for_check.to_mut().remove(&head);
         }
-        if claim_head && expanded.contains(&head) {
-            heads_for_check.remove(&head);
-        }
-        if !claim_head {
-            heads_for_check.remove(&head);
-        }
-        if !can_translate_structure(
+        if !can_translate_structure_cached(
             ctx.world,
             &expanded,
             move_offset,
             ctx.structures,
             ctx.suction,
             &heads_for_check,
+            ctx.geometry_cache,
         ) {
             continue;
         }
+        drop(heads_for_check);
         if claim_head {
             if let Some(body) = PusherState::body_at_extended_head(ctx.world, head) {
                 if expanded.contains(&body) {
@@ -773,7 +812,7 @@ fn try_deform_action(
         }
 
         ctx.motion_held.extend(expanded.iter().copied());
-        ctx.structures.held_blocks.extend(nodes.iter().copied());
+        ctx.structures.hold_nodes(nodes.iter().copied());
         for &p in &expanded {
             if let Some(b) = ctx.world.blocks.get(&p) {
                 ctx.structures.held_blocks.insert(b.id);

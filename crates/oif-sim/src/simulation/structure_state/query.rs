@@ -1,5 +1,5 @@
 use super::{
-    BlockId, DeformSides, GridBounds, HashSet, IVec3, Structure, StructureId, StructureKind,
+    DeformNode, DeformSides, GridBounds, HashSet, IVec3, Structure, StructureId, StructureKind,
     StructureState, WorldBlocks, collect_gravity_support,
 };
 
@@ -38,10 +38,10 @@ impl StructureState {
         world: &WorldBlocks,
         pusher_pos: IVec3,
         forward: bool,
-    ) -> Option<(&Structure, u32, &[BlockId])> {
+    ) -> Option<(&Structure, u32, &[DeformNode])> {
         let (seed, indices) = self.deform_action_groups(world, pusher_pos, forward)?;
         let idx = *indices.first()?;
-        let nodes = seed.deform_groups.get(idx as usize)?.nodes.as_slice();
+        let nodes = seed.deform_groups.get(idx as usize)?.nodes.as_ref();
         Some((seed, idx, nodes))
     }
 
@@ -71,22 +71,63 @@ impl StructureState {
         &self,
         world: &WorldBlocks,
         structure: &Structure,
-        nodes: &[BlockId],
+        nodes: &[DeformNode],
     ) -> HashSet<IVec3> {
-        let mut out = HashSet::new();
-        for &node in nodes {
-            if structure.body_of_head.contains_key(&node) {
-                continue;
-            }
-            if let Some(pos) = structure
-                .positions
-                .iter()
-                .find(|p| world.blocks.get(p).is_some_and(|b| b.id == node))
-            {
-                out.insert(*pos);
+        nodes
+            .iter()
+            .filter_map(|node| {
+                let DeformNode::Block(id) = node else {
+                    return None;
+                };
+                let pos = *structure.positions_by_id.get(id)?;
+                world
+                    .blocks
+                    .get(&pos)
+                    .is_some_and(|block| block.id == *id)
+                    .then_some(pos)
+            })
+            .collect()
+    }
+
+    /// 仅判断候选是否带真实成员，首个命中即停止，避免构造整组格点。
+    pub(crate) fn nodes_have_positions(
+        &self,
+        world: &WorldBlocks,
+        structure: &Structure,
+        nodes: &[DeformNode],
+    ) -> bool {
+        nodes.iter().any(|node| {
+            let DeformNode::Block(id) = node else {
+                return false;
+            };
+            structure
+                .positions_by_id
+                .get(id)
+                .and_then(|pos| world.blocks.get(pos))
+                .is_some_and(|block| block.id == *id)
+        })
+    }
+
+    /// 分别检查真实方块与逻辑头是否已被本回合先手动作占用。
+    pub(crate) fn node_is_held(&self, node: DeformNode) -> bool {
+        match node {
+            DeformNode::Block(id) => self.held_blocks.contains(&id),
+            DeformNode::Head(body) => self.held_heads.contains(&body),
+        }
+    }
+
+    /// 将变形节点按类型登记，防止逻辑头误占用后来生成的材料身份。
+    pub(crate) fn hold_nodes(&mut self, nodes: impl IntoIterator<Item = DeformNode>) {
+        for node in nodes {
+            match node {
+                DeformNode::Block(id) => {
+                    self.held_blocks.insert(id);
+                }
+                DeformNode::Head(body) => {
+                    self.held_heads.insert(body);
+                }
             }
         }
-        out
     }
 
     pub fn get(&self, id: StructureId) -> Option<&Structure> {
@@ -241,6 +282,11 @@ impl StructureState {
             let Some(structure) = self.structures.get_mut(&id) else {
                 continue;
             };
+            for pos in structure.positions_by_id.values_mut() {
+                if positions.contains(pos) {
+                    *pos = target_of(*pos);
+                }
+            }
             structure.positions = structure
                 .positions
                 .iter()
@@ -295,6 +341,10 @@ impl StructureState {
             return;
         };
         structure.bounds = GridBounds::from_positions(&new_positions);
+        structure.positions_by_id = new_positions
+            .iter()
+            .filter_map(|pos| world.blocks.get(pos).map(|block| (block.id, *pos)))
+            .collect();
         structure.positions = new_positions;
         structure.gravity_support.clear();
         for pos in &structure.positions {

@@ -117,6 +117,7 @@ python3 -m unittest discover -s e2e -p 'test_*.py'
 | `piston_complex_mixed_vertical_ring` | 11 活塞：上下同向异种活塞闭环 |
 | `piston_complex_opposed_vertical_ring` | 11 活塞：对向竖直闭环局部变形 |
 | `piston_complex_parallel_idle_peer_drag` | 11 活塞：同向前列相连时拖动未通电同伴 |
+| `piston_complex_periodic_regeneration` | 11 活塞：64组重复生成焊接材料不串号 |
 | `piston_complex_perpendicular_three_bodies` | 11 活塞：三只垂直方向级联 |
 | `piston_complex_powered_same_facing_pair` | 11 活塞：接线双杆同步正推 |
 | `piston_complex_push_existing_head` | 11 活塞：对向后手推动已有活塞臂 |
@@ -136,3 +137,7 @@ python3 -m unittest discover -s e2e -p 'test_*.py'
 | `weld_pair_control` | 05 焊接：双焊点与单焊点对照 |
 | `wire_connected_pusher` | 07 电线活塞：连通供电并保持伸出 |
 | `wire_gap_pusher_idle` | 07 电线活塞：断线不能供电 |
+
+`piston_complex_periodic_regeneration` 会检查 64 组活塞在第 1、5、9、13 回合全部伸出，
+并在第 2、6、10 回合全部收回。每组每周期新生成一条 16 格焊接材料，专门覆盖
+后续材料身份不能与旧变形图逻辑头混淆的回归问题。

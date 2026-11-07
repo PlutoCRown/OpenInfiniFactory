@@ -1,5 +1,9 @@
+use bevy::anti_alias::taa::TemporalAntiAliasing;
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::ecs::system::SystemParam;
+use bevy::pbr::ScreenSpaceAmbientOcclusion;
+use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::PrimaryWindow;
@@ -90,9 +94,36 @@ pub struct DebugHttpPerfSnapshot<'w, 's> {
     sim_stats: Res<'w, SimulationStepStats>,
     block_entities: Query<'w, 's, Entity, With<BlockEntity>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    frame_receipts: Query<
+        'w,
+        's,
+        &'static crate::game::world::rendering::SceneFrameReady,
+        With<crate::game::cameras::GameplayCamera>,
+    >,
+    post_processing: Query<
+        'w,
+        's,
+        (
+            &'static Camera,
+            Has<ScreenSpaceAmbientOcclusion>,
+            Has<Bloom>,
+            Has<TemporalAntiAliasing>,
+            Has<DepthPrepass>,
+            Has<MotionVectorPrepass>,
+            Has<NormalPrepass>,
+        ),
+        With<crate::game::cameras::GameplayCamera>,
+    >,
 }
 
 impl<'w, 's> DebugHttpPerfSnapshot<'w, 's> {
+    /// 渲染资源存在后还要等本次场景的实际 GPU 回执，避免把清屏阶段当成加载完成。
+    fn gameplay_frame_is_ready(&self) -> bool {
+        self.frame_receipts
+            .single()
+            .is_ok_and(|frame| frame.is_ready())
+    }
+
     fn capture(
         &self,
         builder_mode: BuilderMode,
@@ -106,7 +137,7 @@ impl<'w, 's> DebugHttpPerfSnapshot<'w, 's> {
             .and_then(|fps| fps.smoothed())
             .unwrap_or(0.0);
         let window = self.windows.single().ok();
-        perf_stats_json(
+        let mut snapshot = perf_stats_json(
             fps,
             &self.perf,
             &self.sim_stats,
@@ -116,7 +147,25 @@ impl<'w, 's> DebugHttpPerfSnapshot<'w, 's> {
             self.block_entities.iter().len(),
             player_pos,
             window,
-        )
+        );
+        // 记录实际组件状态，防止归因开关被忽略或无效通道仍残留而误判收益。
+        snapshot["post_processing"] = self
+            .post_processing
+            .single()
+            .ok()
+            .map(|(camera, ssao, bloom, taa, depth, motion, normal)| {
+                serde_json::json!({
+                    "camera_active": camera.is_active,
+                    "ssao": ssao,
+                    "bloom": bloom,
+                    "taa": taa,
+                    "depth_prepass": depth,
+                    "motion_prepass": motion,
+                    "normal_prepass": normal,
+                })
+            })
+            .unwrap_or(serde_json::Value::Null);
+        snapshot
     }
 }
 
@@ -238,7 +287,7 @@ pub(crate) fn poll_debug_http(
     let Some(bridge) = bridge else {
         return;
     };
-    let render_ready = playing.render_assets.is_some();
+    let render_ready = playing.render_assets.is_some() && perf_snapshot.gameplay_frame_is_ready();
     while let Ok(request) = bridge.receiver.lock().unwrap().try_recv() {
         let body = handle_embedded_debug_command(
             request.command,
@@ -304,8 +353,14 @@ fn handle_embedded_debug_command(
                 }
                 _ => return json_error("screenshot target must be `window` or `showcase`"),
             };
-            let path = std::env::temp_dir()
-                .join(format!("open-infinifactory-{normalized_target}-debug.png"));
+            let capture_id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "open-infinifactory-{normalized_target}-{}-{capture_id}.png",
+                std::process::id()
+            ));
             let path_text = path.to_string_lossy().into_owned();
             commands.spawn(screenshot).observe(save_to_disk(path));
             return json_ok(serde_json::json!({

@@ -65,8 +65,8 @@ pub fn sync_aim_focus(
                             let _ = write!(text, "{}{}", if *forward { '+' } else { '-' }, body.0);
                         }
                         text.push_str("] ->");
-                        for node in &group.nodes {
-                            let _ = write!(text, " #{}", node.0);
+                        for node in group.nodes.iter() {
+                            let _ = write!(text, " {node}");
                         }
                     }
                     Some(text)
