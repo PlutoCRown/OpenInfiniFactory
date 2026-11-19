@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# 打包 Web（wasm32 + WebGPU）到 dist/web；与桌面 Release 产物目录不冲突
+# 默认快速打包 Web，加 --optimized 启用完整 Rust 与 Wasm 优化。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/web"
-CARGO_BIN="${CARGO:-cargo}"
 FEATURES="${FEATURES:-webgpu}"
+# shellcheck source=package_common.sh
+source "$ROOT_DIR/scripts/package_common.sh"
+configure_package "$@"
 
 # trunk 常装在 ~/.cargo/bin，当前 shell PATH 可能没有
 resolve_trunk() {
@@ -43,12 +45,18 @@ echo "trunk: $("$TRUNK_BIN" --version)"
 echo "features: $FEATURES"
 echo "dist: $DIST_DIR"
 
-# Trunk.toml 已设 dist=dist/web；显式再传一次避免环境覆盖
-# 与 macOS/Linux Release 可并行：产物目录不同（dist/web vs dist/*.app），
-# 但若同时跑两个 cargo，会抢同一把 workspace 锁，排队即可，不会互相覆盖产物。
-"$TRUNK_BIN" build --release --no-default-features --features "$FEATURES" --dist "$DIST_DIR"
+# 显式选择 Cargo profile 和 Trunk release，避免环境变量意外启用耗时后处理。
+TRUNK_RELEASE=false
+if [[ "$BUILD_MODE" == optimized ]]; then
+  TRUNK_RELEASE=true
+  echo "wasm-opt: -O4"
+else
+  echo "wasm-opt: disabled (fast build)"
+fi
+"$TRUNK_BIN" build --release="$TRUNK_RELEASE" --cargo-profile "$BUILD_PROFILE" \
+  --locked --no-default-features --features "$FEATURES" --dist "$DIST_DIR"
 
 echo "---"
 du -sh "$DIST_DIR"/* 2>/dev/null | sort -hr | head -20
 echo "web package: $DIST_DIR"
-echo "serve: $TRUNK_BIN serve --release --no-default-features --features $FEATURES"
+echo "preview: python3 -m http.server 8080 --directory $DIST_DIR"

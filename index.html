@@ -23,6 +23,8 @@
   </head>
   <body>
     <link data-trunk rel="copy-dir" href="assets" />
-    <link data-trunk rel="rust" data-bin="oif" data-wasm-opt="0" />
+    <!-- wasm-opt 仅在 release 模式运行；额外参数匹配现代 Rust 的默认 Wasm 指令集。 -->
+    <link data-trunk rel="rust" data-bin="oif" data-wasm-opt="4"
+      data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int" />
   </body>
 </html>

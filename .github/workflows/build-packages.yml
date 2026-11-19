@@ -1,0 +1,244 @@
+# 仅手动触发各平台最优化打包，并将 Web 部署到 GitHub Pages。
+name: Build Optimized Packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: optimized-packages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows-x86_64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/powershell
+          sudo apt-get update
+          sudo apt-get install -y g++ pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: optimized-${{ matrix.platform }}
+
+      - name: Install Python for asset packaging
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow
+        if: runner.os == 'macOS'
+        run: python3 -m pip install Pillow
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          ./scripts/package_linux.sh --optimized
+          tar -czf dist/OpenInfiniFactory-linux-x86_64.tar.gz -C dist open-infinifactory-linux
+
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/package_macos_app.sh --optimized
+          ditto -c -k --sequesterRsrc --keepParent dist/OpenInfiniFactory.app dist/OpenInfiniFactory-macos-arm64.zip
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/package_windows.ps1 --optimized
+          Compress-Archive -Path dist/open-infinifactory-windows -DestinationPath dist/OpenInfiniFactory-windows-x86_64.zip
+
+      - name: Upload desktop package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenInfiniFactory-${{ matrix.platform }}
+          path: |
+            dist/OpenInfiniFactory-*.tar.gz
+            dist/OpenInfiniFactory-*.zip
+          if-no-files-found: error
+
+  android:
+    name: Android (arm64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'openinfinifactory' }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'release' }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'openinfinifactory' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: optimized-android-arm64
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Python for icons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow
+        run: python3 -m pip install Pillow
+
+      - name: Prepare APK signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+            python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+          Path("mobile/android/app/release.keystore").write_bytes(
+              base64.b64decode(os.environ["ANDROID_KEYSTORE_BASE64"])
+          )
+          PY
+          else
+            echo "::notice::No signing key secret configured; generating a temporary test signing key."
+            keytool -genkeypair -noprompt -storetype JKS \
+              -keystore mobile/android/app/release.keystore \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+              -keypass "$ANDROID_KEY_PASSWORD" -alias "$ANDROID_KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=OpenInfiniFactory CI Test"
+          fi
+
+      - name: Package Android
+        run: ./scripts/package_android.sh --optimized
+
+      - name: Upload Android package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenInfiniFactory-android-arm64
+          path: dist/android/OpenInfiniFactory.apk
+          if-no-files-found: error
+
+  web:
+    name: Web (WebGPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/powershell
+
+      - name: Install Rust (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: optimized-web
+
+      - name: Install trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      - name: Package Web
+        run: ./scripts/package_web.sh --optimized
+
+      - name: Upload Web package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenInfiniFactory-web
+          path: dist/web
+          if-no-files-found: error
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/web
+
+  deploy:
+    name: Deploy Web to GitHub Pages
+    needs: web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

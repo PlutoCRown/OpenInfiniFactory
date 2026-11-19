@@ -97,10 +97,18 @@ opt-level = 0
 opt-level = 0
 
 [profile.release]
-# 最高运行时优化
-# thin LTO + 多 codegen-units：兼顾运行性能与编译速度
+# 最优化发布包：完整跨 crate 优化，接受更长的编译与链接时间。
 opt-level = 3
-lto = "thin"
-codegen-units = 16
+lto = "fat"
+codegen-units = 1
+incremental = false
 panic = "abort"
 strip = "debuginfo"
+
+# 本地快速打包：独立缓存、轻优化与增量编译，不继承 dev 的逐包高优化。
+[profile.package-fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 256
+incremental = true

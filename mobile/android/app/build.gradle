@@ -2,6 +2,17 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+// 将玩家资源复制到独立打包目录，排除作者测试产生的关卡方案。
+def packagedGameAssets = layout.buildDirectory.dir('generated/gameAssets')
+def prepareGameAssets = tasks.register('prepareGameAssets', Exec) {
+    inputs.dir('../../../assets')
+    inputs.file('../../../scripts/package_assets.py')
+    outputs.dir(packagedGameAssets)
+    commandLine(System.getenv('PYTHON') ?: (System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3'),
+        file('../../../scripts/package_assets.py').absolutePath, 'copy',
+        file('../../../assets').absolutePath, packagedGameAssets.get().asFile.absolutePath)
+}
+
 android {
     namespace 'dev.openinfinifactory.prototype'
     compileSdk 34
@@ -19,9 +30,9 @@ android {
     signingConfigs {
         release {
             storeFile file('release.keystore')
-            storePassword 'openinfinifactory'
-            keyAlias 'release'
-            keyPassword 'openinfinifactory'
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: 'openinfinifactory'
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'release'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: 'openinfinifactory'
         }
     }
     buildTypes {
@@ -39,9 +50,14 @@ android {
     }
     sourceSets {
         main {
-            assets.srcDirs += files('../../../assets')
+            assets.srcDir(files(packagedGameAssets).builtBy(prepareGameAssets))
         }
     }
+}
+
+// 所有 APK 构建入口都先准备过滤后的资源，包含直接从 Android Studio 构建。
+tasks.named('preBuild').configure {
+    dependsOn(prepareGameAssets)
 }
 
 dependencies {

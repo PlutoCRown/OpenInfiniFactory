@@ -219,15 +219,46 @@ python3 scripts/perf_simulation.py --binary target/debug/oif-debug-http --sizes 
 
 ### 多平台打包
 
-产物输出至 `dist/`。`src/shared/platform.rs` 统一资源与存档路径解析（见上方环境变量）。
+所有平台打包脚本默认使用**快速构建**；加 `--optimized` 使用**最优化构建**，也可用 `--fast` 显式选择快速构建。`--help` 查看用法，未知参数或同时指定两种模式会报错。
 
-| 平台 | 脚本 |
-|------|------|
-| macOS | `scripts/package_macos_app.sh` |
-| Linux | `scripts/package_linux.sh` |
-| Windows | `scripts/package_windows.ps1` |
-| Android | `scripts/package_android.sh`（[环境准备](docs/android-build.md)） |
-| Web | `scripts/package_web.sh`（输出 `dist/web`；需 `~/.cargo/bin/trunk`） |
+| 平台 | 快速构建（默认） | 最优化构建 | 产物 |
+|------|------|------|------|
+| macOS | `./scripts/package_macos_app.sh` | `./scripts/package_macos_app.sh --optimized` | `dist/OpenInfiniFactory.app` |
+| Linux | `./scripts/package_linux.sh` | `./scripts/package_linux.sh --optimized` | `dist/open-infinifactory-linux/` |
+| Windows（PowerShell） | `./scripts/package_windows.ps1` | `./scripts/package_windows.ps1 --optimized` | `dist/open-infinifactory-windows/` |
+| Android | `./scripts/package_android.sh` | `./scripts/package_android.sh --optimized` | `dist/android/OpenInfiniFactory-dev.apk` / `OpenInfiniFactory.apk` |
+| Web | `./scripts/package_web.sh` | `./scripts/package_web.sh --optimized` | `dist/web/` |
+
+| 设置 | 快速构建：`package-fast` | 最优化构建：`release` |
+|------|------|------|
+| Rust 优化级别 | `1`，包含依赖与模拟核心 | `3` |
+| 链接时优化（LTO） | 关闭 | 完整优化（`fat`） |
+| 代码生成单元 | `256` | `1` |
+| 增量编译 | 开启 | 关闭 |
+| Web 后处理 | 跳过 `wasm-opt` | `wasm-opt -O4` |
+| Android APK | 可调试开发包 | 签名发布包 |
+
+两档均关闭调试断言、去除调试信息并使用 `panic=abort`。快速打包使用独立 Cargo profile，不受日常 `dev` 配置中逐包高优化的影响；首次仍需编译依赖，后续可复用增量缓存。`cargo run` 和 `cargo dev` 继续使用原有开发配置，`cargo build --release` 使用最优化配置。最优化设置增加编译时间和峰值内存，具体帧率收益仍需在目标设备上测量。
+
+桌面未指定目标时，两档的 Cargo 编译产物分别位于 `target/package-fast` 和 `target/release`；指定目标（包括 Web、Android）时位于 `target/<target>/<profile>`。同一平台的最终打包目录会被本次打包替换；Android 两种 APK 使用不同名称，可以并存。桌面脚本支持 `TARGET` / `CARGO_BUILD_TARGET` 和 `CARGO_TARGET_DIR`；跨平台目标仍需对应工具链与系统依赖，macOS `.app` 打包需要在 macOS 执行。Linux 的构建依赖参见 [Bevy 官方说明](https://docs.rs/crate/bevy/latest/source/docs/linux_dependencies.md)。`src/shared/platform.rs` 统一资源与存档路径解析（见上方环境变量）。
+
+Android 环境与签名准备见 [Android 构建](docs/android-build.md)。Web 需要 Rust 的 `wasm32-unknown-unknown` 目标与 Trunk，脚本会检查目标是否安装；Trunk 会按需准备 `wasm-bindgen` 和 `wasm-opt`。`index.html` 为 `wasm-opt` 显式启用现代 Rust 默认使用的 bulk-memory 与 nontrapping-fptoint 指令，避免优化器校验失败，见 [Rust Wasm 目标说明](https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html)。预览已构建网页可运行 `python3 -m http.server 8080 --directory dist/web`。直接运行 Trunk 时，快速模式使用 `trunk serve --release=false --cargo-profile package-fast --no-default-features --features webgpu`，最优化模式使用 `trunk serve --release --cargo-profile release --no-default-features --features webgpu`；`wasm-opt` 仅在 Trunk release 模式执行，参见 [Trunk 资源配置说明](https://trunk-rs.github.io/trunk/guide/assets/index.html)。
+
+### 云端构建
+
+[Build Optimized Packages](.github/workflows/build-packages.yml) **仅支持手动触发**，推送、PR 或定时任务都不会自动运行。在 GitHub 仓库的 Actions 中选择该工作流，点击 **Run workflow** 并选择构建分支。
+
+每次运行并行构建以下最优化产物，全部调用对应脚本的 `--optimized` 模式：
+
+| 平台 | 架构 | Actions 下载产物 |
+|------|------|------|
+| macOS | Apple Silicon ARM64 | `OpenInfiniFactory-macos-arm64`，内含 `.app` ZIP |
+| Windows | x86_64 | `OpenInfiniFactory-windows-x86_64`，内含程序与资源 ZIP |
+| Linux | x86_64 | `OpenInfiniFactory-linux-x86_64`，内含程序与资源 `.tar.gz` |
+| Android | ARM64 | `OpenInfiniFactory-android-arm64`，内含 APK |
+| Web | Wasm / WebGPU | `OpenInfiniFactory-web`，内含网页与资源 |
+
+Web 构建成功后会继续部署到 GitHub Pages，不必等待其他平台完成；仓库 Pages 应使用 GitHub Actions 作为部署来源，`github-pages` 环境需允许所选分支部署。工作流会准备各平台依赖并缓存 Cargo / Gradle。桌面包未配置应用签名或 macOS 公证；Android 可通过仓库 Secrets 使用固定签名密钥，未配置时生成临时测试密钥，详见 [Android 云构建签名](docs/android-build.md#云构建签名)。目前没有 iOS 打包工程，因此此次云构建覆盖已有的五个平台。
 
 ---
 

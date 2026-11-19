@@ -136,7 +136,7 @@ fn app_bundle_resource_path(exe_dir: &std::path::Path) -> PathBuf {
     exe_dir.join(ASSET_DIR_NAME)
 }
 
-/// 存档根目录。桌面优先 `./saves`；Android 使用 app 内部数据目录
+/// 存档根目录：发行桌面使用用户数据目录，开发和显式集合保留本地路径。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn saves_directory() -> &'static Path {
     SAVES_DIRECTORY.get_or_init(|| {
@@ -155,7 +155,12 @@ pub fn saves_directory() -> &'static Path {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// 发行版独立保存玩家数据，开发版继续使用仓库附近的存档集合。
 fn desktop_saves_directory() -> PathBuf {
+    if !cfg!(debug_assertions) {
+        return desktop_user_saves_directory(std::env::consts::OS, |name| std::env::var_os(name))
+            .expect("无法定位用户存档目录，请使用 --saves-dir 指定可写的持久化目录");
+    }
     let cwd_dir = PathBuf::from(SAVE_DIR);
     if cwd_dir.is_dir() {
         return cwd_dir.canonicalize().unwrap_or(cwd_dir);
@@ -173,6 +178,30 @@ fn desktop_saves_directory() -> PathBuf {
     }
 
     cwd_dir
+}
+
+/// 按桌面系统约定解析用户数据路径，参数化环境读取以验证各平台。
+#[cfg(not(target_arch = "wasm32"))]
+fn desktop_user_saves_directory(
+    os: &str,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let env_path = |name| {
+        lookup(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = || env_path("HOME").or_else(|| env_path("USERPROFILE"));
+    let base = match os {
+        "windows" => env_path("LOCALAPPDATA")
+            .or_else(|| env_path("APPDATA"))
+            .or_else(|| home().map(|path| path.join("AppData").join("Local"))),
+        "macos" => home().map(|path| path.join("Library").join("Application Support")),
+        _ => env_path("XDG_DATA_HOME")
+            .filter(|path| path.is_absolute())
+            .or_else(|| home().map(|path| path.join(".local").join("share"))),
+    }?;
+    Some(base.join("OpenInfiniFactory").join(SAVE_DIR))
 }
 
 /// 移动端沙盒存档根：Android 使用 app 内部数据目录，其他平台回退到桌面逻辑
@@ -195,5 +224,70 @@ fn mobile_saves_directory() -> PathBuf {
     #[cfg(not(target_os = "android"))]
     {
         desktop_saves_directory()
+    }
+}
+
+/// 验证发行版玩家存档始终脱离安装目录，各桌面平台使用各自用户目录。
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// 用独立环境快照解析路径，不更改进程环境或玩家存档。
+    fn resolve(os: &str, values: &[(&str, &str)]) -> Option<PathBuf> {
+        desktop_user_saves_directory(os, |name| {
+            values
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.into())
+        })
+    }
+
+    /// 桌面用户数据目录不依赖当前启动目录或程序安装目录。
+    #[test]
+    fn released_games_store_solutions_in_platform_user_directories() {
+        assert_eq!(
+            resolve("macos", &[("HOME", "/users/player")]),
+            Some(PathBuf::from(
+                "/users/player/Library/Application Support/OpenInfiniFactory/saves"
+            ))
+        );
+        assert_eq!(
+            resolve("windows", &[("LOCALAPPDATA", "/profile/local")]),
+            Some(PathBuf::from("/profile/local/OpenInfiniFactory/saves"))
+        );
+        assert_eq!(
+            resolve("windows", &[("USERPROFILE", "/profile")]),
+            Some(PathBuf::from(
+                "/profile/AppData/Local/OpenInfiniFactory/saves"
+            ))
+        );
+        assert_eq!(
+            resolve(
+                "linux",
+                &[("XDG_DATA_HOME", "/data/player"), ("HOME", "/users/player")]
+            ),
+            Some(PathBuf::from("/data/player/OpenInfiniFactory/saves"))
+        );
+        assert_eq!(
+            resolve(
+                "linux",
+                &[("XDG_DATA_HOME", "relative"), ("HOME", "/users/player")]
+            ),
+            Some(PathBuf::from(
+                "/users/player/.local/share/OpenInfiniFactory/saves"
+            ))
+        );
+        assert_eq!(resolve("macos", &[]), None);
+    }
+
+    /// 发行构建的默认入口确实使用用户目录，而不是仅提供未接入的路径函数。
+    #[test]
+    fn release_default_uses_the_user_data_resolver() {
+        if !cfg!(debug_assertions) {
+            let expected =
+                desktop_user_saves_directory(std::env::consts::OS, |name| std::env::var_os(name))
+                    .unwrap();
+            assert_eq!(desktop_saves_directory(), expected);
+        }
     }
 }

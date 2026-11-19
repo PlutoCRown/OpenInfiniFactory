@@ -7,3 +7,13 @@ no_default_features = true
 
 [serve]
 no_spa = true
+
+# 在暂存资源发布前剔除关卡测试方案，直接 trunk build/serve 也应用同一规则。
+[[hooks]]
+stage = "post_build"
+command = "python3"
+command_arguments = ["scripts/package_assets.py", "trunk"]
+
+[hooks.windows]
+command = "python"
+command_arguments = ["scripts/package_assets.py", "trunk"]
