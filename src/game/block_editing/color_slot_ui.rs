@@ -1,4 +1,4 @@
-//! 印花机/滚筒共用的单色图标选择槽与下拉
+//! 印花机/滚筒共用的图案选择槽与图标下拉
 
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
@@ -12,14 +12,14 @@ use crate::game::blocks::{BlockKind, PaintMaterialId, StampMaterialId};
 use crate::game::state::UiPanelId;
 use crate::game::world::rendering::BlockIconAssets;
 
-/// 颜色下拉槽位编号（印花机/滚筒面板各只有这一格）
+/// 图案下拉槽位编号（印花机/滚筒面板各只有这一格）
 pub const COLOR_SLOT: u8 = 0;
 
-/// 颜色选择格（与 Toggle 动作同实体）
+/// 图案选择格（与 Toggle 动作同实体）
 #[derive(Component, Clone, Copy)]
 pub struct ColorSelectSlot;
 
-/// 颜色选项悬浮列表
+/// 图案选项悬浮列表
 #[derive(Component, Clone, Copy)]
 pub struct ColorSelectList;
 
@@ -40,17 +40,17 @@ impl ColorSelectOption {
     }
 }
 
-/// 生成「颜色」标签行与图标开关
+/// 生成「图案」标签行与图标开关
 pub fn spawn_color_select_row<A: Component + Copy>(
     panel: &mut ChildSpawnerCommands,
     toggle_action: A,
 ) {
-    spawn_labeled_control_row(panel, "panel.color", 40.0, |row| {
+    spawn_labeled_control_row(panel, "panel.pattern", 40.0, |row| {
         spawn_material_icon_toggle(row, ColorSelectSlot, toggle_action);
     });
 }
 
-/// 生成颜色选项悬浮列表
+/// 生成图案选项悬浮列表
 pub fn spawn_color_select_list<A, Id>(
     root: &mut ChildSpawnerCommands,
     options: impl IntoIterator<Item = (Id, A)>,
@@ -63,7 +63,7 @@ pub fn spawn_color_select_list<A, Id>(
     spawn_material_icon_list(root, ColorSelectList, options, to_option, tooltip_of);
 }
 
-/// 同步颜色下拉显隐与槽位/选项图标
+/// 同步图案下拉显隐与槽位/选项图标
 pub(crate) fn update_color_select_dropdowns(
     mut deps: BlockPanelDropdownDeps,
     mut slots: Query<(Entity, &ColorSelectSlot, &Children)>,

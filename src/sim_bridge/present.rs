@@ -26,6 +26,8 @@ use oif_sim::simulation::core::TurnRunner;
 pub struct SimulationPresentationState {
     pub last_powered_wires: HashSet<IVec3>,
     pub last_powered_devices: HashSet<IVec3>,
+    /// 滚刷机的独立往返端点与排队动画。
+    pub roller_animations: crate::game::world::roller_animation::RollerAnimations,
 }
 
 /// 已提交的模拟回合：只携带表现所需的前态、输出与播放时长
@@ -145,6 +147,13 @@ pub fn present_simulation_turns(
             output.presentation_delay(PresentationPhase::TurnStart, committed.animation_duration);
         let after_motion =
             output.presentation_delay(PresentationPhase::AfterMotion, committed.animation_duration);
+        for &block_id in &output.roller_strokes {
+            deps.presentation.roller_animations.enqueue(
+                block_id,
+                committed.animation_duration,
+                after_motion,
+            );
+        }
         for &(from, to) in &output.weld_sparks {
             sounds.write(PlaySound {
                 sound: SoundId::Weld,

@@ -13,6 +13,7 @@ pub use present::{
 pub fn reset_simulation_presentation(presentation: &mut SimulationPresentationState) {
     presentation.last_powered_wires.clear();
     presentation.last_powered_devices.clear();
+    presentation.roller_animations = Default::default();
 }
 
 /// 模拟桥接插件：集中拥有回合资源、业务控制和表现提交的生命周期。

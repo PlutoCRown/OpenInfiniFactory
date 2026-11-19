@@ -3,6 +3,7 @@
 mod factory;
 mod materials;
 mod packs;
+mod roller;
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,6 +66,8 @@ pub struct WorldRenderAssets {
     /// 传送门立方体网格
     portal_cube_mesh: Handle<Mesh>,
     face_mark_materials: HashMap<PaintMaterialId, Handle<StandardMaterial>>,
+    /// 圆柱滚筒按所选图案换用的共享织物材质。
+    pub(crate) roller_pattern_materials: HashMap<PaintMaterialId, Handle<StandardMaterial>>,
     /// 告示牌正面展示用的方块 icon 材质（depth_bias = PAINT）
     sign_display_materials: HashMap<BlockKind, Handle<StandardMaterial>>,
     /// 灯面板未通电材质
@@ -279,7 +282,7 @@ impl WorldRenderAssets {
                 scene_face_occluders.insert(*kind);
             }
         }
-        let face_mark_materials = paint_catalog()
+        let face_mark_materials: HashMap<_, _> = paint_catalog()
             .iter()
             .map(|(id, def)| {
                 let textured = paint_registry
@@ -319,7 +322,13 @@ impl WorldRenderAssets {
         let sign_wood_preview_material =
             materials.add(materials::preview_model_material(sign_wood_source));
 
-        let factory_models = factory::load_factory_visuals(meshes, materials, images);
+        let mut factory_models = factory::load_factory_visuals(meshes, materials, images);
+        let roller_pattern_materials = roller::load_pattern_materials(
+            &mut factory_models,
+            &face_mark_materials,
+            materials,
+            meshes,
+        );
         let light_panel = factory::load_light_panel_mesh(meshes, materials, images);
 
         Self {
@@ -370,6 +379,7 @@ impl WorldRenderAssets {
             portal_material: Handle::default(),
             portal_cube_mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             face_mark_materials,
+            roller_pattern_materials,
             sign_display_materials: HashMap::new(),
             // 未通电：黑；通电：白 + 轻度自发光（须 lit，Bloom 阈值约 5）；bias 用默认 0
             light_panel_material: materials.add(StandardMaterial {

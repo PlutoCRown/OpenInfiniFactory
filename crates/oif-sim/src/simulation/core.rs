@@ -36,6 +36,8 @@ pub struct TurnOutput {
     pub turn: u64,
     pub animations: HashMap<IVec3, BlockMotion>,
     pub pusher_animations: HashMap<IVec3, PusherMotion>,
+    /// 本回合实际刷到有效材料面的滚刷机身份，供表现层播放一次行程。
+    pub roller_strokes: Vec<crate::blocks::BlockId>,
     pub powered_wires: HashSet<IVec3>,
     /// 本回合通电的用电器格（抬升器顶盘熄灭等）
     pub powered_devices: HashSet<IVec3>,
@@ -556,9 +558,11 @@ fn finish_turn(
         Vec::new()
     };
     // 漆/印花：挂起至 turn+1，等本回合移动动画播完再附着
-    if had_materials {
-        run_material_label_phase(world, pending_effects, turn + 1);
-    }
+    let roller_strokes = if had_materials {
+        run_material_label_phase(world, pending_effects, turn + 1)
+    } else {
+        Vec::new()
+    };
     if had_materials || world.material_count > 0 {
         structure_state.refresh_material_structures(world);
     }
@@ -589,6 +593,7 @@ fn finish_turn(
         turn,
         animations: std::mem::take(animations),
         pusher_animations: std::mem::take(pusher_animations),
+        roller_strokes,
         powered_wires,
         powered_devices,
         weld_sparks,

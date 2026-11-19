@@ -119,6 +119,7 @@ impl Plugin for WorldRenderingPlugin {
                     crate::scene::apply_pending_teleport_snaps,
                     crate::game::world::animation::scroll_conveyor_belts,
                     crate::game::world::animation::update_lifter_disk_glow,
+                    crate::game::world::roller_animation::animate_rollers,
                 )
                     .chain()
                     .in_set(GameSet::Animation),

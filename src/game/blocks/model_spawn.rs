@@ -293,6 +293,22 @@ fn spawn_factory_part(
     if let Some(icon_layer) = icon_layer {
         child.insert((icon_layer.clone(), BlockIconRenderEntity));
     }
+    // 滚刷滑臂、横轴与滚筒共享行程，工作圆柱与端面绕同一横轴旋转。
+    if !preview && icon_layer.is_none() && kind == crate::game::blocks::BlockKind::Roller {
+        if let Some(block_id) = block_id.filter(|id| !id.is_none()) {
+            let group = part.group.as_deref().unwrap_or_default();
+            if matches!(
+                group,
+                "Part_Signal" | "Part_Axle" | "Part_Brush" | "Part_BrushEnds"
+            ) {
+                child.insert(crate::game::world::roller_animation::RollerPart {
+                    block_id,
+                    rotates: matches!(group, "Part_Brush" | "Part_BrushEnds"),
+                    patterned: group == "Part_Brush",
+                });
+            }
+        }
+    }
     // 有阴影代理的种类：可见高模不进阴影 cascade（含放置预览）
     if icon_layer.is_none() && uses_shadow_proxy(kind) {
         child.insert(NotShadowCaster);

@@ -2,8 +2,8 @@ use glam::IVec3;
 use std::collections::HashSet;
 
 use crate::blocks::{
-    AcceptorId, BlockData, BlockKind, MaterialDestroyer, MaterialLabeler, MaterialProcessor,
-    SignalBehavior, stamp_def,
+    AcceptorId, BlockData, BlockId, BlockKind, MaterialDestroyer, MaterialLabeler,
+    MaterialProcessor, SignalBehavior, stamp_def,
 };
 use crate::world::direction::Facing;
 use crate::world::grid::{ConverterMode, GeneratorMode, MaterialFace, WorldBlocks};
@@ -206,19 +206,20 @@ pub(super) fn run_material_label_phase(
     world: &WorldBlocks,
     pending_effects: &mut super::pending::PendingTurnEffects,
     ready_turn: u64,
-) {
-    let labelers: Vec<(IVec3, Facing, MaterialLabeler)> = world
+) -> Vec<BlockId> {
+    let mut roller_strokes = Vec::new();
+    let labelers: Vec<(IVec3, BlockId, Facing, MaterialLabeler)> = world
         .blocks
         .iter()
         .filter_map(|(pos, block)| {
             block
                 .kind
                 .material_labeler(block.facing)
-                .map(|labeler| (*pos, block.facing, labeler))
+                .map(|labeler| (*pos, block.id, block.facing, labeler))
         })
         .collect();
 
-    for (pos, facing, labeler) in labelers {
+    for (pos, block_id, facing, labeler) in labelers {
         match labeler {
             MaterialLabeler::Roller { target } => {
                 let target_pos = pos + target;
@@ -238,6 +239,7 @@ pub(super) fn run_material_label_phase(
                 }
                 let paint = world.roller_settings(pos).paint;
                 pending_effects.mark_paint(face, paint, ready_turn);
+                roller_strokes.push(block_id);
             }
             MaterialLabeler::Stamper { .. } => {
                 let forward = facing.forward_ivec3();
@@ -271,6 +273,38 @@ pub(super) fn run_material_label_phase(
                 let stamp_id = world.stamper_settings(pos).stamp;
                 pending_effects.mark_stamp(pos, host.id, face_normal, stamp_id, ready_turn);
             }
+        }
+    }
+    roller_strokes
+}
+
+#[cfg(test)]
+mod roller_tests {
+    use super::*;
+    use crate::blocks::fallback_material_id;
+    use crate::simulation::pending::PendingTurnEffects;
+
+    /// 有效滚刷才产生动作事件，空格与工厂障碍不触发；四个朝向均按前方判断。
+    #[test]
+    fn roller_emits_strokes_only_for_valid_material_faces() {
+        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+            let mut world = WorldBlocks::default();
+            let pos = IVec3::new(0, 3, 0);
+            let front = pos + facing.forward_ivec3();
+            world.insert(pos, BlockData::new(BlockKind::Roller, facing));
+            let id = world.blocks[&pos].id;
+            let mut pending = PendingTurnEffects::default();
+            assert!(run_material_label_phase(&world, &mut pending, 2).is_empty());
+            world.insert(front, BlockData::new(BlockKind::Platform, facing));
+            assert!(run_material_label_phase(&world, &mut pending, 2).is_empty());
+            world.insert(
+                front,
+                BlockData::new(BlockKind::Material(fallback_material_id()), facing),
+            );
+            assert_eq!(run_material_label_phase(&world, &mut pending, 2), vec![id]);
+            // 同图案再次执行仍应产生下一次行程，而非只在颜色发生变化时播放。
+            assert_eq!(run_material_label_phase(&world, &mut pending, 3), vec![id]);
+            assert_eq!(pending.take_ready_paints(3).len(), 1);
         }
     }
 }
