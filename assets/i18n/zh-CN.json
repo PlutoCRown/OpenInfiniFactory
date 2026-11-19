@@ -246,6 +246,7 @@
   "generator.period": "周期：{period} 回合",
   "generator.title": "生成块",
   "goal.face_not_attachable": "材料该面无法附着",
+  "goal.preview_hint": "拖动旋转，点击可附着的侧面设置印花或漆面",
   "goal.title": "验收器设置",
   "input.modifier_alt": "Alt",
   "input.modifier_command": "Command",

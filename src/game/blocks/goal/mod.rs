@@ -9,6 +9,7 @@ use bevy::prelude::Color;
 
 pub static BLOCK: BlockImpl<GoalBlock> = BlockImpl(GoalBlock);
 
+mod preview;
 mod ui;
 
 impl PlaceableBlock for GoalBlock {

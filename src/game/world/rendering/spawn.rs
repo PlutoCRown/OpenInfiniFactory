@@ -185,7 +185,7 @@ fn spawn_selected_material_preview(
 }
 
 /// 按槽位把印花/漆挂到材料预览或验收幽灵上（像真实方块附着）
-fn spawn_goal_attachment_previews(
+pub(crate) fn spawn_goal_attachment_previews(
     parent: &mut ChildSpawnerCommands,
     assets: &WorldRenderAssets,
     stamps: [Option<crate::game::blocks::StampMaterialId>; 4],

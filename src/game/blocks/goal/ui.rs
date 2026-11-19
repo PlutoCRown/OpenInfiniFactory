@@ -5,6 +5,7 @@ use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
 
 use super::GoalBlock;
+use super::preview::{self, GoalFacePopup, GoalPreview, GoalPreviewImage, PREVIEW_ASPECT};
 
 use crate::game::block_editing::BlockPanelDropdownDeps;
 use crate::game::block_editing::OpenBlockPanelDropdown;
@@ -42,7 +43,7 @@ const PAINT_SLOT_BASE: u8 = 5;
 const ATTACHMENT_SLOT_COUNT: u8 = 4;
 
 /// 验收附着槽对应的世界法线（北→东→南→西，与预览一致）
-const ATTACHMENT_FACES: [IVec3; 4] = [
+pub(super) const ATTACHMENT_FACES: [IVec3; 4] = [
     IVec3::new(0, 0, -1),
     IVec3::X,
     IVec3::new(0, 0, 1),
@@ -125,6 +126,7 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
         PanelOptions::new(520.0, "goal.title").closable(),
         UiPanelBinding(UiPanelId::Goal),
         |panel| {
+            spawn_preview_panel(panel);
             spawn_row(panel, "panel.acceptor_id", |row| {
                 row.spawn((text("-", 18.0, Color::WHITE), GoalAcceptorIdText));
             });
@@ -132,26 +134,86 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
                 spawn_material_icon_toggle(row, GoalMaterialSlot, GoalAction::ToggleMaterial);
             });
             spawn_facing_radio_row(panel, GoalFacingRow, GoalAction::SetFacing);
-            spawn_row(panel, "panel.stamp", |row| {
-                for index in 0..ATTACHMENT_SLOT_COUNT {
-                    spawn_material_icon_toggle(
-                        row,
-                        GoalStampSlot(index),
-                        GoalAction::ToggleStamp(index),
-                    );
-                }
-            });
-            spawn_row(panel, "panel.paint", |row| {
-                for index in 0..ATTACHMENT_SLOT_COUNT {
-                    spawn_material_icon_toggle(
-                        row,
-                        GoalPaintSlot(index),
-                        GoalAction::TogglePaint(index),
-                    );
-                }
-            });
         },
     );
+}
+
+/// 在面板顶部挂载离屏画面和按面出现的附着选项。
+fn spawn_preview_panel(panel: &mut ChildSpawnerCommands) {
+    panel
+        .spawn((
+            ImageNode::default(),
+            Node {
+                width: Val::Percent(100.0),
+                aspect_ratio: Some(PREVIEW_ASPECT),
+                flex_shrink: 0.0,
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            Pickable::default(),
+            GoalPreviewImage,
+        ))
+        .with_children(|viewport| {
+            for index in 0..ATTACHMENT_SLOT_COUNT {
+                viewport
+                    .spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            display: Display::None,
+                            width: Val::Px(180.0),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                            column_gap: Val::Px(12.0),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.08, 0.105, 0.13, 0.98)),
+                        BorderColor::all(Color::srgb(0.31, 0.41, 0.47)),
+                        GoalFacePopup(index),
+                    ))
+                    .with_children(|popup| {
+                        spawn_attachment_column(popup, "panel.stamp", |column| {
+                            spawn_material_icon_toggle(
+                                column,
+                                GoalStampSlot(index),
+                                GoalAction::ToggleStamp(index),
+                            );
+                        });
+                        spawn_attachment_column(popup, "panel.paint", |column| {
+                            spawn_material_icon_toggle(
+                                column,
+                                GoalPaintSlot(index),
+                                GoalAction::TogglePaint(index),
+                            );
+                        });
+                    });
+            }
+        });
+    panel.spawn((
+        localized_text("goal.preview_hint", 12.0, Color::srgb(0.72, 0.78, 0.82)),
+        Pickable::IGNORE,
+    ));
+}
+
+/// 将浮层里的附着槽和对应说明垂直对齐。
+fn spawn_attachment_column(
+    popup: &mut ChildSpawnerCommands,
+    key: &'static str,
+    content: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    popup
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(4.0),
+            ..default()
+        })
+        .with_children(|column| {
+            column.spawn((localized_text(key, 12.0, Color::WHITE), Pickable::IGNORE));
+            content(column);
+        });
 }
 
 pub fn spawn_overlays(root: &mut ChildSpawnerCommands) {
@@ -191,18 +253,24 @@ pub fn spawn_overlays(root: &mut ChildSpawnerCommands) {
 }
 
 pub fn register(app: &mut App) {
-    app.add_observer(on_click).add_systems(
-        Update,
-        (
-            update_panel,
-            update_dropdown_overlays,
-            update_slot_icons,
-            sync_attachment_slot_blocked,
-            update_face_tooltip,
-        )
-            .chain()
-            .in_set(BlockPanelSystems),
-    );
+    app.init_resource::<GoalPreview>()
+        .add_observer(on_click)
+        .add_observer(preview::preview_pressed)
+        .add_observer(preview::preview_dragged)
+        .add_observer(preview::preview_clicked)
+        .add_systems(Update, preview::sync_preview.after(BlockPanelSystems))
+        .add_systems(
+            Update,
+            (
+                update_panel,
+                update_dropdown_overlays,
+                update_slot_icons,
+                sync_attachment_slot_blocked,
+                update_face_tooltip,
+            )
+                .chain()
+                .in_set(BlockPanelSystems),
+        );
 }
 
 inventory::submit! {
@@ -214,6 +282,7 @@ inventory::submit! {
     }
 }
 
+/// 将验收器设置的标签和值排在同一行。
 fn spawn_row(
     panel: &mut ChildSpawnerCommands,
     label_key: &'static str,
@@ -232,7 +301,7 @@ fn spawn_row(
             row.spawn((
                 localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
                 Node {
-                    width: Val::Px(110.0),
+                    width: Val::Px(144.0),
                     ..default()
                 },
             ));
@@ -275,11 +344,30 @@ fn spawn_face_tooltip(root: &mut ChildSpawnerCommands) {
 }
 
 /// 材料该面是否可挂印花/滚刷
-fn face_attachable(settings: &GoalSettings, index: u8) -> bool {
+pub(super) fn face_attachable(settings: &GoalSettings, index: u8) -> bool {
     let Some(face) = ATTACHMENT_FACES.get(index as usize).copied() else {
         return false;
     };
     BlockKind::Material(settings.material).material_face_connectable(settings.facing, face)
+}
+
+/// 相邻格的验收器属于同一验收结构，共用面位于结构内部。
+pub(super) fn face_is_internal(world: &WorldBlocks, pos: IVec3, normal: IVec3) -> bool {
+    world
+        .system_blocks()
+        .get(&(pos + normal))
+        .is_some_and(|block| block.kind.accepts_material())
+}
+
+/// 校验目标材料面以及结构邻接，预览和提交入口使用同一规则。
+pub(super) fn attachment_editable(
+    world: &WorldBlocks,
+    pos: IVec3,
+    settings: &GoalSettings,
+    index: u8,
+) -> bool {
+    face_attachable(settings, index)
+        && !face_is_internal(world, pos, ATTACHMENT_FACES[index as usize])
 }
 
 /// 清掉材料当前朝向下不可附着面上的印花/漆设定
@@ -352,7 +440,7 @@ fn on_click(
             true
         }
         GoalAction::ToggleStamp(index) => {
-            if !face_attachable(&settings, index) {
+            if !attachment_editable(&world.world, pos, &settings, index) {
                 return;
             }
             open_dropdown.toggle(UiPanelId::Goal, STAMP_SLOT_BASE + index);
@@ -362,7 +450,7 @@ fn on_click(
             let Some(index) = open_stamp_index(&open_dropdown) else {
                 return;
             };
-            if !face_attachable(&settings, index as u8) {
+            if !attachment_editable(&world.world, pos, &settings, index as u8) {
                 open_dropdown.close();
                 return;
             }
@@ -375,7 +463,7 @@ fn on_click(
             true
         }
         GoalAction::TogglePaint(index) => {
-            if !face_attachable(&settings, index) {
+            if !attachment_editable(&world.world, pos, &settings, index) {
                 return;
             }
             open_dropdown.toggle(UiPanelId::Goal, PAINT_SLOT_BASE + index);
@@ -385,7 +473,7 @@ fn on_click(
             let Some(index) = open_paint_index(&open_dropdown) else {
                 return;
             };
-            if !face_attachable(&settings, index as u8) {
+            if !attachment_editable(&world.world, pos, &settings, index as u8) {
                 open_dropdown.close();
                 return;
             }
@@ -711,7 +799,7 @@ fn sync_attachment_slot_blocked(
     }
 
     for (entity, slot, blocked) in &stamp_slots {
-        let should_block = !face_attachable(&settings, slot.0);
+        let should_block = !attachment_editable(&playing.world, pos, &settings, slot.0);
         if should_block != blocked.is_some() {
             if should_block {
                 commands.entity(entity).insert(MaterialIconSlotBlocked);
@@ -724,7 +812,7 @@ fn sync_attachment_slot_blocked(
         }
     }
     for (entity, slot, blocked) in &paint_slots {
-        let should_block = !face_attachable(&settings, slot.0);
+        let should_block = !attachment_editable(&playing.world, pos, &settings, slot.0);
         if should_block != blocked.is_some() {
             if should_block {
                 commands.entity(entity).insert(MaterialIconSlotBlocked);

@@ -246,6 +246,7 @@
   "generator.period": "Period: {period} turns",
   "generator.title": "Generation Block",
   "goal.face_not_attachable": "This face cannot hold attachments",
+  "goal.preview_hint": "Drag to rotate · Click an exposed side to edit its attachments",
   "goal.title": "Acceptance Settings",
   "input.modifier_alt": "Alt",
   "input.modifier_command": "Command",
