@@ -204,6 +204,14 @@ pub fn update_save_settings_ui(
             continue;
         }
         let next = match *marker {
+            SaveSettingsValueText::RenderStyle => {
+                use crate::shared::save::RenderStyle;
+                let label = match state.data.render_style {
+                    RenderStyle::Industrial => "save_settings.style_industrial",
+                    RenderStyle::Painterly => "save_settings.style_painterly",
+                };
+                format!("{} {}", i18n.t("save_settings.active_style"), i18n.t(label))
+            }
             SaveSettingsValueText::LightIntensity => format!(
                 "{:.0} lx  ·  0 – {:.0} lx",
                 state.data.light_intensity, MAX_LIGHT_INTENSITY
@@ -480,7 +488,16 @@ mod tests {
             is_final: true,
         });
         action(&mut app, SaveSettingsAction::Save);
+        action(
+            &mut app,
+            SaveSettingsAction::SetRenderStyle(crate::shared::save::RenderStyle::Painterly),
+        );
+        action(&mut app, SaveSettingsAction::Save);
         let saved = read_save_settings(&slot).unwrap();
+        assert_eq!(
+            saved.render_style,
+            crate::shared::save::RenderStyle::Painterly
+        );
         assert_eq!(saved.light_intensity, 7000.0);
         assert_eq!(saved.sky_preset, Some(SkyPreset::DeepSpace));
         assert_eq!(

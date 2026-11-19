@@ -324,6 +324,24 @@ struct SunMeta {
     /// Bevy 贴图天空盒亮度，默认 1000
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skybox_brightness: Option<f32>,
+    /// 显式选择的内置天空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sky_preset: Option<SkyPreset>,
+    /// 关卡使用的画面风格。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render_style: Option<RenderStyle>,
+}
+
+/// 可按关卡选择的内置全天球背景。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum SkyPreset {
+    #[default]
+    Clouds,
+    DeepSpace,
+    MilkyWay,
+    Nebula,
 }
 
 /// meta.json 里的环境光配置
@@ -335,6 +353,15 @@ struct AmbientMeta {
     brightness: Option<f32>,
 }
 
+/// 相机调色、环境光和远景雾共用的画面风格。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderStyle {
+    #[default]
+    Industrial,
+    Painterly,
+}
+
 /// 加载后解析好的谜题光照（缺省项已填默认值）
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct PuzzleLighting {
@@ -342,6 +369,8 @@ pub struct PuzzleLighting {
     pub illuminance: f32,
     pub color: Color,
     pub skybox_brightness: f32,
+    pub sky_preset: Option<SkyPreset>,
+    pub render_style: RenderStyle,
     pub ambient_color: Color,
     pub ambient_brightness: f32,
 }
@@ -353,6 +382,8 @@ impl Default for PuzzleLighting {
             illuminance: 9500.0,
             color: Color::srgb(1.0, 0.96, 0.88),
             skybox_brightness: 500.0,
+            sky_preset: None,
+            render_style: RenderStyle::Industrial,
             ambient_color: Color::srgb(0.90, 0.94, 1.0),
             ambient_brightness: 260.0,
         }
@@ -382,24 +413,7 @@ pub struct LoadedSave {
     pub hotbar: Option<SavedHotbar>,
     pub player: Option<PlayerSave>,
     pub solution_spawn: Option<PlayerSave>,
-    /// 显式选择的内置天空。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sky_preset: Option<SkyPreset>,
-}
-
-/// 可按关卡选择的内置全天球背景。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(u32)]
-pub enum SkyPreset {
-    #[default]
-    Clouds,
-    DeepSpace,
-    MilkyWay,
-    Nebula,
     pub factory_block_filter: Option<FactoryBlockFilter>,
     /// 谜题光照（来自 puzzle meta；solution 读所属 puzzle）
     pub lighting: PuzzleLighting,
 }
-    pub sky_preset: Option<SkyPreset>,
-            sky_preset: None,

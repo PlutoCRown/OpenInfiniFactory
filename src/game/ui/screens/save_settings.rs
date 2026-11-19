@@ -13,7 +13,7 @@ use crate::game::ui::components::{
 };
 use crate::game::ui::features::save_settings::types::SaveSettingsAction;
 use crate::game::ui::types::UiPanelBinding;
-use crate::shared::save::{PlayerSave, SaveSettingsData, SkyPreset};
+use crate::shared::save::{PlayerSave, RenderStyle, SaveSettingsData, SkyPreset};
 
 /// 光照滑条上限，覆盖室内到晴天直射日光的常用范围。
 pub const MAX_LIGHT_INTENSITY: f32 = 100_000.0;
@@ -44,6 +44,7 @@ pub struct SaveSettingsSkyboxPreview;
 /// 由草稿状态同步的短文案。
 #[derive(Component, Clone, Copy)]
 pub enum SaveSettingsValueText {
+    RenderStyle,
     LightIntensity,
     FilterMode,
     FilterHint,
@@ -113,6 +114,32 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                             text(i18n.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
                             Pickable::IGNORE,
                         ));
+                        section(content, "save_settings.render_style", |card| {
+                            card.spawn((
+                                text("", 11.0, HINT_COLOR),
+                                SaveSettingsValueText::RenderStyle,
+                                Pickable::IGNORE,
+                            ));
+                            card.spawn(Node {
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: Val::Px(8.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                action_button(
+                                    row,
+                                    SaveSettingsAction::SetRenderStyle(RenderStyle::Industrial),
+                                    "save_settings.style_industrial",
+                                    None,
+                                );
+                                action_button(
+                                    row,
+                                    SaveSettingsAction::SetRenderStyle(RenderStyle::Painterly),
+                                    "save_settings.style_painterly",
+                                    None,
+                                );
+                            });
+                        });
                         section(content, "save_settings.sky_presets", |card| {
                             card.spawn((
                                 text(i18n.t("save_settings.sky_presets_hint"), 11.0, HINT_COLOR),

@@ -22,6 +22,8 @@ pub(crate) mod shadow_proxy_material;
 mod skybox;
 pub(crate) mod spawn;
 mod ssao_background;
+mod style;
+pub(crate) use style::RenderStyleProfile;
 mod world_rebuild;
 
 pub use crate::game::world::render_assets::{EditPreviewKind, WorldRenderAssets};

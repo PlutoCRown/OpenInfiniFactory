@@ -2,6 +2,7 @@
 
 use super::components::GameplayScene;
 use super::procedural_sky::ProceduralSky;
+use super::style::RenderStyleProfile;
 use crate::game::cameras::GameplayCamera;
 use crate::shared::config::GameConfig;
 use crate::shared::save::PuzzleLighting;
@@ -12,6 +13,7 @@ use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
+use bevy::render::view::ColorGrading;
 
 /// 贴图天空亮度为零时使用统一默认值。
 pub(super) fn image_skybox_brightness(lighting: &PuzzleLighting) -> f32 {
@@ -40,7 +42,8 @@ pub fn resolved_sun_direction(dir: Option<Vec3>) -> Vec3 {
 pub(crate) fn gameplay_ambient_light(lighting: &PuzzleLighting) -> AmbientLight {
     AmbientLight {
         color: lighting.ambient_color,
-        brightness: lighting.ambient_brightness * 0.65,
+        brightness: lighting.ambient_brightness
+            * RenderStyleProfile::resolve(lighting.render_style).ambient_scale,
         ..default()
     }
 }
@@ -121,7 +124,8 @@ fn specular_environment() -> Image {
 
 /// 环境反射跟随关卡补光，零补光时不额外抬亮暗面。
 fn sync_environment(env: &mut EnvironmentMapLight, lighting: &PuzzleLighting) {
-    env.intensity = lighting.ambient_brightness * 1.25;
+    env.intensity = lighting.ambient_brightness
+        * RenderStyleProfile::resolve(lighting.render_style).reflection_scale;
 }
 
 /// 把 PuzzleLighting 同步到平行光、环境光、贴图天空亮度与程序化天空
@@ -132,6 +136,7 @@ pub(super) fn sync_puzzle_lighting(
     mut skyboxes: Query<&mut Skybox, With<GameplayCamera>>,
     mut env_maps: Query<&mut EnvironmentMapLight, With<GameplayCamera>>,
     mut procedural_skies: Query<&mut ProceduralSky>,
+    mut grading: Query<&mut ColorGrading, With<GameplayCamera>>,
     mut ambients: Query<&mut AmbientLight, With<GameplayCamera>>,
 ) {
     if !lighting.is_changed() && !config.is_changed() {
@@ -152,6 +157,9 @@ pub(super) fn sync_puzzle_lighting(
     }
     for mut sky in &mut procedural_skies {
         sky.sun_dir = resolved_sun_direction(lighting.direction);
+    }
+    for mut grade in &mut grading {
+        *grade = RenderStyleProfile::resolve(lighting.render_style).grading;
     }
     for mut ambient in &mut ambients {
         *ambient = gameplay_ambient_light(&lighting);

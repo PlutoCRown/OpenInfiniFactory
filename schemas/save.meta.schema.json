@@ -175,6 +175,11 @@
             7500
           ]
         },
+        "render_style": {
+          "type": "string",
+          "enum": ["industrial", "painterly"],
+          "description": "关卡画面风格，分别调整调色、补光和远景雾。"
+        },
         "sky_preset": {
           "type": "string",
           "enum": ["clouds", "deep_space", "milky_way", "nebula"],

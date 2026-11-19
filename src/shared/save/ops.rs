@@ -295,10 +295,11 @@ pub fn save_solution(
 pub struct SaveSettingsData {
     pub light_direction: Option<Vec3>,
     pub light_intensity: f32,
+    pub sky_preset: Option<SkyPreset>,
+    pub render_style: RenderStyle,
     pub solution_spawn: Option<PlayerSave>,
     pub factory_block_filter: FactoryBlockFilter,
 }
-    pub sky_preset: Option<SkyPreset>,
 
 impl Default for SaveSettingsData {
     fn default() -> Self {
@@ -306,10 +307,11 @@ impl Default for SaveSettingsData {
         Self {
             light_direction: lighting.direction,
             light_intensity: lighting.illuminance,
+            sky_preset: lighting.sky_preset,
+            render_style: lighting.render_style,
             solution_spawn: None,
             factory_block_filter: FactoryBlockFilter::default(),
         }
-            sky_preset: lighting.sky_preset,
     }
 }
 
@@ -334,10 +336,11 @@ pub fn read_save_settings(slot: &SaveSlot) -> Option<SaveSettingsData> {
     Some(SaveSettingsData {
         light_direction: lighting.direction,
         light_intensity: lighting.illuminance,
+        sky_preset: lighting.sky_preset,
+        render_style: lighting.render_style,
         solution_spawn: settings_save.meta.solution_spawn,
         factory_block_filter: settings_save.meta.factory_block_filter.unwrap_or_default(),
     })
-        sky_preset: lighting.sky_preset,
 }
 
 /// 只写入存档设置，不改变方块数据和玩家脏状态。
@@ -348,13 +351,14 @@ pub fn write_save_settings(slot: &SaveSlot, settings: &SaveSettingsData) -> bool
     let mut sun = save.meta.sun.take().unwrap_or_default();
     sun.direction = settings.light_direction.map(|value| value.to_array());
     sun.illuminance = Some(settings.light_intensity.max(0.0));
+    sun.sky_preset = settings.sky_preset;
+    sun.render_style = Some(settings.render_style);
     save.meta.sun = Some(sun);
     if save.meta.kind == SaveMetaKind::Puzzle {
         save.meta.solution_spawn = settings.solution_spawn.clone();
         save.meta.factory_block_filter = Some(settings.factory_block_filter.clone());
     }
     save.meta.updated_at = Some(unix_now_secs());
-    sun.sky_preset = settings.sky_preset;
     let Ok(meta) = serde_json::to_string_pretty(&save.meta) else {
         return false;
     };

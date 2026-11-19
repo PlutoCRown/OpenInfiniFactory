@@ -150,6 +150,7 @@ pub fn dispatch_save_settings_actions(
         state.status.clear();
         state.status_error = false;
         match message.kind {
+            SaveSettingsAction::SetRenderStyle(style) => state.data.render_style = style,
             SaveSettingsAction::ApplySkyPreset(preset) => {
                 let (direction, intensity) = match preset {
                     SkyPreset::Clouds => (Vec3::new(-0.78, 0.94, 0.34), 9500.0),
@@ -304,6 +305,7 @@ pub fn dispatch_save_settings_actions(
                 lighting.direction = next.light_direction;
                 lighting.illuminance = next.light_intensity;
                 lighting.sky_preset = next.sky_preset;
+                lighting.render_style = next.render_style;
                 if state.edit_mode {
                     solution.solution_spawn = next.solution_spawn.clone();
                     solution.factory_block_filter = Some(next.factory_block_filter.clone());
