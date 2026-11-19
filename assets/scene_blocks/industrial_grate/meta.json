@@ -1,0 +1,5 @@
+{
+  "$schema": "../../../schemas/scene_block.meta.schema.json",
+  "id": "industrial_grate",
+  "collision": true
+}

@@ -13,8 +13,8 @@ use crate::game::ui::screens::{
     MAX_LIGHT_INTENSITY, SaveSettingsLightSlider, SaveSettingsNumberField,
 };
 use crate::shared::save::{
-    FactoryBlockFilterMode, PlayerSave, PuzzleLighting, SaveSettingsData, write_save_settings,
-    write_save_skybox,
+    FactoryBlockFilterMode, PlayerSave, PuzzleLighting, SaveSettingsData, SkyPreset,
+    write_save_settings, write_save_skybox,
 };
 use crate::shared::{persistent_storage, save_format::SKYBOX_FILE};
 
@@ -63,7 +63,9 @@ fn apply_numeric_fields(
     edit_mode: bool,
 ) -> Result<(), &'static str> {
     use SaveSettingsNumberField::*;
-    let mut direction = crate::game::world::rendering::resolved_sun_direction(data.light_direction);
+    let original_direction =
+        crate::game::world::rendering::resolved_sun_direction(data.light_direction);
+    let mut direction = original_direction;
     let mut spawn = data.solution_spawn.clone().unwrap_or(PlayerSave {
         x: 0.5,
         y: 2.78,
@@ -95,10 +97,14 @@ fn apply_numeric_fields(
             }
         }
     }
-    let direction = direction
-        .try_normalize()
-        .ok_or("save_settings.invalid_direction")?;
-    data.light_direction = Some(direction);
+    // 输入框显示到千分位，保存其它设置时保留未编辑方向的完整精度。
+    if !direction.abs_diff_eq(original_direction, 0.000_501) {
+        data.light_direction = Some(
+            direction
+                .try_normalize()
+                .ok_or("save_settings.invalid_direction")?,
+        );
+    }
     if edit_mode {
         data.solution_spawn = Some(spawn);
     }
@@ -107,6 +113,7 @@ fn apply_numeric_fields(
 
 /// 编辑、采集与文件选择只更新草稿，总保存成功后再同步游戏状态。
 pub fn dispatch_save_settings_actions(
+    mut commands: Commands,
     ui_context: UiContext,
     navigation: Res<UiNavigation>,
     mut actions: MessageReader<UiAction<SaveSettingsAction>>,
@@ -115,6 +122,13 @@ pub fn dispatch_save_settings_actions(
     mut lighting: ResMut<PuzzleLighting>,
     player: Query<(&FlyCamera, &Transform)>,
     mut inputs: Query<(&SaveSettingsNumberField, &mut EditableText)>,
+    slider: Query<
+        Entity,
+        (
+            With<SaveSettingsLightSlider>,
+            With<bevy::ui_widgets::SliderValue>,
+        ),
+    >,
 ) {
     let _scope = ui_context.enter();
     for message in actions.read() {
@@ -127,6 +141,8 @@ pub fn dispatch_save_settings_actions(
                 SaveSettingsAction::Save
                     | SaveSettingsAction::UploadSkybox
                     | SaveSettingsAction::ClearSkybox
+                    | SaveSettingsAction::ApplySkyPreset(_)
+                    | SaveSettingsAction::SetSkyBackground(_)
             )
         {
             continue;
@@ -134,6 +150,36 @@ pub fn dispatch_save_settings_actions(
         state.status.clear();
         state.status_error = false;
         match message.kind {
+            SaveSettingsAction::ApplySkyPreset(preset) => {
+                let (direction, intensity) = match preset {
+                    SkyPreset::Clouds => (Vec3::new(-0.78, 0.94, 0.34), 9500.0),
+                    SkyPreset::DeepSpace => (Vec3::new(-0.85, 0.42, 0.32), 2600.0),
+                    SkyPreset::MilkyWay => (Vec3::new(0.65, 0.52, 0.38), 4200.0),
+                    SkyPreset::Nebula => (Vec3::new(-0.48, 0.58, 0.71), 5200.0),
+                };
+                let direction = direction.normalize();
+                state.data.sky_preset = Some(preset);
+                state.data.light_direction = Some(direction);
+                state.data.light_intensity = intensity;
+                for (field, mut input) in &mut inputs {
+                    let value = match field {
+                        SaveSettingsNumberField::LightX => direction.x,
+                        SaveSettingsNumberField::LightY => direction.y,
+                        SaveSettingsNumberField::LightZ => direction.z,
+                        _ => continue,
+                    };
+                    input.clear();
+                    input.editor.set_text(&format!("{value:.3}"));
+                }
+                if let Ok(entity) = slider.single() {
+                    commands
+                        .entity(entity)
+                        .insert(bevy::ui_widgets::SliderValue(
+                            intensity / MAX_LIGHT_INTENSITY * 100.0,
+                        ));
+                }
+            }
+            SaveSettingsAction::SetSkyBackground(preset) => state.data.sky_preset = preset,
             SaveSettingsAction::CaptureLightDirection
             | SaveSettingsAction::CaptureSolutionSpawn => {
                 let Ok((camera, transform)) = player.single() else {
@@ -257,6 +303,7 @@ pub fn dispatch_save_settings_actions(
                 }
                 lighting.direction = next.light_direction;
                 lighting.illuminance = next.light_intensity;
+                lighting.sky_preset = next.sky_preset;
                 if state.edit_mode {
                     solution.solution_spawn = next.solution_spawn.clone();
                     solution.factory_block_filter = Some(next.factory_block_filter.clone());

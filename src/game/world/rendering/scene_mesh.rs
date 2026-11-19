@@ -158,9 +158,8 @@ pub(super) fn append_scene_cube_faces(
     ];
 
     for (face_index, (face_positions, normal)) in faces.into_iter().enumerate() {
-        if cull_occluded_faces
-            && scene_block_occludes(world, assets, pos + SCENE_FACE_NEIGHBOR[face_index])
-        {
+        let outside = pos + SCENE_FACE_NEIGHBOR[face_index];
+        if cull_occluded_faces && scene_block_occludes(world, assets, outside) {
             continue;
         }
         let base = positions.len() as u32;
@@ -173,15 +172,24 @@ pub(super) fn append_scene_cube_faces(
         }
         normals.extend_from_slice(&[normal; 4]);
         uvs.extend_from_slice(&face_uvs[face_index * 4..face_index * 4 + 4]);
-        for (side1, side2, corner) in SCENE_FACE_AO[face_index] {
-            let ao = scene_vertex_ao(
-                scene_block_occludes(world, assets, pos + side1),
-                scene_block_occludes(world, assets, pos + side2),
-                scene_block_occludes(world, assets, pos + corner),
-            );
+        // 只采样可见面外侧的邻格，避免平坦地面因同层方块相邻而无故变暗。
+        let corners = SCENE_FACE_AO[face_index].map(|(side1, side2, corner)| {
+            scene_vertex_ao(
+                scene_block_occludes(world, assets, outside + side1),
+                scene_block_occludes(world, assets, outside + side2),
+                scene_block_occludes(world, assets, outside + corner),
+            )
+        });
+        for ao in corners {
             colors.push([ao, ao, ao, 1.0]);
         }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        // 调整三角化方向，减少遮蔽过渡中突兀的对角线。
+        let triangles = if corners[0] + corners[2] > corners[1] + corners[3] {
+            [0, 1, 3, 1, 2, 3]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        };
+        indices.extend(triangles.map(|offset| base + offset));
     }
 }
 

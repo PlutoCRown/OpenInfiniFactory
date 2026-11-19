@@ -111,7 +111,7 @@
     },
     "ambient": {
       "$ref": "#/$defs/Ambient",
-      "description": "环境光。省略用默认（偏冷白，brightness 680）。"
+      "description": "环境光。省略用默认（偏冷白，brightness 260）。"
     },
     "sun_direction": {
       "type": "array",
@@ -131,7 +131,7 @@
       "properties": {
         "direction": {
           "type": "array",
-          "description": "光线前进方向（太阳 → 地面）。不必单位向量，加载时归一化。默认约 (-0.5, -0.7, -0.5) 量级（内置欧拉角）。",
+          "description": "从场景指向太阳的方向，日间 Y 分量为正。不必单位向量，加载时归一化。默认方向为 (-0.78, 0.94, 0.34)。",
           "minItems": 3,
           "maxItems": 3,
           "items": {
@@ -175,6 +175,11 @@
             7500
           ]
         },
+        "sky_preset": {
+          "type": "string",
+          "enum": ["clouds", "deep_space", "milky_way", "nebula"],
+          "description": "显式启用内置天空，优先于关卡附带的 skybox.png。"
+        },
         "skybox_brightness": {
           "type": "number",
           "minimum": 0,
@@ -190,7 +195,7 @@
         {
           "direction": [
             0.8,
-            -0.35,
+            0.35,
             0.1
           ],
           "illuminance": 6000,
@@ -215,7 +220,7 @@
         "brightness": {
           "type": "number",
           "minimum": 0,
-          "description": "环境光亮度。默认约 220。",
+          "description": "环境光亮度。默认为 260。",
           "examples": [
             680,
             200,

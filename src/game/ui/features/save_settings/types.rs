@@ -2,11 +2,13 @@ use bevy::prelude::*;
 use std::sync::{Arc, Mutex, mpsc::Receiver};
 
 use crate::game::blocks::BlockKind;
-use crate::shared::save::{SaveSettingsData, SaveSlot};
+use crate::shared::save::{SaveSettingsData, SaveSlot, SkyPreset};
 
 /// 存档设置表单的局部操作，只有 Save 会提交草稿。
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSettingsAction {
+    ApplySkyPreset(SkyPreset),
+    SetSkyBackground(Option<SkyPreset>),
     CaptureLightDirection,
     CaptureSolutionSpawn,
     ToggleFactoryFilterMode,

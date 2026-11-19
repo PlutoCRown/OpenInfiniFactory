@@ -2,6 +2,7 @@ mod inventory;
 mod menu;
 mod save_list;
 mod save_settings;
+pub(crate) use save_settings::SKY_PRESETS;
 mod settings;
 
 pub use inventory::{spawn_carried_label, spawn_hotbar, spawn_inventory_panel, spawn_item_tooltip};

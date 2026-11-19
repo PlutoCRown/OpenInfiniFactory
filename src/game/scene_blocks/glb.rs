@@ -405,10 +405,11 @@ fn bevy_image_from_gltf(
         RenderAssetUsages::default(),
     );
     bevy_image.sampler = ImageSampler::Descriptor(sampler_descriptor_from_gltf(sampler));
+    super::mipmaps::build_mip_chain(&mut bevy_image);
     Some(bevy_image)
 }
 
-/// 把 glTF sampler 的 mag/min/wrap 映射到 Bevy
+/// 保留 glTF 放大、缩小和环绕方式，旧方块贴图也可平滑切换 mip。
 fn sampler_descriptor_from_gltf(sampler: &gltf::texture::Sampler<'_>) -> ImageSamplerDescriptor {
     use gltf::texture::{MagFilter, MinFilter, WrappingMode};
 
@@ -417,7 +418,7 @@ fn sampler_descriptor_from_gltf(sampler: &gltf::texture::Sampler<'_>) -> ImageSa
         Some(MagFilter::Linear) | None => ImageFilterMode::Linear,
     };
     let (min_filter, mipmap_filter) = match sampler.min_filter() {
-        Some(MinFilter::Nearest) => (ImageFilterMode::Nearest, ImageFilterMode::Nearest),
+        Some(MinFilter::Nearest) => (ImageFilterMode::Nearest, ImageFilterMode::Linear),
         Some(MinFilter::Linear) => (ImageFilterMode::Linear, ImageFilterMode::Linear),
         Some(MinFilter::NearestMipmapNearest) => {
             (ImageFilterMode::Nearest, ImageFilterMode::Nearest)

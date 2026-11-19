@@ -309,7 +309,7 @@ struct SaveMeta {
 /// meta.json 里的平行光 / 天空盒亮度配置（各项均可选）
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct SunMeta {
-    /// 光线前进方向（太阳 → 地面）
+    /// 从场景指向太阳的方向，日间朝上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     direction: Option<[f32; 3]>,
     /// 照度（lux），默认约 9500
@@ -351,10 +351,10 @@ impl Default for PuzzleLighting {
         Self {
             direction: None,
             illuminance: 9500.0,
-            color: Color::srgb(1.0, 0.97, 0.92),
+            color: Color::srgb(1.0, 0.96, 0.88),
             skybox_brightness: 500.0,
             ambient_color: Color::srgb(0.90, 0.94, 1.0),
-            ambient_brightness: 340.0,
+            ambient_brightness: 260.0,
         }
     }
 }
@@ -382,7 +382,24 @@ pub struct LoadedSave {
     pub hotbar: Option<SavedHotbar>,
     pub player: Option<PlayerSave>,
     pub solution_spawn: Option<PlayerSave>,
+    /// 显式选择的内置天空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sky_preset: Option<SkyPreset>,
+}
+
+/// 可按关卡选择的内置全天球背景。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum SkyPreset {
+    #[default]
+    Clouds,
+    DeepSpace,
+    MilkyWay,
+    Nebula,
     pub factory_block_filter: Option<FactoryBlockFilter>,
     /// 谜题光照（来自 puzzle meta；solution 读所属 puzzle）
     pub lighting: PuzzleLighting,
 }
+    pub sky_preset: Option<SkyPreset>,
+            sky_preset: None,

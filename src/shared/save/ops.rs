@@ -298,6 +298,7 @@ pub struct SaveSettingsData {
     pub solution_spawn: Option<PlayerSave>,
     pub factory_block_filter: FactoryBlockFilter,
 }
+    pub sky_preset: Option<SkyPreset>,
 
 impl Default for SaveSettingsData {
     fn default() -> Self {
@@ -308,6 +309,7 @@ impl Default for SaveSettingsData {
             solution_spawn: None,
             factory_block_filter: FactoryBlockFilter::default(),
         }
+            sky_preset: lighting.sky_preset,
     }
 }
 
@@ -335,6 +337,7 @@ pub fn read_save_settings(slot: &SaveSlot) -> Option<SaveSettingsData> {
         solution_spawn: settings_save.meta.solution_spawn,
         factory_block_filter: settings_save.meta.factory_block_filter.unwrap_or_default(),
     })
+        sky_preset: lighting.sky_preset,
 }
 
 /// 只写入存档设置，不改变方块数据和玩家脏状态。
@@ -351,6 +354,7 @@ pub fn write_save_settings(slot: &SaveSlot, settings: &SaveSettingsData) -> bool
         save.meta.factory_block_filter = Some(settings.factory_block_filter.clone());
     }
     save.meta.updated_at = Some(unix_now_secs());
+    sun.sky_preset = settings.sky_preset;
     let Ok(meta) = serde_json::to_string_pretty(&save.meta) else {
         return false;
     };

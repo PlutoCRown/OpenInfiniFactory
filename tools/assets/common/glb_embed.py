@@ -13,6 +13,9 @@ def replace_glb_texture(
     new_png: bytes,
     out_path: Path,
     material_name: str | None = None,
+    *,
+    metallic: float | None = None,
+    roughness: float | None = None,
 ) -> None:
     """用 new_png 替换 glb 内嵌第一张图，写出到 out_path。"""
     data = glb_path.read_bytes()
@@ -31,21 +34,28 @@ def replace_glb_texture(
     bv = js["bufferViews"][bv_index]
     old_off = bv["byteOffset"]
     old_len = bv["byteLength"]
-    new_img = bytearray(new_png)
-    delta = len(new_img) - old_len
-    bv["byteLength"] = len(new_img)
+    old_span = (old_len + 3) & ~3
+    new_img = new_png + bytes((-len(new_png)) % 4)
+    delta = len(new_img) - old_span
+    bv["byteLength"] = len(new_png)
     for i, view in enumerate(js["bufferViews"]):
         if i == bv_index:
             continue
         off = view.get("byteOffset", 0)
         if off > old_off:
             view["byteOffset"] = off + delta
-    new_bin = old_bin[:old_off] + new_img + old_bin[old_off + old_len :]
+    new_bin = old_bin[:old_off] + new_img + old_bin[old_off + old_span :]
     while len(new_bin) % 4:
         new_bin += b"\x00"
     js["buffers"][0]["byteLength"] = len(new_bin)
-    if material_name is not None and js.get("materials"):
-        js["materials"][0]["name"] = material_name
+    if js.get("materials"):
+        material = js["materials"][0]
+        if material_name is not None:
+            material["name"] = material_name
+        if metallic is not None:
+            material["pbrMetallicRoughness"]["metallicFactor"] = metallic
+        if roughness is not None:
+            material["pbrMetallicRoughness"]["roughnessFactor"] = roughness
 
     json_bytes = json.dumps(js, separators=(",", ":")).encode("utf-8")
     while len(json_bytes) % 4:

@@ -1,6 +1,4 @@
-// 体积云：基于 Enscape Cube 的云层轮廓，使用固定颜色代替光照散射。
-// https://www.shadertoy.com/view/4dSBDt — ThomasSchander, CC BY-NC-SA 3.0
-// 天气图和体积噪声预生成；只沿观察光线采样密度。
+// 远平面上的分层天空。天气纹理仅用于远景，不参与场景照明。
 import bevy_render::view::View;
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
@@ -8,98 +6,130 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 struct SkyUniform {
     sun_dir: vec3<f32>,
     time: f32,
+    preset: u32,
 };
+
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> sky: SkyUniform;
-@group(0) @binding(2) var volume_noise: texture_3d<f32>;
-@group(0) @binding(3) var weather_noise: texture_2d<f32>;
-@group(0) @binding(4) var noise_sampler: sampler;
+@group(0) @binding(2) var weather: texture_2d<f32>;
+@group(0) @binding(3) var weather_sampler: sampler;
 
-// 球形云层的物理尺度，单位为米。
-const EARTH_RADIUS: f32 = 6300000.0;
-const CLOUD_BASE: f32 = 800.0;
-const CLOUD_DEPTH: f32 = 600.0;
-const VIEW_STEPS: u32 = 32u;
+// 沿视线穿过有厚度的云层，逐步累积散射颜色和剩余透射率。
+fn volume_clouds(dir: vec3<f32>, sunlight_view: f32, background: vec3<f32>) -> vec3<f32> {
+    let altitude = abs(dir.y);
+    if altitude < 0.13 {
+        return background;
+    }
 
-// 平滑体积纹理插值；显式 LOD 使动态步进分支无需隐式导数。
-fn noise(p: vec3<f32>) -> f32 {
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return textureSampleLevel(volume_noise, noise_sampler, (floor(p) + u + 0.5) / 32.0, 0.0).r;
+    let above = dir.y > 0.0;
+    let slope = dir.xz / max(altitude, 0.22);
+    let origin = slope * 0.22 + vec2<f32>(0.00014, 0.00008) * sky.time
+        + select(vec2<f32>(0.27, 0.63), vec2<f32>(0.80, 0.14), above);
+    let step_uv = slope * (0.16 / 8.0);
+    let optical_step = 1.55 / mix(0.68, 1.0, altitude);
+    let sun_shift = sky.sun_dir.xz * 0.047;
+    let base_light = vec3<f32>(0.26, 0.36, 0.53);
+    let sun_light = vec3<f32>(0.96, 0.96, 0.94)
+        + vec3<f32>(0.06, 0.035, 0.01) * sunlight_view;
+    var transmission = 1.0;
+    var scattered = vec3<f32>(0.0);
+
+    for (var i = 0u; i < 8u; i += 1u) {
+        let slice = (f32(i) + 0.5) / 8.0;
+        let height = select(1.0 - slice, slice, above);
+        let uv = origin + step_uv * (f32(i) + 0.5);
+        let broad = textureSampleLevel(weather, weather_sampler, uv, 0.0).r;
+        let vertical_profile = smoothstep(0.01, 0.34, height) * (1.0 - smoothstep(0.67, 1.0, height));
+        if broad > 0.34 {
+            let detail_uv = uv * 3.13 + vec2<f32>(height * 0.17, -height * 0.24);
+            let detail = textureSampleLevel(weather, weather_sampler, detail_uv, 0.0).r;
+            let shape = broad * 0.72 + detail * 0.28;
+            let density = smoothstep(0.455, 0.635, shape) * vertical_profile;
+            if density > 0.012 {
+                let toward_sun = textureSampleLevel(weather, weather_sampler, uv + sun_shift, 0.0).r;
+                let lit = clamp(0.20 + 0.56 * height + (broad - toward_sun) * 2.7, 0.0, 1.0);
+                let cloud_color = mix(base_light, sun_light, lit);
+                let absorbed = 1.0 - exp(-density * optical_step);
+                scattered += transmission * absorbed * cloud_color;
+                transmission *= 1.0 - absorbed;
+                if transmission < 0.025 {
+                    break;
+                }
+            }
+        }
+    }
+
+    let horizon_fade = smoothstep(0.13, 0.41, altitude);
+    return mix(background, scattered + transmission * background, horizon_fade);
 }
 
-// 三层旋转噪声供主体轮廓和细节侵蚀共用。
-fn fbm(p0: vec3<f32>) -> f32 {
-    let m = mat3x3<f32>(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
-    let p1 = m * p0 * 2.02;
-    let p2 = m * p1 * 2.03;
-    return 0.5 * noise(p0) + 0.25 * noise(p1) + 0.125 * noise(p2);
+// 稳定的格点随机值用于全天球星点，宽度随经线收敛调整。
+fn star_hash(cell: vec2<f32>) -> vec3<f32> {
+    let seed = fract(vec3<f32>(cell.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let mixed = seed + dot(seed, seed.yzx + vec3<f32>(33.33));
+    return fract((mixed.xxy + mixed.yzz) * mixed.zyx);
 }
 
-// 两种尺度共用周期天气纹理，保留云团与云间空隙。
-fn weather(p: vec2<f32>) -> f32 {
-    return textureSampleLevel(weather_noise, noise_sampler, p, 0.0).r;
+// 星点按视线方向固定，不随相机位置或天空动画移动。
+fn stars(uv: vec2<f32>, size: vec2<f32>, latitude_scale: f32, richness: f32) -> f32 {
+    let grid = uv * size;
+    let cell = floor(grid);
+    let random = star_hash(vec2<f32>(cell.x - floor(cell.x / size.x) * size.x, cell.y) + size);
+    let center = mix(vec2<f32>(0.22), vec2<f32>(0.78), random.xy);
+    let distance_to_star = length((fract(grid) - center) * vec2<f32>(max(0.35, latitude_scale), 1.0));
+    let visible = smoothstep(1.0 - richness, 1.0, random.z);
+    let radius = mix(0.035, 0.115, visible);
+    return (1.0 - smoothstep(radius * 0.25, radius, distance_to_star)) * visible;
 }
 
-// 避免从两个约 630 万的浮点数相减来计算云层高度。
-fn altitude(p: vec3<f32>) -> f32 {
-    let offset = dot(p, p) + 2.0 * EARTH_RADIUS * p.y;
-    return offset / (sqrt(EARTH_RADIUS * EARTH_RADIUS + offset) + EARTH_RADIUS);
+// 用同一张低分辨率天气纹理表现银河尘埃和星云的粗细结构。
+fn space_background(dir: vec3<f32>, preset: u32) -> vec3<f32> {
+    let axis = normalize(select(vec3<f32>(0.88, 0.44, 0.14), vec3<f32>(0.54, 0.77, 0.27), preset == 3u));
+    let east = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), axis));
+    let north = cross(axis, east);
+    let vertical = clamp(dot(dir, axis), -1.0, 1.0);
+    let uv = vec2<f32>(
+        atan2(dot(dir, north), dot(dir, east)) / 6.2831853 + 0.5,
+        asin(vertical) / 3.1415926 + 0.5
+    );
+    let latitude_scale = sqrt(max(0.0, 1.0 - vertical * vertical));
+    let bright = stars(uv, vec2<f32>(173.0, 86.0), latitude_scale, 0.055);
+    let faint = stars(uv, vec2<f32>(419.0, 208.0), latitude_scale, 0.049);
+    var background = vec3<f32>(0.0022, 0.0031, 0.0065);
+    if preset != 1u {
+        let noise_uv = uv * vec2<f32>(2.0, 0.72) + vec2<f32>(0.35, 0.21);
+        let dust = textureSampleLevel(weather, weather_sampler, noise_uv, 0.0).r;
+        let filament = textureSampleLevel(weather, weather_sampler, noise_uv * 4.0, 0.0).r;
+        let band = 1.0 - smoothstep(0.03, 0.35, abs(vertical + (dust - 0.50) * 0.28));
+        if preset == 2u {
+            background += vec3<f32>(0.14, 0.16, 0.27) * band * smoothstep(0.34, 0.70, dust * 0.68 + filament * 0.32);
+            background += vec3<f32>(0.25, 0.31, 0.45) * band * faint;
+        } else {
+            let clouds = smoothstep(0.32, 0.74, dust * 0.80 + filament * 0.20);
+            let edge = 1.0 - smoothstep(0.22, 0.72, abs(vertical + (filament - 0.5) * 0.35));
+            let tint = mix(vec3<f32>(0.07, 0.24, 0.34), vec3<f32>(0.35, 0.09, 0.25), smoothstep(0.34, 0.66, dust));
+            background += tint * clouds * edge * 0.76;
+        }
+    }
+    return background + vec3<f32>(0.63, 0.75, 0.98) * (bright * 0.83 + faint * 0.25);
 }
 
-// 天气、轮廓和侵蚀共同决定观察光线上的云密度。
-fn density(p0: vec3<f32>) -> f32 {
-    let h = (altitude(p0) - CLOUD_BASE) / CLOUD_DEPTH;
-    if h <= 0.0 || h >= 1.0 { return 0.0; }
-    var p = p0 + vec3<f32>(0.0, 0.0, sky.time * 10.3);
-    let large_weather = clamp((weather(-0.00005 * p.zx) - 0.18) * 5.0, 0.0, 2.0);
-    if large_weather < 0.001 { return 0.0; }
-    p.x += sky.time * 8.3;
-    var coverage = large_weather * max(0.0, weather(0.0002 * p.zx) - 0.36) / 0.64;
-    // 显式反向坡度，避免 reversed-edge smoothstep 的未定义行为。
-    coverage *= smoothstep(0.0, 0.5, h) * (1.0 - smoothstep(0.5, 1.0, h));
-    let shape = pow(max(coverage, 0.0), 0.3 + 1.5 * smoothstep(0.2, 0.5, h));
-    p.x += sky.time * 12.3;
-    var d = max(0.0, shape - 0.7 * fbm(p * 0.01));
-    if d <= 0.0 { return 0.0; }
-    // 细节跟随主体平移，独立的垂直演化降至原先的 1/20，减轻边缘蠕动。
-    p.y += sky.time * 0.76;
-    d = max(0.0, d - 0.2 * fbm(p * 0.05));
-    return large_weather * 0.12 * min(1.0, 5.0 * d);
-}
-
-// 从固定观测高度求云壳出口，使用稳定形式避免近地浮点消减。
-fn shell_distance(dir: vec3<f32>, height: f32) -> f32 {
-    let b = (EARTH_RADIUS + 3.0) * dir.y;
-    let c = (3.0 - height) * (2.0 * EARTH_RADIUS + 3.0 + height);
-    return -c / (b + sqrt(b * b - c));
-}
-
-// 半分辨率输出预乘云颜色与透射率，不读取场景光照或计算太阳散射。
+// 以角度重建背景，略去地平线附近频率过高的云层细节。
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let near = view.view_from_clip * vec4<f32>(in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 1.0, 1.0);
     let dir = normalize((view.world_from_view * vec4<f32>(near.xyz / near.w, 0.0)).xyz);
-    if dir.y <= 0.015 { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
-    let start = shell_distance(dir, CLOUD_BASE);
-    let end = shell_distance(dir, CLOUD_BASE + CLOUD_DEPTH);
-    let step = (end - start) / f32(VIEW_STEPS);
-    // 足量中点采样避免低分辨率重建放大规则抖动纹理。
-    var transmittance = 1.0;
-    var color = vec3<f32>(0.0);
-    for (var i = 0u; i < VIEW_STEPS; i += 1u) {
-        let p = vec3<f32>(0.0, 3.0, 0.0) + dir * (start + (f32(i) + 0.5) * step);
-        let d = density(p);
-        if d > 0.001 {
-            let h = clamp((altitude(p) - CLOUD_BASE) / CLOUD_DEPTH, 0.0, 1.0);
-            // 固定高度渐变保留云的层次，不计算灯光、阴影或高亮散射。
-            let cloud_color = mix(vec3<f32>(0.48, 0.54, 0.64), vec3<f32>(0.95), h);
-            let transmission = exp(-d * step);
-            color += transmittance * cloud_color * (1.0 - transmission);
-            transmittance *= transmission;
-            if transmittance < 0.01 { break; }
-        }
+    if sky.preset != 0u {
+        return vec4<f32>(space_background(dir, sky.preset), 1.0);
     }
-    let horizon = smoothstep(0.015, 0.06, dir.y);
-    return vec4<f32>(color * horizon, mix(1.0, transmittance, horizon));
+    let altitude = abs(dir.y);
+    let horizon = vec3<f32>(0.29, 0.53, 0.80);
+    let upper = vec3<f32>(0.037, 0.20, 0.58);
+    let lower = vec3<f32>(0.14, 0.36, 0.65);
+    var background = mix(horizon, select(lower, upper, dir.y >= 0.0), sqrt(altitude));
+    let mu = max(dot(sky.sun_dir, dir), 0.0);
+    background += vec3<f32>(0.14, 0.10, 0.048) * pow(mu, 12.0);
+    let sun = smoothstep(0.99968, 0.99987, mu);
+    background = mix(background, vec3<f32>(1.0, 0.89, 0.73), sun);
+    return vec4<f32>(volume_clouds(dir, mu, background), 1.0);
 }

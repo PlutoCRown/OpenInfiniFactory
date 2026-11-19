@@ -13,12 +13,20 @@ use crate::game::ui::components::{
 };
 use crate::game::ui::features::save_settings::types::SaveSettingsAction;
 use crate::game::ui::types::UiPanelBinding;
-use crate::shared::save::{PlayerSave, SaveSettingsData};
+use crate::shared::save::{PlayerSave, SaveSettingsData, SkyPreset};
 
 /// 光照滑条上限，覆盖室内到晴天直射日光的常用范围。
 pub const MAX_LIGHT_INTENSITY: f32 = 100_000.0;
 /// 表单说明文字的统一颜色。
 const HINT_COLOR: Color = Color::srgb(0.70, 0.75, 0.77);
+
+/// 为全套预设与独立背景选择共用显示名称。
+pub(crate) const SKY_PRESETS: [(SkyPreset, &str); 4] = [
+    (SkyPreset::Clouds, "save_settings.sky_clouds"),
+    (SkyPreset::DeepSpace, "save_settings.sky_deep_space"),
+    (SkyPreset::MilkyWay, "save_settings.sky_milky_way"),
+    (SkyPreset::Nebula, "save_settings.sky_nebula"),
+];
 
 /// 存档设置页挂载时使用的只读快照。
 #[derive(Clone)]
@@ -105,7 +113,15 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                             text(i18n.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
                             Pickable::IGNORE,
                         ));
+                        section(content, "save_settings.sky_presets", |card| {
+                            card.spawn((
+                                text(i18n.t("save_settings.sky_presets_hint"), 11.0, HINT_COLOR),
+                                Pickable::IGNORE,
+                            ));
+                            sky_buttons(card, true);
+                        });
                         section(content, "save_settings.skybox", |card| {
+                            sky_buttons(card, false);
                             card.spawn(Node {
                                 width: Val::Percent(100.0),
                                 flex_wrap: FlexWrap::Wrap,
@@ -392,7 +408,35 @@ fn section(
         });
 }
 
-/// 统一操作按钮，动态文案由表单状态更新。
+/// 显示整套预设或只调整天空的按钮。
+fn sky_buttons(card: &mut ChildSpawnerCommands, include_lighting: bool) {
+    card.spawn(Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: Val::Px(8.0),
+        row_gap: Val::Px(8.0),
+        ..default()
+    })
+    .with_children(|row| {
+        if !include_lighting {
+            action_button(
+                row,
+                SaveSettingsAction::SetSkyBackground(None),
+                "save_settings.sky_auto",
+                None,
+            );
+        }
+        for (preset, label) in SKY_PRESETS {
+            let action = if include_lighting {
+                SaveSettingsAction::ApplySkyPreset(preset)
+            } else {
+                SaveSettingsAction::SetSkyBackground(Some(preset))
+            };
+            action_button(row, action, label, None);
+        }
+    });
+}
+
+/// 创建表单动作按钮并绑定本地化文本。
 fn action_button(
     parent: &mut ChildSpawnerCommands,
     action: SaveSettingsAction,

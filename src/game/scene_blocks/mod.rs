@@ -3,6 +3,7 @@
 mod glb;
 mod load;
 mod meta;
+mod mipmaps;
 mod registry;
 
 #[cfg(all(feature = "native-tools", not(target_arch = "wasm32")))]
@@ -27,23 +28,30 @@ pub fn load_icon_png(
     )
 }
 
-/// 方块外观 texture.png：像素锐利 + 可重复（sRGB）
+/// 载入方块颜色贴图，近处保留像素边缘，远处采样缩小级别。
 pub fn load_block_texture_png(
     path: &std::path::Path,
     images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
 ) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
-    load_png_with_sampler(path, images, block_nearest_sampler("block_texture"), true)
+    let mut image = read_png(path, true)?;
+    mipmaps::build_mip_chain(&mut image);
+    image.sampler = bevy::image::ImageSampler::Descriptor(block_sampler("block_texture"));
+    Some(images.add(image))
 }
 
-/// 方块法线 normal.png：线性色域 + 像素锐利
+/// 载入线性法线贴图，缩小过滤以避免细节在远处闪烁。
 pub fn load_block_normal_png(
     path: &std::path::Path,
     images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
 ) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
-    load_png_with_sampler(path, images, block_nearest_sampler("block_normal"), false)
+    let mut image = read_png(path, false)?;
+    mipmaps::build_mip_chain(&mut image);
+    image.sampler = bevy::image::ImageSampler::Descriptor(block_sampler("block_normal"));
+    Some(images.add(image))
 }
 
-fn block_nearest_sampler(label: &str) -> bevy::image::ImageSamplerDescriptor {
+/// 世界贴图放大用最近点，缩小时在 mip 之间平滑过渡。
+fn block_sampler(label: &str) -> bevy::image::ImageSamplerDescriptor {
     use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
 
     ImageSamplerDescriptor {
@@ -53,22 +61,30 @@ fn block_nearest_sampler(label: &str) -> bevy::image::ImageSamplerDescriptor {
         address_mode_w: ImageAddressMode::Repeat,
         mag_filter: ImageFilterMode::Nearest,
         min_filter: ImageFilterMode::Nearest,
-        mipmap_filter: ImageFilterMode::Nearest,
+        mipmap_filter: ImageFilterMode::Linear,
         ..ImageSamplerDescriptor::default()
     }
 }
 
+/// 载入按 UI 采样的单级 PNG。
 fn load_png_with_sampler(
     path: &std::path::Path,
     images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
     sampler: bevy::image::ImageSamplerDescriptor,
     is_srgb: bool,
 ) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
+    let mut image = read_png(path, is_srgb)?;
+    image.sampler = bevy::image::ImageSampler::Descriptor(sampler);
+    Some(images.add(image))
+}
+
+/// 通过资源读取层统一解码不同平台上的 PNG。
+fn read_png(path: &std::path::Path, is_srgb: bool) -> Option<bevy::prelude::Image> {
     use bevy::asset::RenderAssetUsages;
     use bevy::prelude::*;
 
     let bytes = crate::shared::asset_io::read_bytes(path).ok()?;
-    let mut image = Image::from_buffer(
+    Image::from_buffer(
         &bytes,
         bevy::image::ImageType::Format(bevy::image::ImageFormat::Png),
         bevy::image::CompressedImageFormats::NONE,
@@ -76,7 +92,5 @@ fn load_png_with_sampler(
         bevy::image::ImageSampler::Default,
         RenderAssetUsages::default(),
     )
-    .ok()?;
-    image.sampler = bevy::image::ImageSampler::Descriptor(sampler);
-    Some(images.add(image))
+    .ok()
 }

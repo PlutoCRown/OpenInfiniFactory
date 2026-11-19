@@ -11,6 +11,7 @@ pub use types::{SaveSettingsSkyboxPreviewCache, SaveSettingsUiState};
 use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::components::position_slider_thumb;
 use crate::game::ui::core::runtime::UiNavigation;
+use crate::game::ui::screens::SKY_PRESETS;
 use crate::game::ui::screens::{
     MAX_LIGHT_INTENSITY, SaveSettingsBlockIcon, SaveSettingsFilterMark, SaveSettingsLightSlider,
     SaveSettingsSkyboxPreview, SaveSettingsSliderPart, SaveSettingsValueText,
@@ -113,6 +114,7 @@ pub fn update_save_settings_ui(
                         preview_cache.source = Some(bytes.clone());
                         preview_cache.handle = Some(images.add(image));
                         state.skybox_bytes = Some(bytes);
+                        state.data.sky_preset = None;
                         state.skybox_dirty = true;
                     }
                     _ => {
@@ -150,11 +152,13 @@ pub fn update_save_settings_ui(
             .map(|image| images.add(image))
         });
     }
-    if preview_cache.is_changed() || !added_preview.is_empty() {
+    if preview_cache.is_changed() || state.is_changed() || !added_preview.is_empty() {
         for mut image in &mut preview {
             *image = preview_cache
                 .handle
-                .clone()
+                .as_ref()
+                .filter(|_| state.data.sky_preset.is_none())
+                .cloned()
                 .map(ImageNode::new)
                 .unwrap_or(ImageNode {
                     color: Color::NONE,
@@ -222,7 +226,13 @@ pub fn update_save_settings_ui(
                 "save_settings.upload_skybox"
             }),
             SaveSettingsValueText::SkyboxEmpty => {
-                if state.skybox_bytes.is_none() {
+                if let Some(preset) = state.data.sky_preset {
+                    SKY_PRESETS
+                        .iter()
+                        .find(|(candidate, _)| *candidate == preset)
+                        .map(|(_, key)| i18n.t(key))
+                        .unwrap_or_default()
+                } else if state.skybox_bytes.is_none() {
                     i18n.t("save_settings.no_skybox")
                 } else {
                     String::new()
@@ -261,6 +271,8 @@ pub fn update_save_settings_ui(
             SaveSettingsAction::Save
                 | SaveSettingsAction::UploadSkybox
                 | SaveSettingsAction::ClearSkybox
+                | SaveSettingsAction::ApplySkyPreset(_)
+                | SaveSettingsAction::SetSkyBackground(_)
         ) {
             let pending = state.file_picker.is_some();
             if pending && !disabled {
@@ -426,6 +438,55 @@ mod tests {
             SaveSettingsAction::ToggleFactoryBlock(BlockKind::Conveyor),
         );
         assert_eq!(app.world().get::<Text>(mark).unwrap().0, "");
+        use crate::shared::save::SkyPreset;
+        action(
+            &mut app,
+            SaveSettingsAction::ApplySkyPreset(SkyPreset::Nebula),
+        );
+        let direction = app
+            .world()
+            .resource::<SaveSettingsUiState>()
+            .data
+            .light_direction;
+        assert_eq!(
+            app.world()
+                .resource::<SaveSettingsUiState>()
+                .data
+                .light_intensity,
+            5200.0
+        );
+        assert_eq!(read_save_settings(&slot).unwrap().sky_preset, None);
+        action(
+            &mut app,
+            SaveSettingsAction::SetSkyBackground(Some(SkyPreset::DeepSpace)),
+        );
+        assert_eq!(
+            app.world()
+                .resource::<SaveSettingsUiState>()
+                .data
+                .light_direction,
+            direction
+        );
+        assert_eq!(
+            app.world()
+                .resource::<SaveSettingsUiState>()
+                .data
+                .light_intensity,
+            5200.0
+        );
+        app.world_mut().trigger(bevy::ui_widgets::ValueChange {
+            source: slider,
+            value: 7.0f32,
+            is_final: true,
+        });
+        action(&mut app, SaveSettingsAction::Save);
+        let saved = read_save_settings(&slot).unwrap();
+        assert_eq!(saved.light_intensity, 7000.0);
+        assert_eq!(saved.sky_preset, Some(SkyPreset::DeepSpace));
+        assert_eq!(
+            app.world().resource::<PuzzleLighting>().sky_preset,
+            saved.sky_preset
+        );
         // 测试环境没有 StoragePlugin，不会落盘；移除内存中的独立测试槽位。
         persistent_storage::remove_save_folder(&path);
     }

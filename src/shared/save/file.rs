@@ -323,6 +323,7 @@ fn resolve_lighting(meta: &SaveMeta) -> PuzzleLighting {
         }
     }
     if let Some(rgb) = sun.color.and_then(parse_rgb) {
+    lighting.sky_preset = sun.sky_preset;
         lighting.color = Color::srgb(rgb[0], rgb[1], rgb[2]);
     } else if let Some(kelvin) = sun.color_temperature {
         if kelvin.is_finite() {

@@ -1,10 +1,11 @@
-//! 天空盒：存档贴图优先，否则启用相机上的低分辨率体积云通道。
+//! 天空盒：存档贴图优先，否则给游玩相机提供分层天气和远景雾。
 
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::light::Skybox;
+use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureViewDescriptor, TextureViewDimension};
 
@@ -12,7 +13,7 @@ use super::procedural_sky::{ProceduralSky, ProceduralSkyPlugin};
 use crate::game::cameras::{GameplayCamera, MENU_CLEAR};
 use crate::shared::config::GameConfig;
 use crate::shared::persistent_storage;
-use crate::shared::save::{PuzzleLighting, SaveSlot, SaveState};
+use crate::shared::save::{PuzzleLighting, SaveSlot, SaveState, SkyPreset};
 use crate::shared::save_format::SKYBOX_FILE;
 
 /// 根据存档贴图和设置选择相机的天空通道。
@@ -37,6 +38,7 @@ struct AppliedImageSkybox {
     source: Option<Arc<[u8]>>,
     camera: Option<Entity>,
     enabled: Option<bool>,
+    preset: Option<SkyPreset>,
 }
 
 /// 配置开关时更新相机清屏色
@@ -57,7 +59,7 @@ fn sync_skybox_settings(
     }
 }
 
-/// 存档贴图优先；关闭天空或贴图可用时移除程序化通道。
+/// 存档贴图优先；关闭天空或贴图可用时移除程序化天气和配套远景雾。
 fn sync_puzzle_image_skybox(
     save_state: Res<SaveState>,
     config: Res<GameConfig>,
@@ -75,7 +77,7 @@ fn sync_puzzle_image_skybox(
         *applied = AppliedImageSkybox::default();
         return;
     };
-    let source = want_sky
+    let source = (want_sky && lighting.sky_preset.is_none())
         .then(|| {
             puzzle.as_ref().and_then(|name| {
                 persistent_storage::read_save_asset(
@@ -93,6 +95,7 @@ fn sync_puzzle_image_skybox(
     if applied.camera == Some(camera)
         && applied.enabled == Some(want_sky)
         && applied.puzzle == puzzle
+        && applied.preset == lighting.sky_preset
         && same_source
     {
         return;
@@ -102,6 +105,7 @@ fn sync_puzzle_image_skybox(
     applied.enabled = Some(want_sky);
     applied.puzzle = puzzle;
     applied.source = source.clone();
+    applied.preset = lighting.sky_preset;
     let mut image_visible = false;
     if let Some(bytes) = source {
         match horizontal_cross_png_to_cubemap(&bytes) {
@@ -119,12 +123,27 @@ fn sync_puzzle_image_skybox(
     if !image_visible {
         commands.entity(camera).remove::<Skybox>();
     }
-    if want_sky && !image_visible {
+    let use_preset = want_sky && !image_visible;
+    if use_preset {
         commands
             .entity(camera)
             .insert(ProceduralSky::from_lighting(&lighting));
     } else {
         commands.entity(camera).remove::<ProceduralSky>();
+    }
+    if use_preset && lighting.sky_preset.unwrap_or_default() == SkyPreset::Clouds {
+        commands.entity(camera).insert(DistanceFog {
+            // 远景雾只用于日间云层背景。
+            color: Color::linear_rgba(0.29, 0.53, 0.80, 0.84),
+            directional_light_color: Color::NONE,
+            falloff: FogFalloff::Linear {
+                start: 28.0,
+                end: 150.0,
+            },
+            ..default()
+        });
+    } else {
+        commands.entity(camera).remove::<DistanceFog>();
     }
 }
 
@@ -188,7 +207,6 @@ mod tests {
             .init_resource::<SaveState>()
             .init_resource::<PuzzleLighting>()
             .init_resource::<Assets<Image>>()
-            .init_resource::<bevy::light::GlobalAmbientLight>()
             .add_plugins(SkyboxPlugin)
             .add_systems(
                 Update,
@@ -251,9 +269,11 @@ mod tests {
         let camera = app.world_mut().spawn(GameplayCamera).id();
         app.update();
         assert!(app.world().get::<ProceduralSky>(camera).is_some());
+        assert!(app.world().get::<DistanceFog>(camera).is_some());
         app.world_mut().resource_mut::<GameConfig>().skybox_enabled = false;
         app.update();
         assert!(app.world().get::<ProceduralSky>(camera).is_none());
+        assert!(app.world().get::<DistanceFog>(camera).is_none());
         app.world_mut().resource_mut::<GameConfig>().skybox_enabled = true;
         app.update();
         assert!(app.world().get::<ProceduralSky>(camera).is_some());
@@ -261,5 +281,6 @@ mod tests {
         let replacement = app.world_mut().spawn(GameplayCamera).id();
         app.update();
         assert!(app.world().get::<ProceduralSky>(replacement).is_some());
+        assert!(app.world().get::<DistanceFog>(replacement).is_some());
     }
 }

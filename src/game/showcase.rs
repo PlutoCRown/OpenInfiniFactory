@@ -12,7 +12,9 @@ use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
 use serde::Deserialize;
 
-use crate::game::cameras::{MENU_CLEAR, WorldViewCamera, new_gameplay_view_image};
+use crate::game::cameras::{
+    MENU_CLEAR, WorldViewCamera, new_gameplay_view_image, world_color_grading,
+};
 use crate::game::schedule::GameSet;
 use crate::game::session::SessionBusy;
 use crate::game::simulation::markers::refresh_static_generated_markers;
@@ -28,12 +30,12 @@ use crate::game::world::animation::{
 use crate::game::world::rendering::{
     BlockEntity, GoalGhostMaterial, PortalFlashQueue, PortalMaterial, SceneChunkMeshes,
     ShadowProxyMaterial, WorldRenderAssets, create_world_render_assets, despawn_world,
-    rebuild_world_with_runtime_animations,
+    environment_map_light, gameplay_ambient_light, rebuild_world_with_runtime_animations,
 };
 use crate::scene::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
 use crate::shared::config::GameConfig;
 use crate::shared::i18n::I18n;
-use crate::shared::save::world_from_free_blocks;
+use crate::shared::save::{PuzzleLighting, world_from_free_blocks};
 use crate::shared::save_format::decode_blocks;
 use crate::sim_bridge::SimSession;
 
@@ -410,6 +412,7 @@ fn setup_start_menu_showcase(
     let camera_position = Vec3::from_array(playback.camera_position);
     let camera_target = Vec3::from_array(playback.camera_target);
     let (title_key, subtitle_key) = scene.text_keys();
+    let studio_lighting = PuzzleLighting::default();
 
     commands.spawn((
         Camera3d::default(),
@@ -430,6 +433,9 @@ fn setup_start_menu_showcase(
         Msaa::Off,
         Tonemapping::TonyMcMapface,
         DebandDither::Enabled,
+        world_color_grading(),
+        environment_map_light(&mut assets.images, &studio_lighting),
+        gameplay_ambient_light(&studio_lighting),
         StartMenuShowcaseCamera,
         StartMenuShowcaseEntity,
         WorldViewCamera,
@@ -452,18 +458,6 @@ fn setup_start_menu_showcase(
         .build(),
         StartMenuShowcaseEntity,
     ));
-    commands.spawn((
-        PointLight {
-            intensity: 850.0,
-            range: 16.0,
-            radius: 3.0,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(-3.0, 6.5, 4.0),
-        StartMenuShowcaseEntity,
-    ));
-
     let mut block_index = BlockEntityIndex::default();
     let mut scene_chunks = SceneChunkMeshes::default();
     rebuild_world_with_runtime_animations(

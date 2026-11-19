@@ -66,19 +66,6 @@ pub fn setup_scene(
         .0
         .depth_bias = depth_bias::GIZMO_OVERLAY;
     commands.spawn((
-        PointLight {
-            intensity: 1100.0,
-            // 点光阴影是立方体贴图，主线程 Vis/Lights 成本很高；场景以平行光阴影为主
-            shadow_maps_enabled: false,
-            range: 18.0,
-            radius: 3.5,
-            ..default()
-        },
-        Transform::from_xyz(3.5, 5.5, 4.5),
-        GameplayScene,
-    ));
-
-    commands.spawn((
         DirectionalLight {
             illuminance: lighting.illuminance,
             color: lighting.color,
@@ -245,7 +232,7 @@ pub fn sync_ssao_settings(
         if disable_taa && !needs_ssao && has_depth {
             commands.entity(entity).remove::<DepthPrepass>();
         }
-        // 程序化天空已限幅至 0～1，低于原泛光阈值；贴图天空亮度可更高，必须保留。
+        // 程序化天空的亮度低于泛光阈值。贴图天空仍可能有 HDR 高光。
         let needs_bloom =
             !disable_bloom && (has_geometry || skybox.is_some_and(|skybox| skybox.image.is_some()));
         if needs_bloom && !has_bloom {

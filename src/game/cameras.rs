@@ -7,11 +7,13 @@ use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
-use bevy::render::view::{DebandDither, Tonemapping};
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, DebandDither, Tonemapping};
 use bevy::window::PrimaryWindow;
 
 use crate::game::player::controller::{EYE_HEIGHT, FlyCamera};
-use crate::game::world::rendering::{GameplayScene, environment_map_light, gameplay_ssao};
+use crate::game::world::rendering::{
+    GameplayScene, environment_map_light, gameplay_ambient_light, gameplay_ssao,
+};
 use crate::shared::config::{ConfigGameplayRenderRate, GameConfig};
 use crate::shared::launch::LaunchOptions;
 use crate::shared::save::PuzzleLighting;
@@ -48,19 +50,31 @@ pub struct GameplayViewImage(pub Handle<Image>);
 pub const MENU_CLEAR: Color = Color::srgb(0.58, 0.68, 0.76);
 const INITIAL_PLAYER_EYE_Y: f32 = 1.0 + EYE_HEIGHT + 0.08 + 1.2;
 
+/// 在现有色调映射内收敛场景饱和度，保留设备标识与材质之间的色差。
+pub(crate) fn world_color_grading() -> ColorGrading {
+    ColorGrading {
+        global: ColorGradingGlobal {
+            post_saturation: 0.88,
+            ..default()
+        },
+        ..default()
+    }
+}
+
 /// 统一玩法泛光预设，空场景恢复首个网格时沿用完全相同的视觉参数。
 pub(crate) fn gameplay_bloom() -> Bloom {
-    // 保持发光强度，通过限制低频扩散收紧光晕，避免太阳和焊点大面积泛白。
+    // 光晕围绕高亮的工作灯和特效，限制低频扩散和中间纹理开销。
     Bloom {
-        intensity: 0.7,
-        low_frequency_boost: 0.85,
-        low_frequency_boost_curvature: 0.85,
+        intensity: 0.45,
+        low_frequency_boost: 0.35,
+        low_frequency_boost_curvature: 0.60,
         high_pass_frequency: 0.3,
         prefilter: BloomPrefilter {
             threshold: 5.0,
             threshold_softness: 0.5,
         },
         composite_mode: BloomCompositeMode::Additive,
+        max_mip_dimension: 320,
         ..Bloom::NATURAL
     }
 }
@@ -109,11 +123,13 @@ pub fn spawn_player(
             GameplayScene,
             SpatialListener::new(0.25),
             environment_map_light(&mut images, &lighting),
+            gameplay_ambient_light(&lighting),
         ))
         .insert((
             Hdr,
             Msaa::Off,
             Tonemapping::TonyMcMapface,
+            world_color_grading(),
             DebandDither::Enabled,
             ShadowFilteringMethod::Temporal,
         ))

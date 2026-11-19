@@ -48,7 +48,8 @@ pub use fx::{
 };
 pub use goal_ghost::{GoalGhostMaterial, GoalGhostPlugin};
 pub use icons::setup_block_icons;
-pub use lighting::{environment_map_intensity, environment_map_light, resolved_sun_direction};
+pub(crate) use lighting::gameplay_ambient_light;
+pub use lighting::{environment_map_light, resolved_sun_direction};
 pub use portal_material::{PortalFlashQueue, PortalMaterial, PortalMaterialPlugin};
 pub use previews::{
     despawn_edit_previews, spawn_block_preview, spawn_edit_preview, update_delete_bounds_overlay,
@@ -96,11 +97,6 @@ impl Plugin for WorldRenderingPlugin {
             .init_resource::<material_blocks::StampMaterialRegistry>()
             .init_resource::<material_blocks::PaintMaterialRegistry>()
             .insert_resource(ClearColor(crate::game::cameras::MENU_CLEAR))
-            .insert_resource(bevy::light::GlobalAmbientLight {
-                color: Color::srgb(0.90, 0.94, 1.0),
-                brightness: 340.0,
-                affects_lightmapped_meshes: true,
-            })
             .insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 })
             .add_plugins((
                 frame_ready::SceneReadinessPlugin,
