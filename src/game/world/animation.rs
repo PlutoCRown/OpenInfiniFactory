@@ -180,6 +180,7 @@ impl LaserBeamBurst {
 #[derive(Component)]
 pub struct WeldSpark {
     velocity: Vec3,
+    scale: Vec3,
     elapsed: f32,
     duration: f32,
     /// 等本回合移动动画结束后再开始飞溅
@@ -200,22 +201,25 @@ pub struct WeldBurstParticle {
     size: f32,
 }
 
-/// MC 风格破坏碎片：重力落地 + 始终朝向镜头
+/// 破坏碎片的初始状态，用于解析计算每帧的弹道。
 #[derive(Component)]
 pub struct BreakDebrisParticle {
+    origin: Vec3,
     velocity: Vec3,
     elapsed: f32,
     lifetime: f32,
-    ground_y: f32,
+    size: f32,
 }
 
 impl BreakDebrisParticle {
-    pub fn new(velocity: Vec3, lifetime: f32, ground_y: f32) -> Self {
+    /// 保存碎片的初始弹道与尺寸。
+    pub fn new(origin: Vec3, velocity: Vec3, lifetime: f32, size: f32) -> Self {
         Self {
+            origin,
             velocity,
             elapsed: 0.0,
             lifetime,
-            ground_y,
+            size,
         }
     }
 }
@@ -299,9 +303,11 @@ impl AnimatedBlock {
 }
 
 impl WeldSpark {
-    pub fn new(velocity: Vec3, duration: f32, delay: f32) -> Self {
+    /// 创建沿给定方向衰减的火星，并保存初始长宽比例。
+    pub fn with_scale(velocity: Vec3, duration: f32, delay: f32, scale: Vec3) -> Self {
         Self {
             velocity,
+            scale,
             elapsed: 0.0,
             duration,
             delay: delay.max(0.0),
@@ -368,7 +374,12 @@ pub fn animate_blocks(
         ),
     >,
     mut weld_bursts: Query<
-        (Entity, &mut Transform, &mut WeldBurstParticle),
+        (
+            Entity,
+            &mut Transform,
+            &mut WeldBurstParticle,
+            &mut Visibility,
+        ),
         (
             Without<AnimatedBlock>,
             Without<AnimatedPusher>,
@@ -450,6 +461,7 @@ pub fn animate_blocks(
     }
 
     for (entity, mut transform, mut spark) in &mut sparks {
+        let previous_active = (spark.elapsed - spark.delay).max(0.0);
         spark.elapsed += time.delta_secs();
         if spark.elapsed < spark.delay {
             transform.scale = Vec3::ZERO;
@@ -457,28 +469,30 @@ pub fn animate_blocks(
         }
         let active = spark.elapsed - spark.delay;
         let t = (active / spark.duration.max(f32::EPSILON)).clamp(0.0, 1.0);
-        transform.translation += spark.velocity * time.delta_secs();
-        transform.scale = Vec3::splat((1.0 - t).max(0.0));
+        transform.translation += spark.velocity * (active - previous_active);
+        transform.scale = spark.scale * (1.0 - t);
 
         if t >= 1.0 {
             commands.entity(entity).despawn();
         }
     }
 
-    for (entity, mut transform, mut particle) in &mut weld_bursts {
+    for (entity, mut transform, mut particle, mut visibility) in &mut weld_bursts {
         particle.elapsed += time.delta_secs();
         if particle.elapsed < particle.delay {
-            transform.scale = Vec3::ZERO;
             continue;
+        }
+        if *visibility == Visibility::Hidden {
+            *visibility = Visibility::Inherited;
         }
         let active = particle.elapsed - particle.delay;
         let t = (active / particle.duration.max(f32::EPSILON)).clamp(0.0, 1.0);
-        // 先快后慢飞到各自的随机终点距离
+        // 火星先快后慢，长度和宽度逐渐收拢。
         let eased = 1.0 - (1.0 - t) * (1.0 - t);
         let radius = particle.target_radius * eased;
         transform.translation = particle.origin + particle.dir * radius;
         let fade = (1.0 - t).max(0.0);
-        transform.scale = Vec3::splat(particle.size * (0.55 + 0.45 * fade));
+        transform.scale = Vec3::new(3.4 * fade, fade.sqrt(), 1.0) * particle.size;
 
         if t >= 1.0 {
             commands.entity(entity).despawn();
@@ -493,27 +507,19 @@ pub fn animate_blocks(
     let dt = time.delta_secs();
     for (entity, mut transform, mut particle) in &mut debris {
         particle.elapsed += dt;
-        particle.velocity.y -= 18.0 * dt;
-        transform.translation += particle.velocity * dt;
-        if transform.translation.y < particle.ground_y {
-            transform.translation.y = particle.ground_y;
-            particle.velocity.y *= -0.35;
-            particle.velocity.x *= 0.72;
-            particle.velocity.z *= 0.72;
-            if particle.velocity.y.abs() < 0.6 {
-                particle.velocity = Vec3::ZERO;
-            }
+        if particle.elapsed >= particle.lifetime {
+            commands.entity(entity).despawn();
+            continue;
         }
+        transform.translation = particle.origin + particle.velocity * particle.elapsed
+            - Vec3::Y * (9.0 * particle.elapsed * particle.elapsed);
         let to_cam = (camera_pos - transform.translation).normalize_or_zero();
         if to_cam != Vec3::ZERO {
             transform.rotation = Quat::from_rotation_arc(Vec3::Z, to_cam);
         }
         let life_t = (particle.elapsed / particle.lifetime.max(f32::EPSILON)).clamp(0.0, 1.0);
         if life_t > 0.7 {
-            transform.scale = Vec3::splat(((1.0 - life_t) / 0.3).max(0.0));
-        }
-        if life_t >= 1.0 {
-            commands.entity(entity).despawn();
+            transform.scale = Vec3::splat(particle.size * ((1.0 - life_t) / 0.3));
         }
     }
 

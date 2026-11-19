@@ -25,6 +25,8 @@ pub struct WorldRenderAssets {
     /// 灯面板 mesh（factory_blocks/light_panel/model.glb，板心已烘焙）
     pub(crate) light_panel: Handle<Mesh>,
     pub(crate) weld_spark: Handle<Mesh>,
+    /// 共用的碎片方片与贴图采样范围。
+    pub(crate) debris_quads: [Handle<Mesh>; 16],
     /// 焊接扩散粒子薄方片（局部 XY，法线 +Z）
     pub(crate) weld_burst_quad: Handle<Mesh>,
     connector_x: Handle<Mesh>,
@@ -81,6 +83,8 @@ pub struct WorldRenderAssets {
     /// 焊接扩散粒子：白底 + 黄自发光（与焊点同风格，须 lit）
     pub(crate) weld_burst_material: Handle<StandardMaterial>,
     pub(crate) laser_beam_material: Handle<StandardMaterial>,
+    /// 与破坏碎片区分的验收发光材质。
+    pub(crate) acceptance_spark_material: Handle<StandardMaterial>,
     /// 阴影代理廉价材质（仅深度）
     pub(crate) shadow_proxy_material: Handle<crate::game::world::rendering::ShadowProxyMaterial>,
     /// 钻头阴影代理圆锥（8 边，沿局部 +Y；spawn 时转到 -Z）
@@ -339,6 +343,7 @@ impl WorldRenderAssets {
             // 漆：零厚度面片（+Y 法线），spawn 时按附着法线旋转
             face_mark: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.49))),
             light_panel,
+            debris_quads: crate::game::world::rendering::debris_quads(meshes),
             weld_spark: meshes.add(Cuboid::new(0.24, 0.24, 0.24)),
             weld_burst_quad: meshes.add(Rectangle::new(1.0, 1.0)),
             connector_x: meshes.add(Cuboid::new(0.55, 0.045, 0.045)),
@@ -422,6 +427,12 @@ impl WorldRenderAssets {
                 emissive: LinearRgba::new(0.275, 0.01, 0.05, 1.0),
                 alpha_mode: AlphaMode::Blend,
                 unlit: true,
+                ..default()
+            }),
+            acceptance_spark_material: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.18, 1.0, 0.73),
+                emissive: LinearRgba::new(0.25, 5.8, 2.0, 1.0),
+                perceptual_roughness: 1.0,
                 ..default()
             }),
             shadow_proxy_material: shadow_proxy_materials

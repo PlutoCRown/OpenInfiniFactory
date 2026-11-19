@@ -22,13 +22,11 @@ use crate::game::ui::components::default_font_size;
 use crate::game::ui::core::StartMenuPage;
 use crate::game::ui::core::host::UiRootEntity;
 use crate::game::ui::{LocalizedText, UiNavigation};
-use crate::game::world::animation::{
-    AnimationTiming, BreakDebrisParticle, LaserBeamBurst, WeldBurstParticle, WeldSpark,
-};
+use crate::game::world::animation::AnimationTiming;
 use crate::game::world::rendering::{
     BlockEntity, GoalGhostMaterial, PortalFlashQueue, PortalMaterial, RenderStyleProfile,
-    SceneChunkMeshes, ShadowProxyMaterial, WorldRenderAssets, create_world_render_assets,
-    despawn_world, environment_map_light, gameplay_ambient_light,
+    SceneChunkMeshes, SceneEffect, ShadowProxyMaterial, WorldRenderAssets,
+    create_world_render_assets, despawn_world, environment_map_light, gameplay_ambient_light,
     rebuild_world_with_runtime_animations,
 };
 use crate::scene::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
@@ -784,15 +782,7 @@ fn advance_start_menu_showcase(
 fn mark_start_menu_showcase_entities(
     mut commands: Commands,
     block_entities: Query<Entity, Added<BlockEntity>>,
-    effects: Query<
-        Entity,
-        Or<(
-            Added<WeldSpark>,
-            Added<WeldBurstParticle>,
-            Added<BreakDebrisParticle>,
-            Added<LaserBeamBurst>,
-        )>,
-    >,
+    effects: Query<Entity, Added<SceneEffect>>,
 ) {
     for entity in &block_entities {
         commands.entity(entity).insert(StartMenuShowcaseEntity);

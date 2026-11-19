@@ -14,7 +14,7 @@ use crate::game::ui::core::UiNavigation;
 use crate::game::ui::{CarriedItem, FreeInventoryTab, InventoryItems};
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{
-    BlockEntity, SceneChunkMeshes, WorldRenderAssets, despawn_world, rebuild_world,
+    BlockEntity, SceneChunkMeshes, SceneEffect, WorldRenderAssets, despawn_world, rebuild_world,
 };
 use crate::scene::BlockEntityIndex;
 use crate::scene::{SceneRenderMut, refresh_edit_changes};
@@ -65,6 +65,7 @@ pub struct PlayingWorldParams<'w, 's> {
     pub block_index: ResMut<'w, BlockEntityIndex>,
     pub scene_chunks: ResMut<'w, SceneChunkMeshes>,
     pub block_entities: Query<'w, 's, Entity, With<BlockEntity>>,
+    scene_effects: Query<'w, 's, Entity, With<SceneEffect>>,
 }
 
 impl PlayingWorldParams<'_, '_> {
@@ -93,6 +94,9 @@ impl PlayingWorldParams<'_, '_> {
 
     /// 有渲染资源时拆掉并重建场景
     pub fn rebuild_scene(&mut self) {
+        for entity in &self.scene_effects {
+            self.commands.entity(entity).despawn();
+        }
         self.structure_state.rebuild_for_runtime(&self.world);
         let Some(render_assets) = self.render_assets.as_ref().map(|assets| (**assets).clone())
         else {

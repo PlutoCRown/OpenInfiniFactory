@@ -58,7 +58,7 @@ pub struct BlockEntity {
 pub struct FactoryDebugOverlay;
 
 /// 游玩场景根标记（灯光、准星等）
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct GameplayScene;
 
 /// 鼠标悬停方块线框

@@ -864,9 +864,9 @@ pub fn apply_turn_output(
     let weld_delay = output.presentation_delay(PresentationPhase::AfterMotion, animation_duration);
     spawn_weld_bursts(commands, assets, &output.weld_sparks, weld_delay);
     spawn_weld_sparks(commands, assets, &output.behavior_sparks, 0.0);
-    spawn_break_debris(commands, meshes, assets, &output.break_debris);
+    spawn_break_debris(commands, assets, after, &output.break_debris);
     spawn_laser_beams(commands, assets, &output.laser_beams, animation_duration);
-    spawn_acceptance_sparks(commands, meshes, assets, &output.acceptance_sparks);
+    spawn_acceptance_sparks(commands, assets, &output.acceptance_sparks);
     stats.render_fx_ms = elapsed_ms(mark);
 
     stats.render_rebuild_ms = elapsed_ms(render_start);

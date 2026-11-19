@@ -44,6 +44,7 @@ pub use components::{
 };
 pub(crate) use connectors::{light_panel_transform, signal_neighbor_offsets};
 pub use frame_ready::SceneFrameReady;
+pub(crate) use fx::{SceneEffect, debris_quads};
 pub use fx::{
     spawn_acceptance_sparks, spawn_break_debris, spawn_laser_beams, spawn_weld_bursts,
     spawn_weld_sparks,
