@@ -1,106 +1,42 @@
-"""用 Blender 生成抬升器 (Lifter) 外观 GLB。
-
-俯视：正方形切短斜角（非正八边形）。
-侧视：蓝灰方柱 → 橙色外扩斜面 + 顶环；顶面凹槽底用径向渐变贴图。
+"""用统一工业材质生成抬升器，保留外扩八角顶环与独立发光盘节点。
 
 用法：
+  python3 tools/assets/textures/generate_lifter_textures.py
   /Applications/Blender.app/Contents/MacOS/Blender --background \\
     --python tools/assets/models/factory/generate_lifter_glb.py
 """
 
-from __future__ import annotations
-
 from pathlib import Path
-import math
 import sys
-import tempfile
-
-_TOOLS = Path(__file__).resolve().parents[2]
-if str(_TOOLS) not in sys.path:
-    sys.path.insert(0, str(_TOOLS))
-from common.paths import REPO_ROOT
-from common.bpy_util import (
-    apply_mat,
-    apply_transforms,
-    boolean_diff,
-    clear_scene,
-    export_factory_glb,
-    join_by_material,
-    link,
-    make_mat,
-    mesh_cylinder,
-    set_active,
-)
-from common.png_util import write_png_rgba
 
 import bpy
 import bmesh
+
+# Blender 建模脚本与贴图共用形状参数及 PBR 设计工具。
+_TOOLS = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_TOOLS))
+from common.paths import FACTORY_BLOCKS
+from common.bpy_util import apply_mat, apply_transforms, boolean_diff, clear_scene, export_factory_glb, join_objects, link, mesh_cylinder, set_active
+from common.factory_design import GEOMETRY, atlas_uv
+from common.factory_surface import make_atlas_material
+from common.lifter_design import BASE_HALF, BASE_CHAMFER, TOP_HALF, TOP_CHAMFER, GROOVE_HALF, GROOVE_CHAMFER, GROOVE_DEPTH, DISK_H, DISK_R, Z_BOT, SHAFT_Z1, FLARE_Z1, RING_Z1, chamfer_square_xy
 from mathutils import Vector
 
-OUT_DIR = REPO_ROOT / "assets" / "factory_blocks" / "lifter"
-OUT_GLB = OUT_DIR / "model.glb"
-
-CELL = 0.5
-Z_BOT = -CELL
-Z_TOP = 0.48
-
-# 底座半宽 / 切角（相对初版 ×1.5）
-BASE_HALF = 0.34
-BASE_CHAMFER = 0.0825
-# 外扩后顶环半宽
-TOP_HALF = 0.46
-TOP_CHAMFER = 0.0975
-# 凹槽：壁宽约为原先 1/3（原壁≈0.16 → ≈0.053）
-WALL_T = (0.46 - 0.30) / 3.0
-GROOVE_HALF = TOP_HALF - WALL_T
-GROOVE_CHAMFER = 0.075
-GROOVE_DEPTH = 0.11
-
-DISK_H = 0.028
-DISK_R = GROOVE_HALF - 0.01  # 圆盘略小于凹槽，避免穿边
-DISK_TEX_SIZE = 256
-
-# 竖直分段：柱身 → 45° 外扩 → 顶环
-SHAFT_Z1 = 0.12
-FLARE_DZ = TOP_HALF - BASE_HALF
-FLARE_Z1 = SHAFT_Z1 + FLARE_DZ
-RING_Z1 = Z_TOP
+# 抬升器模型与六格图集的资源目录。
+OUT_DIR = FACTORY_BLOCKS / "lifter"
+TEXTURE_DIR = FACTORY_BLOCKS / "_shared/lifter"
 
 
-def chamfer_square_xy(half: float, chamfer: float) -> list[tuple[float, float]]:
-    """轴对齐正方形切四角：长边 + 短斜边。逆时针，从 +X 边起。"""
-    s = half
-    c = min(chamfer, half * 0.45)
-    return [
-        (s, s - c),
-        (s - c, s),
-        (-(s - c), s),
-        (-s, s - c),
-        (-s, -(s - c)),
-        (-(s - c), -s),
-        (s - c, -s),
-        (s, -(s - c)),
-    ]
-
-
-def mesh_loft(
-    name: str,
-    poly_bot: list[tuple[float, float]],
-    poly_top: list[tuple[float, float]],
-    z0: float,
-    z1: float,
-) -> bpy.types.Object:
-    """两层同顶点数多边形 loft 成柱/台。"""
-    assert len(poly_bot) == len(poly_top)
-    n = len(poly_bot)
+def mesh_loft(name: str, poly_bot: list[tuple[float, float]], poly_top: list[tuple[float, float]], z0: float, z1: float) -> bpy.types.Object:
+    """将两层等顶点数轮廓连接成方柱或外扩台，保持原有功能比例。"""
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     bot = [bm.verts.new((x, y, z0)) for x, y in poly_bot]
     top = [bm.verts.new((x, y, z1)) for x, y in poly_top]
-    bm.faces.new(bot)
-    bm.faces.new(list(reversed(top)))
-    for i in range(n):
-        j = (i + 1) % n
+    bm.faces.new(list(reversed(bot)))
+    bm.faces.new(top)
+    for i in range(len(bot)):
+        j = (i + 1) % len(bot)
         bm.faces.new([bot[i], bot[j], top[j], top[i]])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
@@ -110,139 +46,107 @@ def mesh_loft(
     return obj
 
 
-def mesh_chamfer_prism(
-    name: str, half: float, chamfer: float, z0: float, z1: float
-) -> bpy.types.Object:
-    """等高切角方柱。"""
+def mesh_prism(name: str, half: float, chamfer: float, z0: float, z1: float) -> bpy.types.Object:
+    """生成等截面的八角方柱，供柱身、顶环与凹槽刀具使用。"""
     poly = chamfer_square_xy(half, chamfer)
     return mesh_loft(name, poly, poly, z0, z1)
 
 
-def write_disk_albedo(path: Path, size: int = DISK_TEX_SIZE) -> bpy.types.Image:
-    """径向渐变：中心亮 → 外缘暗。"""
-    cx = cy = (size - 1) * 0.5
-    inv_r = 1.0 / max(cx, 1.0)
-    stops = [
-        (0.00, (0.88, 0.90, 0.92)),
-        (0.35, (0.78, 0.80, 0.83)),
-        (0.65, (0.68, 0.70, 0.74)),
-        (1.00, (0.58, 0.60, 0.64)),
-    ]
-    rgba = [0] * (size * size * 4)
-    for y in range(size):
-        for x in range(size):
-            t = min(1.0, math.hypot(x - cx, y - cy) * inv_r)
-            r = g = b = 0.0
-            for i in range(len(stops) - 1):
-                t0, c0 = stops[i]
-                t1, c1 = stops[i + 1]
-                if t <= t1 or i == len(stops) - 2:
-                    u = 0.0 if t1 <= t0 else (t - t0) / (t1 - t0)
-                    u = max(0.0, min(1.0, u))
-                    r = c0[0] + (c1[0] - c0[0]) * u
-                    g = c0[1] + (c1[1] - c0[1]) * u
-                    b = c0[2] + (c1[2] - c0[2]) * u
-                    break
-            i = (y * size + x) * 4
-            rgba[i : i + 4] = [int(r * 255), int(g * 255), int(b * 255), 255]
-    write_png_rgba(path, size, size, rgba)
-    return bpy.data.images.load(str(path))
-
-
-def build_base(mat: bpy.types.Material) -> None:
-    """蓝灰柱身（外扩斜面归橙色）。"""
-    shaft = mesh_chamfer_prism("Shaft", BASE_HALF, BASE_CHAMFER, Z_BOT, SHAFT_Z1)
+def build_base(mat: bpy.types.Material) -> bpy.types.Object:
+    """蓝灰柱身只增加一段真实小倒角，侧面压边和上升刻线由贴图提供。"""
+    shaft = mesh_prism("Shaft", BASE_HALF, BASE_CHAMFER, Z_BOT, SHAFT_Z1)
     apply_mat(shaft, mat)
     apply_transforms(shaft)
+    set_active(shaft)
+    bevel = shaft.modifiers.new("ShaftEdge", "BEVEL")
+    bevel.width = GEOMETRY.edge_bevel
+    bevel.segments = GEOMETRY.bevel_segments
+    bpy.ops.object.modifier_apply(modifier=bevel.name)
+    return shaft
 
 
-def build_orange(mat_orange: bpy.types.Material, disk_img: bpy.types.Image) -> None:
-    """橙色外扩斜面 + 顶环 + 凹槽底贴图盘。"""
-    flare = mesh_loft(
-        "Flare",
-        chamfer_square_xy(BASE_HALF, BASE_CHAMFER),
-        chamfer_square_xy(TOP_HALF, TOP_CHAMFER),
-        SHAFT_Z1,
-        FLARE_Z1,
-    )
-    apply_mat(flare, mat_orange)
-    apply_transforms(flare)
-
-    ring = mesh_chamfer_prism("Ring", TOP_HALF, TOP_CHAMFER, FLARE_Z1, RING_Z1)
-    apply_mat(ring, mat_orange)
-    apply_transforms(ring)
-
-    cut_half = GROOVE_HALF + 0.01
-    cut_chamfer = GROOVE_CHAMFER + 0.005
-    cutter = mesh_chamfer_prism(
-        "GrooveCut",
-        cut_half,
-        cut_chamfer,
-        RING_Z1 - GROOVE_DEPTH,
-        RING_Z1 + 0.04,
-    )
+def build_orange(mat: bpy.types.Material) -> list[bpy.types.Object]:
+    """保留橙色外扩斜面与直角凹槽，八角顶环纹理按外轮廓生成。"""
+    flare = mesh_loft("Flare", chamfer_square_xy(BASE_HALF, BASE_CHAMFER), chamfer_square_xy(TOP_HALF, TOP_CHAMFER), SHAFT_Z1, FLARE_Z1)
+    ring = mesh_prism("Ring", TOP_HALF, TOP_CHAMFER, FLARE_Z1, RING_Z1)
+    for obj in (flare, ring):
+        apply_mat(obj, mat)
+        apply_transforms(obj)
+    cutter = mesh_prism("GrooveCut", GROOVE_HALF + 0.01, GROOVE_CHAMFER + 0.005, RING_Z1 - GROOVE_DEPTH, RING_Z1 + 0.04)
     boolean_diff(ring, cutter)
-    apply_mat(ring, mat_orange)
+    return [flare, ring]
 
-    floor_z0 = RING_Z1 - GROOVE_DEPTH
-    disk_z = floor_z0 + DISK_H * 0.5
-    disk = mesh_cylinder("Disk", DISK_R, DISK_H, Vector((0, 0, disk_z)), verts=32)
-    mat_disk = make_mat(
-        "Disk",
-        (0.72, 0.74, 0.78, 1.0),
-        metallic=0.08,
-        roughness=0.50,
-        texture=disk_img,
-    )
-    apply_mat(disk, mat_disk)
+
+def build_disk(mat: bpy.types.Material) -> bpy.types.Object:
+    """加工金属盘仍坐在原凹槽底部，保留运行时识别的独立节点。"""
+    floor = RING_Z1 - GROOVE_DEPTH
+    disk = mesh_cylinder("Disk", DISK_R, DISK_H, Vector((0, 0, floor + DISK_H * 0.5)), verts=32)
+    apply_mat(disk, mat)
     apply_transforms(disk)
+    return disk
 
-    # 顶面 UV：圆心映射到贴图中心，半径铺满
-    set_active(disk)
-    bpy.ops.object.mode_set(mode="EDIT")
-    bm = bmesh.from_edit_mesh(disk.data)
-    uv = bm.loops.layers.uv.verify()
-    for face in bm.faces:
-        for loop in face.loops:
-            p = loop.vert.co
-            loop[uv].uv = (p.x / (DISK_R * 2) + 0.5, p.y / (DISK_R * 2) + 0.5)
-    bmesh.update_edit_mesh(disk.data)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    apply_mat(disk, mat_disk)
+
+def side_coordinate(co: Vector, normal: Vector) -> float:
+    """把四个主侧面的横向坐标统一为从外侧观察时的右方。"""
+    if abs(normal.x) > 0.999:
+        return co.y if normal.x > 0 else -co.y
+    return -co.x if normal.y > 0 else co.x
+
+
+def map_surface(obj: bpy.types.Object) -> None:
+    """分别铺满主侧面、八角平面和圆盘，斜角与窄壁只采干净材质。"""
+    mesh = obj.data
+    uv = mesh.uv_layers.new(name="UVMap")
+    for poly in mesh.polygons:
+        n = poly.normal
+        main_side = obj.name == "Shaft" and abs(n.z) < 0.001 and max(abs(n.x), abs(n.y)) > 0.999
+        if main_side:
+            xs = [side_coordinate(mesh.vertices[i].co, n) for i in poly.vertices]
+            zs = [mesh.vertices[i].co.z for i in poly.vertices]
+            left, right, bottom, upper = min(xs), max(xs), min(zs), max(zs)
+        if obj.name == "Disk" and abs(n.z) < 0.001:
+            poly.use_smooth = True
+        for loop_index in poly.loop_indices:
+            co = mesh.vertices[mesh.loops[loop_index].vertex_index].co
+            if obj.name == "Disk":
+                index = 4
+                if n.z > 0.999:
+                    u, v = co.x / (DISK_R * 2) + 0.5, co.y / (DISK_R * 2) + 0.5
+                else:
+                    u, v = 0.45 + co.x * 0.1, 0.45 + co.z * 0.1
+            elif main_side:
+                index = 0
+                u, v = (side_coordinate(co, n) - left) / (right - left), (co.z - bottom) / (upper - bottom)
+            elif obj.name == "Shaft" and abs(n.z) > 0.999:
+                index = 1
+                u, v = co.x / (BASE_HALF * 2) + 0.5, (co.y if n.z > 0 else -co.y) / (BASE_HALF * 2) + 0.5
+            elif obj.name == "Shaft":
+                index = 5
+                u, v = 0.45 + co.x * 0.1, 0.45 + co.z * 0.1
+            elif obj.name == "Ring" and n.z > 0.999 and co.z > RING_Z1 - 0.001:
+                index = 3
+                u, v = co.x / (TOP_HALF * 2) + 0.5, co.y / (TOP_HALF * 2) + 0.5
+            else:
+                index = 2
+                u, v = 0.35 + co.x * 0.25, 0.35 + co.z * 0.25
+            uv.data[loop_index].uv = atlas_uv(index, 3, 2, u, v)
 
 
 def main() -> None:
+    """导出三个原有节点，确保顶盘的运行时自发光识别继续有效。"""
     clear_scene()
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    print("writing disk albedo…", file=sys.stderr)
-    tmp_dir = Path(tempfile.mkdtemp(prefix="oif_lifter_disk_"))
-    disk_path = tmp_dir / "disk_albedo.png"
-    disk_img = write_disk_albedo(disk_path)
-
-    mat_base = make_mat("Base", (0.28, 0.38, 0.48, 1.0), metallic=0.12, roughness=0.55)
-    mat_orange = make_mat(
-        "Orange", (0.92, 0.40, 0.06, 1.0), metallic=0.08, roughness=0.40
-    )
-
-    print(
-        f"base half={BASE_HALF} chamfer={BASE_CHAMFER} "
-        f"top half={TOP_HALF} groove half={GROOVE_HALF:.3f} wall={WALL_T:.3f}",
-        file=sys.stderr,
-    )
-    print("building base…", file=sys.stderr)
-    build_base(mat_base)
-    print("building orange…", file=sys.stderr)
-    build_orange(mat_orange, disk_img)
-    print("joining…", file=sys.stderr)
-    join_by_material()
-    export_factory_glb(OUT_GLB)
-    print(f"Wrote {OUT_GLB}", file=sys.stderr)
-    try:
-        disk_path.unlink(missing_ok=True)
-        tmp_dir.rmdir()
-    except OSError:
-        pass
+    mat = make_atlas_material("LifterSurface", TEXTURE_DIR, use_occlusion=True)
+    mat_disk = mat.copy()
+    mat_disk.name = "Disk"
+    shaft = build_base(mat)
+    orange = build_orange(mat)
+    disk = build_disk(mat_disk)
+    for obj in [shaft, *orange, disk]:
+        map_surface(obj)
+    join_objects("Part_Base", [shaft])
+    join_objects("Part_Orange", orange)
+    join_objects("Part_Disk", [disk])
+    export_factory_glb(OUT_DIR / "model.glb", export_tangents=True)
 
 
 if __name__ == "__main__":

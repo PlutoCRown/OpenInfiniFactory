@@ -9,6 +9,7 @@
   - Head：阶梯锥 + 尖齿
 
 用法：
+  python3 tools/assets/textures/generate_drill_textures.py
   /Applications/Blender.app/Contents/MacOS/Blender --background \\
     --python tools/assets/models/factory/generate_drill_glb.py
 """
@@ -29,19 +30,24 @@ from common.bpy_util import (
     clear_scene,
     export_factory_glb,
     join_objects,
-    make_mat,
     mesh_cube,
     mesh_cylinder,
+    set_active,
 )
+from common.factory_design import GEOMETRY, atlas_uv
+from common.factory_surface import make_atlas_material
 
 import math
 
 import bpy
 from mathutils import Euler, Vector
 
+# 钻头资源和六格 PBR 图集目录。
 OUT_DIR = REPO_ROOT / "assets" / "factory_blocks" / "drill"
 OUT_GLB = OUT_DIR / "model.glb"
+TEXTURE_DIR = REPO_ROOT / "assets/factory_blocks/_shared/drill"
 
+# 本体占一格，钻头沿 +Y 伸入前面一格。
 CELL = 0.5
 # 本体：蓝尾环 + 深灰中段 + 橙前框
 BLUE_T = 0.10
@@ -83,9 +89,7 @@ def mesh_cone_along_y(
 
 
 def build_body(
-    mat_dark: bpy.types.Material,
-    mat_orange: bpy.types.Material,
-    mat_blue: bpy.types.Material,
+    mat: bpy.types.Material,
 ) -> list[bpy.types.Object]:
     """蓝尾环 + 深灰散热槽机身 + 橙板。"""
     # 屁股蓝环
@@ -94,8 +98,9 @@ def build_body(
         Vector((1.0, BLUE_T, 1.0)),
         Vector((0.0, (BODY_Y0 + BLUE_Y1) * 0.5, 0.0)),
     )
-    apply_mat(blue, mat_blue)
+    apply_mat(blue, mat)
     apply_transforms(blue)
+    bevel_panel(blue)
 
     body_h = BODY_Y1 - BLUE_Y1
     body = mesh_cube(
@@ -103,7 +108,7 @@ def build_body(
         Vector((1.0, body_h, 1.0)),
         Vector((0.0, (BLUE_Y1 + BODY_Y1) * 0.5, 0.0)),
     )
-    apply_mat(body, mat_dark)
+    apply_mat(body, mat)
     apply_transforms(body)
 
     # 顶面与两侧水平散热槽
@@ -153,9 +158,19 @@ def build_body(
         Vector((1.0, ORANGE_T, 1.0)),
         Vector((0.0, (ORANGE_Y0 + ORANGE_Y1) * 0.5, 0.0)),
     )
-    apply_mat(frame, mat_orange)
+    apply_mat(frame, mat)
     apply_transforms(frame)
+    bevel_panel(frame)
     return [blue, body, frame]
+
+
+def bevel_panel(obj: bpy.types.Object) -> None:
+    """仅给前后盖的真实外缘留一段小倒角，散热齿的结构保持不变。"""
+    set_active(obj)
+    bevel = obj.modifiers.new("PanelEdge", "BEVEL")
+    bevel.width = GEOMETRY.edge_bevel
+    bevel.segments = GEOMETRY.bevel_segments
+    bpy.ops.object.modifier_apply(modifier=bevel.name)
 
 
 def add_tooth(
@@ -188,7 +203,7 @@ def add_tooth(
 
 
 def build_head(
-    mat_metal: bpy.types.Material, mat_tooth: bpy.types.Material
+    mat: bpy.types.Material,
 ) -> list[bpy.types.Object]:
     """阶梯锥钻头 + 各层尖齿（整体绕 Y 可转）。"""
     parts: list[bpy.types.Object] = []
@@ -199,7 +214,7 @@ def build_head(
     )
     for i, (y0, y1, r0, r1, n_teeth) in enumerate(tiers):
         cone = mesh_cone_along_y(f"Tier_{i}", r0, r1, y0, y1, verts=28)
-        apply_mat(cone, mat_metal)
+        apply_mat(cone, mat)
         apply_transforms(cone)
         parts.append(cone)
         y_ring = y0 + (y1 - y0) * 0.55
@@ -214,43 +229,77 @@ def build_head(
                     ang,
                     length=0.075 if i == 0 else 0.065,
                     base=0.045 if i == 0 else 0.038,
-                    mat=mat_tooth,
+                    mat=mat,
                 )
             )
 
     tip = mesh_cone_along_y("Tip", 0.12, 0.01, HEAD_Y0 + 0.80, HEAD_Y1 - 0.02, verts=20)
-    apply_mat(tip, mat_metal)
+    apply_mat(tip, mat)
     apply_transforms(tip)
     parts.append(tip)
     return parts
 
 
+def map_surface(obj: bpy.types.Object) -> None:
+    """逐零件铺图，圆锥沿轴向车削纹采样，端盖窄边使用干净漆面。"""
+    mesh = obj.data
+    uv = mesh.uv_layers.new(name="UVMap")
+    lower = [min(v.co[axis] for v in mesh.vertices) for axis in range(3)]
+    span = [max(max(v.co[axis] for v in mesh.vertices) - lower[axis], 0.0001) for axis in range(3)]
+    cone = obj.name.startswith(("Tier_", "Tip"))
+    for face in mesh.polygons:
+        n = face.normal
+        lateral = cone and abs(n.y) < 0.9
+        if lateral:
+            face.use_smooth = True
+        for loop_index in face.loop_indices:
+            co = mesh.vertices[mesh.loops[loop_index].vertex_index].co
+            xyz = [(co[axis] - lower[axis]) / span[axis] for axis in range(3)]
+            if obj.name == "BlueRing":
+                index = 0
+            elif obj.name == "BodyCore":
+                index = 1
+            elif obj.name == "OrangeFrame":
+                index = 2 if n.y > 0.99 else 5
+            else:
+                index = 3 if cone else 4
+            if lateral:
+                u, v = math.atan2(co.z, co.x) / math.tau % 1, xyz[1]
+                center_u = math.atan2(face.center.z, face.center.x) / math.tau % 1
+                if center_u > 0.75 and u < 0.25:
+                    u = 1.0
+                elif center_u < 0.25 and u > 0.75:
+                    u = 0.0
+            elif abs(n.y) >= max(abs(n.x), abs(n.z)):
+                u, v = (xyz[0] if n.y > 0 else 1 - xyz[0]), 1 - xyz[2]
+            elif abs(n.z) >= abs(n.x):
+                u, v = (xyz[0] if n.z > 0 else 1 - xyz[0]), xyz[1]
+            else:
+                u, v = (1 - xyz[2] if n.x > 0 else xyz[2]), xyz[1]
+            if obj.name == "BlueRing" and n.y > -0.99:
+                u, v = 0.40 + u * 0.10, 0.40 + v * 0.10
+            uv.data[loop_index].uv = atlas_uv(index, 3, 2, u, v)
+
+
 def main() -> None:
+    """生成统一工业材质的钻头，保留 Body / Head 动画分组。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     clear_scene()
 
-    mat_dark = make_mat("Dark", (0.10, 0.11, 0.12, 1.0), metallic=0.25, roughness=0.55)
-    mat_orange = make_mat(
-        "Orange", (0.92, 0.38, 0.06, 1.0), metallic=0.08, roughness=0.40
-    )
-    mat_blue = make_mat("Blue", (0.30, 0.38, 0.46, 1.0), metallic=0.18, roughness=0.52)
-    mat_metal = make_mat(
-        "Metal", (0.62, 0.66, 0.68, 1.0), metallic=0.85, roughness=0.28
-    )
-    mat_tooth = make_mat(
-        "Tooth", (0.88, 0.90, 0.90, 1.0), metallic=0.70, roughness=0.32
-    )
+    mat = make_atlas_material("DrillSurface", TEXTURE_DIR, use_occlusion=True)
 
     print("building body…", file=sys.stderr)
-    body_parts = build_body(mat_dark, mat_orange, mat_blue)
+    body_parts = build_body(mat)
     print("building head…", file=sys.stderr)
-    head_parts = build_head(mat_metal, mat_tooth)
+    head_parts = build_head(mat)
+    for part in body_parts + head_parts:
+        map_surface(part)
 
     print("joining Body / Head…", file=sys.stderr)
     join_objects("Body", body_parts)
     join_objects("Head", head_parts)
 
-    export_factory_glb(OUT_GLB)
+    export_factory_glb(OUT_GLB, export_tangents=True)
     print(f"Wrote {OUT_GLB}", file=sys.stderr)
 
 

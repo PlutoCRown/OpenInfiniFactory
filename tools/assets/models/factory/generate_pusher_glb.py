@@ -5,13 +5,14 @@
 Blender Z-up；export_yup 后前进方向 → 游戏局部 -Z（Blender +Y）：
   - Body：沿前进轴厚度 1-HEAD_T；前橙环属本体；五面供电口
   - Stage：粗根节，平移 offset/2
-  - Head：田字格面板 + 细尖节，平移 offset
+  - Head：法线十字面板 + 细尖节，平移 offset
 
 一次按 offset 导出收起/伸出；Pusher 与 Blocker 各一套：
   assets/factory_blocks/pusher/{model,extended}.glb
   assets/factory_blocks/blocker/{model,extended}.glb
 
 用法：
+  python3 tools/assets/textures/generate_piston_textures.py
   /Applications/Blender.app/Contents/MacOS/Blender --background \\
     --python tools/assets/models/factory/generate_pusher_glb.py
 """
@@ -33,23 +34,27 @@ from common.bpy_util import (
     export_factory_glb,
     finish,
     join_objects,
-    make_mat,
     mesh_cube,
     mesh_cylinder,
 )
 from common.power_port_geom import add_textured_block_port, make_power_port_material
+from common.piston_surface import make_piston_material, map_piston_surface
+from common.factory_design import GEOMETRY
 
 import math
 
 import bpy
 from mathutils import Euler, Vector
 
+# 两种活塞的模型资源目录。
 OUT_PUSHER = REPO_ROOT / "assets" / "factory_blocks" / "pusher"
 OUT_BLOCKER = REPO_ROOT / "assets" / "factory_blocks" / "blocker"
 
+# 单元格半边长与供电口外凸距离。
 CELL = 0.5
 PORT_PAD = 0.016
 
+# 前框和头面板的厚度。
 ORANGE_T = 0.08
 HEAD_T = 0.08
 # 活塞体沿前进轴厚度 = 1 - 活塞面厚度；橙环是体前脸一圈
@@ -77,6 +82,7 @@ VARIANTS = (
 
 
 def arm_xy() -> list[tuple[float, float]]:
+    """返回 Pusher 四根伸缩杆的截面中心。"""
     return [
         (-ARM_OFF, -ARM_OFF),
         (ARM_OFF, -ARM_OFF),
@@ -86,8 +92,7 @@ def arm_xy() -> list[tuple[float, float]]:
 
 
 def build_body(
-    mat_body: bpy.types.Material,
-    mat_orange: bpy.types.Material,
+    mat_surface: bpy.types.Material,
     mat_port: bpy.types.Material,
 ) -> list[bpy.types.Object]:
     """活塞体：厚度 1-HEAD_T；前橙环属本体；五面贴图供电口。"""
@@ -99,7 +104,7 @@ def build_body(
         Vector((1.0, core_h, 1.0)),
         Vector((0.0, (BODY_Y0 + core_y1) * 0.5, 0.0)),
     )
-    apply_mat(body, mat_body)
+    apply_mat(body, mat_surface)
     apply_transforms(body)
     boolean_diff(
         body,
@@ -116,7 +121,7 @@ def build_body(
         Vector((1.0, ORANGE_T, 1.0)),
         Vector((0.0, (core_y1 + BODY_Y1) * 0.5, 0.0)),
     )
-    apply_mat(frame, mat_orange)
+    apply_mat(frame, mat_surface)
     apply_transforms(frame)
     boolean_diff(
         frame,
@@ -183,9 +188,7 @@ def build_stage(
 
 def build_head(
     offset: float,
-    mat_head: bpy.types.Material,
-    mat_dark: bpy.types.Material,
-    mat_rod: bpy.types.Material,
+    mat_surface: bpy.types.Material,
     *,
     square_arm: bool,
 ) -> list[bpy.types.Object]:
@@ -198,47 +201,15 @@ def build_head(
         Vector((1.0, HEAD_T, 1.0)),
         Vector((0.0, (head_y0 + head_y1) * 0.5, 0.0)),
     )
-    apply_mat(head, mat_head)
+    apply_mat(head, mat_surface)
     apply_transforms(head)
-    groove = 0.04
-    boolean_diff(
-        head,
-        mesh_cube(
-            "CrossH",
-            Vector((0.92, HEAD_T + 0.04, groove)),
-            Vector((0.0, (head_y0 + head_y1) * 0.5, 0.0)),
-        ),
-    )
-    boolean_diff(
-        head,
-        mesh_cube(
-            "CrossV",
-            Vector((groove, HEAD_T + 0.04, 0.92)),
-            Vector((0.0, (head_y0 + head_y1) * 0.5, 0.0)),
-        ),
-    )
+    # 外轮廓只保留一段小倒角，十字与压边全部交给法线图集。
+    bevel = head.modifiers.new("HeadEdge", "BEVEL")
+    bevel.width = GEOMETRY.edge_bevel
+    bevel.segments = GEOMETRY.bevel_segments
+    bpy.context.view_layer.objects.active = head
+    bpy.ops.object.modifier_apply(modifier=bevel.name)
     parts.append(head)
-
-    parts.append(
-        finish(
-            mesh_cube(
-                "CrossFillH",
-                Vector((0.88, 0.02, groove * 0.7)),
-                Vector((0.0, head_y1 - 0.015, 0.0)),
-            ),
-            mat_dark,
-        )
-    )
-    parts.append(
-        finish(
-            mesh_cube(
-                "CrossFillV",
-                Vector((groove * 0.7, 0.02, 0.88)),
-                Vector((0.0, head_y1 - 0.015, 0.0)),
-            ),
-            mat_dark,
-        )
-    )
 
     tip_y1 = head_y0 + 0.02
     tip_y0 = tip_y1 - SEG_LEN
@@ -251,7 +222,7 @@ def build_head(
                     Vector((BLOCK_TIP_W, SEG_LEN, BLOCK_TIP_W)),
                     Vector((0.0, tip_y, 0.0)),
                 ),
-                mat_rod,
+                mat_surface,
             )
         )
     else:
@@ -267,7 +238,7 @@ def build_head(
                         rot=rot,
                         verts=20,
                     ),
-                    mat_rod,
+                    mat_surface,
                 )
             )
     return parts
@@ -276,24 +247,22 @@ def build_head(
 def build_and_export(
     out_dir: Path, offset: float, filename: str, *, orange_head: bool
 ) -> None:
+    """生成带统一工业表面细节的活塞，并导出当前伸缩状态。"""
     clear_scene()
-    mat_body = make_mat("Body", (0.30, 0.38, 0.46, 1.0), metallic=0.18, roughness=0.52)
-    mat_orange = make_mat(
-        "Orange", (0.92, 0.40, 0.06, 1.0), metallic=0.08, roughness=0.40
-    )
-    mat_dark = make_mat("Dark", (0.04, 0.04, 0.05, 1.0), metallic=0.40, roughness=0.42)
-    mat_rod = make_mat("Rod", (0.78, 0.80, 0.82, 1.0), metallic=0.75, roughness=0.30)
+    mat_surface = make_piston_material()
     mat_port = make_power_port_material("block")
-    mat_head = mat_orange if orange_head else mat_body
     square_arm = orange_head  # 拦截器：单根粗方臂
 
     kind = "blocker" if orange_head else "pusher"
     print(f"building {kind} body (offset={offset})…", file=sys.stderr)
-    body_parts = build_body(mat_body, mat_orange, mat_port)
+    body_parts = build_body(mat_surface, mat_port)
     print("building stage (offset/2)…", file=sys.stderr)
-    stage_parts = build_stage(offset, mat_body, square_arm=square_arm)
+    stage_parts = build_stage(offset, mat_surface, square_arm=square_arm)
     print("building head + tip…", file=sys.stderr)
-    head_parts = build_head(offset, mat_head, mat_dark, mat_rod, square_arm=square_arm)
+    head_parts = build_head(offset, mat_surface, square_arm=square_arm)
+
+    for part in body_parts + stage_parts + head_parts:
+        map_piston_surface(part, orange_head=orange_head)
 
     join_objects("Body", body_parts)
     join_objects("Stage", stage_parts)
@@ -305,6 +274,7 @@ def build_and_export(
 
 
 def main() -> None:
+    """同时更新 Pusher / Blocker 的收起与伸出模型。"""
     for out_dir, orange_head in VARIANTS:
         out_dir.mkdir(parents=True, exist_ok=True)
         for offset, filename in OFFSET_EXPORTS:

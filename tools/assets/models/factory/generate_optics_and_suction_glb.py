@@ -14,56 +14,28 @@ Blender Z-up；export_yup 后前进方向 → 游戏局部 -Z（Blender +Y）。
 用法：
   /Applications/Blender.app/Contents/MacOS/Blender --background \\
     --python tools/assets/models/factory/generate_optics_and_suction_glb.py
+  # 只生成前后等轮廓的六边形分光镜：在命令末尾加 -- --only splitter
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 import sys
 _TOOLS = Path(__file__).resolve().parents[2]
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 from common.paths import REPO_ROOT
-from common.bpy_util import apply_mat, apply_transforms, boolean_diff, clear_scene, export_factory_glb, join_by_material, link, make_mat, mesh_cube, set_active
-
-import math
+from common.bpy_util import apply_mat, apply_transforms, clear_scene, export_factory_glb, join_by_material, link, make_mat, mesh_cube, set_active
+from models.factory.generate_processing_machines_glb import generate_one
 
 import bpy
 import bmesh
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
+# 光学资源与镜片厚度；激光器委托精细设备脚本生成。
 OUT_ROOT = REPO_ROOT / "assets" / "factory_blocks"
 THICK = 0.06
-CELL = 0.5
-
-
-def mesh_cylinder(
-    name: str, radius: float, depth: float, loc: Vector, *, verts: int = 32
-) -> bpy.types.Object:
-    """圆柱默认沿 +Y（前进方向），与公共 bpy_util 沿 Z 版不同。"""
-    mesh = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    bmesh.ops.create_cone(
-        bm,
-        cap_ends=True,
-        cap_tris=False,
-        segments=verts,
-        radius1=radius,
-        radius2=radius,
-        depth=depth,
-    )
-    bmesh.ops.rotate(
-        bm,
-        cent=(0, 0, 0),
-        matrix=Matrix.Rotation(math.radians(90), 3, "X"),
-        verts=bm.verts,
-    )
-    bm.to_mesh(mesh)
-    bm.free()
-    obj = bpy.data.objects.new(name, mesh)
-    link(obj)
-    obj.location = loc
-    return obj
 
 
 def mesh_from_faces(
@@ -71,6 +43,7 @@ def mesh_from_faces(
     positions: list[Vector],
     faces: list[list[int]],
 ) -> bpy.types.Object:
+    """由面顶点构造闭合镜片网格并统一法线。"""
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     verts = [bm.verts.new(p) for p in positions]
@@ -108,64 +81,8 @@ def game_to_blender(gx: float, gy: float, gz: float) -> Vector:
     return Vector((gx, -gz, gy))
 
 
-# ——— 激光 ———
-
-
-def build_laser() -> None:
-    """暗红炮管朝 +Y，深灰机身 + 顶供电板。"""
-    mat_body = make_mat("Body", (0.14, 0.15, 0.17, 1.0), metallic=0.25, roughness=0.48)
-    mat_laser = make_mat(
-        "Laser",
-        (0.85, 0.08, 0.16, 1.0),
-        metallic=0.1,
-        roughness=0.35,
-        emission=(1.0, 0.10, 0.22),
-        emission_strength=2.2,
-    )
-    mat_lens = make_mat(
-        "Lens",
-        (1.0, 0.35, 0.40, 1.0),
-        roughness=0.2,
-        emission=(1.0, 0.25, 0.30),
-        emission_strength=4.0,
-    )
-    mat_power = make_mat("Power", (0.55, 0.58, 0.62, 1.0), metallic=0.4, roughness=0.4)
-    mat_orange = make_mat(
-        "Orange", (0.92, 0.40, 0.06, 1.0), metallic=0.08, roughness=0.42
-    )
-
-    body = mesh_cube("Body", Vector((0.72, 0.55, 0.55)), Vector((0.0, -0.05, 0.05)))
-    apply_mat(body, mat_body)
-    apply_transforms(body)
-
-    # 侧散热槽
-    for side in (-1.0, 1.0):
-        for i in range(4):
-            z = -0.12 + i * 0.08
-            boolean_diff(
-                body,
-                mesh_cube(
-                    f"Groove_{side}_{i}",
-                    Vector((0.05, 0.28, 0.03)),
-                    Vector((side * 0.36, -0.08, z)),
-                ),
-            )
-    apply_mat(body, mat_body)
-
-    barrel = mesh_cylinder("Barrel", 0.14, 0.42, Vector((0.0, 0.22, 0.05)), verts=28)
-    apply_mat(barrel, mat_laser)
-
-    tip = mesh_cylinder("Tip", 0.10, 0.08, Vector((0.0, 0.46, 0.05)), verts=24)
-    apply_mat(tip, mat_lens)
-
-    ring = mesh_cylinder("Ring", 0.17, 0.04, Vector((0.0, 0.02, 0.05)), verts=28)
-    apply_mat(ring, mat_orange)
-
-    plate = mesh_cube("Power", Vector((0.40, 0.40, 0.05)), Vector((0.0, -0.05, 0.36)))
-    apply_mat(plate, mat_power)
-
-
 def boolean_intersect(target: bpy.types.Object, other: bpy.types.Object) -> None:
+    """将放大的镜片裁剪到格内，保留既有镜子模型生成行为。"""
     apply_transforms(other)
     set_active(target)
     mod = target.modifiers.new("Bool", "BOOLEAN")
@@ -191,6 +108,21 @@ def glass_clipped_to_cell(
     boolean_intersect(
         glass, mesh_cube("CellClip", Vector((1.0, 1.0, 1.0)), Vector((0, 0, 0)))
     )
+    apply_mat(glass, mat)
+    apply_transforms(glass)
+    return glass
+
+
+def matched_lens_in_cell(name: str, corners: list[Vector], mat: bpy.types.Material) -> bpy.types.Object:
+    """保留原点处的工作镜面，前后使用同一轮廓等厚延伸并整体容纳于格内。"""
+    normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalized()
+    # 给向后的厚度预留空间，六边形统一收缩，避免再被格子分别裁成不同轮廓。
+    scale = min(
+        (0.5 - abs(normal[axis]) * THICK) / extent
+        for axis in range(3)
+        if (extent := max(abs(corner[axis]) for corner in corners)) > 1e-8
+    )
+    glass = thick_face(name, [corner * scale for corner in corners])
     apply_mat(glass, mat)
     apply_transforms(glass)
     return glass
@@ -240,7 +172,7 @@ def build_vertical_mirror() -> None:
 
 
 def build_splitter() -> None:
-    """分光镜：无边框；放大后与格立方体求交。"""
+    """分光镜保持工作镜面中心与法线，前后均为一致的六边形镜片。"""
     mat_glass = make_mat(
         "Glass",
         (0.55, 0.92, 1.0, 1.0),
@@ -259,10 +191,11 @@ def build_splitter() -> None:
         (0.0, -0.5, 0.5),
     ]
     yawed = [(-x, y, -z) for x, y, z in raw]
-    glass_clipped_to_cell("Glass", [game_to_blender(*p) for p in yawed], mat_glass)
+    matched_lens_in_cell("Glass", [game_to_blender(*p) for p in yawed], mat_glass)
 
 
 def run_one(label: str, out_dir: Path, builder) -> None:
+    """按原流程构建一种镜片并导出，不参与激光器重新分组。"""
     clear_scene()
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"building {label}…", file=sys.stderr)
@@ -272,10 +205,15 @@ def run_one(label: str, out_dir: Path, builder) -> None:
 
 
 def main() -> None:
-    run_one("laser", OUT_ROOT / "laser", build_laser)
-    run_one("mirror", OUT_ROOT / "mirror", build_mirror)
-    run_one("vertical_mirror", OUT_ROOT / "vertical_mirror", build_vertical_mirror)
-    run_one("splitter", OUT_ROOT / "splitter", build_splitter)
+    """按需生成光学资源，激光器委托精细设备脚本。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", choices=("laser", "mirror", "vertical_mirror", "splitter"))
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
+    if args.only in (None, "laser"):
+        generate_one("laser")
+    for name, build in (("mirror", build_mirror), ("vertical_mirror", build_vertical_mirror), ("splitter", build_splitter)):
+        if args.only in (None, name):
+            run_one(name, OUT_ROOT / name, build)
 
 
 if __name__ == "__main__":
