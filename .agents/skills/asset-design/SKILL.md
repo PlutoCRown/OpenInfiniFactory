@@ -1,14 +1,30 @@
 ---
-name: asset-texture-glb
+name: asset-design
 description: >-
-  OpenInfiniFactory 资源外观：用 Python 脚本生成/改写 texture.png、model.glb、
-  icon.png（材料/场景/印花/工厂块）。新建或改 GLB 模型默认用 Blender bpy
-  （倒角/布尔/多物件）。用户提到 Texture、贴图、PNG、GLB、Icon、图标、
-  材质外观、Blender、bpy，或编辑 assets/**/texture.png|model.glb|icon.png
-  时使用。禁止手绘 icon；icon 一律 bake 脚本。
+  OpenInfiniFactory 资源设计：设计或修改工厂块、材料块、场景块和印花的
+  模型、贴图、PBR 材质与图标。工厂块遵循共享工业设计 token，使用可复用
+  Python / Blender bpy 脚本生成 GLB，并从模型烘焙图标。适用于外观设计、
+  减面和 assets 下的 texture.png / model.glb / icon.png 编辑；不处理模拟逻辑。
 ---
 
-# 资源 Texture / PNG / GLB / Icon
+# 资源设计
+
+## 工厂块的设计语言
+
+设计或修改工厂块时先读 [工业外观规范](references/factory-style.md)。默认沿用
+已确认的 Pusher / Blocker 风格：蓝灰喷漆壳体、橙色功能结构、深色工作面、
+克制的金属与边缘磨损；通过粗糙度、法线和少量结构细节丰富大色块。
+材料与自然场景资源保持自身的材质和色彩，不强制套用工厂配色。
+
+实现时复用以下模块，避免复制一套略有不同的硬编码数值：
+
+- `tools/assets/common/factory_design.py`：材质角色、细节尺度、倒角、图格分辨率与 UV 内缩。
+- `tools/assets/common/surface_texture.py`：程序微表面、边缘磨损、高度转法线与图集写出（普通 Python）。
+- `tools/assets/common/factory_surface.py`：标准 glTF 颜色 / 法线 / ORM 材质节点（Blender）。
+- `tools/assets/models/factory/bake_factory_previews.py`：从最终 GLB 烘焙统一光照预览、俯视图和图标。
+
+新增材质角色或跨机器通用的参数放进 token；箭头、接口、独有接缝等功能造型留在各机器脚本。
+用户要求不同的美术方向时以用户要求为准，不把默认配色变成所有资源的限制。
 
 ## 何时启用
 
@@ -88,7 +104,7 @@ tools/assets/
 | 滚刷 | `assets/paint_materials/<id>/` | **仅** `texture.png`        | texture 可作预览        |
 | 工厂 | `assets/factory_blocks/<id>/`  | `model.glb`（bpy）          | bake `--factory-only`   |
 
-- **`texture.png`**：建议 32×32 像素风。
+- **单位方块的 `texture.png`**：可沿用已有 32×32 像素风；工厂 PBR 图集按共享 token 的分辨率生成，不压成 32×32。
 - **`icon.png`**：128×128，bake 生成。
 - **`meta.json`**：逻辑字段；新包补 i18n（`docs/report/add_material_block.md` / `add_scene_block.md`）。
 
@@ -112,8 +128,21 @@ tools/assets/
 | `tools/assets/textures/generate_pixel_textures.py` | 多种 32×32 像素贴图              |
 | `tools/assets/textures/generate_gypsum_texture.py` | 立方体贴图 + 斜坡 GLB 换 PNG     |
 | `tools/assets/textures/generate_face_textures.py`  | material_1~4 面板 texture+normal |
+| `tools/assets/textures/generate_surface_patterns.py` | 印花标识、滚刷平铺纹样和对应 i18n 名称 |
 
 ### Icon
+
+工厂 GLB 可直接使用 Blender 烘焙，无需编译或运行游戏：
+
+```bash
+Blender --background --python tools/assets/models/factory/bake_factory_previews.py \
+  -- --only rotator counter_rotator --output-dir /tmp/oif-preview --bake-icons --top-view
+```
+
+`--only` 可指定其他资源目录；有 `extended.glb` 时会同时生成伸出预览。
+图标仍为 128×128 透明 PNG，不能画一个与实际模型不一致的替代图。
+既有游戏渲染器 bake 入口如下；会调用 `cargo run`，仅在会话允许运行时使用，
+遵守 AGENTS.md 和用户指令，不能因烘图标自行绕过运行限制。
 
 ```bash
 ./scripts/bake_scene_icons.sh --materials-only --only <id>
