@@ -14,12 +14,14 @@ use crate::game::ui::features::session_busy::spawn_session_busy_overlay;
 use crate::game::ui::screens::{
     SaveListSpawnCtx, save_list_panel_size, spawn_main_menu, spawn_save_list,
 };
+use crate::shared::save::SaveState;
 
 /// 按当前屏同步挂载主菜单与存档列表
 pub fn sync_start_menu_mounts(
     ui_context: crate::game::ui::access::UiContext,
     mode: Res<State<GameMode>>,
     navigation: Res<UiNavigation>,
+    save_state: Res<SaveState>,
     busy: Res<SessionBusy>,
     root: Option<Res<UiRootEntity>>,
     ui_scale: Res<UiScale>,
@@ -118,7 +120,7 @@ pub fn sync_start_menu_mounts(
             let (panel_w, panel_h) = save_list_panel_size(win_w, win_h, ui_scale.0);
             // 须在 with_children 延后执行前解析完（延后阶段已离开 UI 命令提交）
             let spawn_ctx = SaveListSpawnCtx {
-                title: save_list_title(),
+                title: save_list_title(save_state.collection),
                 puzzle_heading: i18n.t("save.title.select_puzzle_list"),
                 solution_heading: i18n.t("save.title.select_solution"),
                 icons: ui_icons(),

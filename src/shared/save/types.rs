@@ -27,6 +27,11 @@ pub struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// 内建关卡谜题只读，所属方案仍可自由保存和管理。
+    pub fn is_read_only(&self) -> bool {
+        self.solution.is_none() && crate::shared::levels::is_builtin(&self.puzzle)
+    }
+
     pub fn puzzle(name: impl Into<String>) -> Self {
         Self {
             puzzle: normalized_save_name(&name.into()),
@@ -115,8 +120,30 @@ pub fn read_cover_png(slot: &SaveSlot) -> Option<Vec<u8>> {
     }
 }
 
+/// 共用存档列表的数据集合与谜题编辑权限。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveCollection {
+    #[default]
+    User,
+    Levels,
+}
+
+impl SaveCollection {
+    /// 只有用户集合提供谜题创作入口。
+    pub fn allows_puzzle_editing(self) -> bool {
+        self == Self::User
+    }
+
+    /// 谜题和它的全部方案始终归属于同一集合。
+    fn contains(self, puzzle: &str) -> bool {
+        crate::shared::levels::is_builtin(puzzle) == (self == Self::Levels)
+    }
+}
+
+/// 当前会话存档及共用列表的选择状态。
 #[derive(Resource, Default)]
 pub struct SaveState {
+    pub collection: SaveCollection,
     pub current: Option<SaveSlot>,
     pub current_kind: Option<SaveKind>,
     pub entries: Vec<SaveEntry>,
@@ -127,8 +154,39 @@ pub struct SaveState {
 }
 
 impl SaveState {
+    /// 切换列表集合并清理旧选择，关卡模式默认选中第一关。
+    pub fn set_collection(&mut self, collection: SaveCollection) {
+        self.collection = collection;
+        self.selected_puzzle = None;
+        self.selected_solution = None;
+        self.refresh();
+        if collection == SaveCollection::Levels {
+            let first = self
+                .top_level_worlds()
+                .next()
+                .map(|entry| entry.slot.puzzle.clone());
+            self.select_puzzle(first);
+        }
+    }
+
+    /// 刷新当前集合，关卡始终按教学顺序排列。
     pub fn refresh(&mut self) {
         self.entries = list_save_entries();
+        self.entries
+            .retain(|entry| self.collection.contains(&entry.slot.puzzle));
+        if self.collection == SaveCollection::Levels {
+            self.entries
+                .sort_by_key(|entry| crate::shared::levels::order(&entry.slot.puzzle));
+        }
+        if self.selected_puzzle.as_ref().is_some_and(|selected| {
+            !self
+                .entries
+                .iter()
+                .any(|entry| entry.slot.puzzle == *selected && entry.kind != SaveKind::Solution)
+        }) {
+            self.selected_puzzle = None;
+            self.selected_solution = None;
+        }
         self.refresh_selected_puzzle_solutions();
         self.prune_selected_solution();
     }

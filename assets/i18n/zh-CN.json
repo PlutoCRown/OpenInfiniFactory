@@ -554,5 +554,8 @@
   "save_settings.picker_failed": "无法读取所选文件。",
   "save_settings.selecting": "正在选择文件…",
   "save_settings.mobile_picker_unavailable": "此移动平台尚未接入系统文件选择器。",
-  "panel.pattern": "图案"
+  "panel.pattern": "图案",
+  "button.level_mode": "关卡模式",
+  "save.title.levels": "教学关卡",
+  "save.kind.level": "教学"
 }

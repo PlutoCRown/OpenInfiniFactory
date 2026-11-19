@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "kind": "puzzle",
+  "name": "04 · 红色出厂标准",
+  "solution_spawn": {
+    "x": 4.5,
+    "y": 8.5,
+    "z": 12.5,
+    "yaw": 0.25,
+    "pitch": -0.5,
+    "flying": true
+  },
+  "factory_block_filter": {
+    "mode": "whitelist",
+    "kinds": [
+      "Conveyor",
+      "Welder",
+      "Detector",
+      "Wire",
+      "Pusher",
+      "Roller"
+    ]
+  },
+  "sun": {
+    "direction": [
+      0.76,
+      0.94,
+      0.4
+    ],
+    "illuminance": 7600,
+    "skybox_brightness": 850
+  },
+  "ambient": {
+    "brightness": 240
+  },
+  "level": {
+    "order": 4,
+    "objective": "给每块材料刷上一面红漆，再送进南侧验收器；未刷或多刷都不合格。",
+    "objective_en": "Paint exactly one face of each block red before delivering it to the southern goal.",
+    "hints": [
+      "先像第一关一样搭一条朝南的运输线。",
+      "石座上可放滚刷机，让工作面朝向运输线，并把漆色配置为红色。",
+      "滚刷完成的漆面下一回合生效，工作站与验收器之间留出运输距离。验收只要求恰好一面红漆。"
+    ],
+    "hints_en": [
+      "Build a southbound conveyor line as in the first lesson.",
+      "Place a roller on the pedestal, face it toward the line, and configure red paint.",
+      "Paint takes effect at the start of the next turn. Leave travel distance after the roller; the goal requires exactly one red face."
+    ],
+    "scene": "白色石英涂装台与红色矿石背景柱",
+    "scene_en": "A quartz finishing pad with iron-ore pillars"
+  }
+}

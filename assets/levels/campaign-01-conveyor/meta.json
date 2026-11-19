@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "kind": "puzzle",
+  "name": "01 · 第一条运输线",
+  "solution_spawn": {
+    "x": 4.5,
+    "y": 8.5,
+    "z": 12.5,
+    "yaw": 0.25,
+    "pitch": -0.5,
+    "flying": true
+  },
+  "factory_block_filter": {
+    "mode": "whitelist",
+    "kinds": [
+      "Conveyor"
+    ]
+  },
+  "sun": {
+    "direction": [
+      0.76,
+      0.94,
+      0.4
+    ],
+    "illuminance": 7600,
+    "skybox_brightness": 850
+  },
+  "ambient": {
+    "brightness": 240
+  },
+  "level": {
+    "order": 1,
+    "objective": "用传送带把生成器产出的方块送到南侧绿色验收器。",
+    "objective_en": "Carry the generated block to the green goal in the south using conveyors.",
+    "hints": [
+      "传送带放在材料正下方：材料高度为 2，传送带高度为 1。",
+      "让箭头朝向验收器，连接生成器下方到验收器前的六格。",
+      "运行模拟或逐回合前进，绿色验收计数增加即说明运输成功。"
+    ],
+    "hints_en": [
+      "Place conveyors one cell below the material (material y=2, conveyor y=1).",
+      "Point the arrows south and connect the six cells from under the generator to the goal.",
+      "Start or step the simulation; an increasing green goal count means the delivery works."
+    ],
+    "scene": "草地上的石英运输练习台",
+    "scene_en": "A quartz training pad in a grassy clearing"
+  }
+}

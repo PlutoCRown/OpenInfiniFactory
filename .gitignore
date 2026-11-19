@@ -5,6 +5,8 @@
 /dist
 /logs
 /assets/showcases/config.ron
+/assets/levels/config.ron
+/assets/levels/*/solutions/
 /e2e/saves/config.ron
 
 # Python

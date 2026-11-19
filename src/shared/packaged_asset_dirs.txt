@@ -28,6 +28,11 @@ factory_blocks/welder
 factory_blocks/wire
 fonts
 i18n
+levels
+levels/campaign-01-conveyor
+levels/campaign-02-welder
+levels/campaign-03-detector
+levels/campaign-04-roller
 material_blocks
 material_blocks/copper
 material_blocks/crystal

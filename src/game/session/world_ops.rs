@@ -134,6 +134,14 @@ pub fn switch_to_edit_mode_and_rebuild(
     playing: &mut PlayingWorldParams,
     session: &mut SessionStateParams,
 ) {
+    if session
+        .save_state
+        .current
+        .as_ref()
+        .is_some_and(|slot| crate::shared::levels::is_builtin(&slot.puzzle))
+    {
+        return;
+    }
     if let Some(puzzle_snapshot) = &session.solution_state.puzzle_snapshot {
         *playing.world = puzzle_snapshot.clone();
         refresh_static_generated_markers(&mut playing.world);
@@ -187,6 +195,9 @@ pub fn load_world_into_session(
     current_mode: GameMode,
     next_state: &mut NextState<GameMode>,
 ) {
+    if slot.is_read_only() {
+        return;
+    }
     // 进入世界即记录最近游玩时间；进入 Solution 时同时更新所属 Puzzle
     if !mark_save_played(slot) {
         bevy::log::warn!(
@@ -212,7 +223,11 @@ pub fn load_world_into_session(
         loaded.factory_block_filter.as_ref(),
     );
     if let Some(hotbar) = loaded.hotbar {
-        session.inventory.apply_saved_hotbar(hotbar);
+        if entry == WorldEntryMode::PlaySolution {
+            session.inventory.apply_saved_solution_hotbar(hotbar);
+        } else {
+            session.inventory.apply_saved_hotbar(hotbar);
+        }
     }
     session.placement.selected = 0;
 

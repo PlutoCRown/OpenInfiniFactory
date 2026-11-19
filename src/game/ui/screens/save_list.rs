@@ -5,9 +5,9 @@ use bevy::ui_widgets::ScrollArea;
 use super::super::types::{
     LocalizedText, PanelVisibility, SaveListAction, SaveListCloseButton, SaveListCoverHost,
     SaveListCoverImage, SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint,
-    SaveListPanel, SaveListPreviewTitle, SaveListPuzzleRows, SaveListRowKind, SaveListRowMeta,
-    SaveListRowName, SaveListSaveRow, SaveListSolutionRows, SaveListSolutionSection,
-    SaveListTitleText,
+    SaveListLevelDescription, SaveListPanel, SaveListPreviewTitle, SaveListPuzzleRows,
+    SaveListRowKind, SaveListRowMeta, SaveListRowName, SaveListSaveRow, SaveListSolutionRows,
+    SaveListSolutionSection, SaveListTitleText,
 };
 use crate::game::ui::access::{i18n, ui_icons};
 use crate::game::ui::components::{
@@ -220,6 +220,32 @@ fn spawn_right_column(body: &mut ChildSpawnerCommands, heading: String, icons: &
                     Visibility::Hidden,
                     Pickable::IGNORE,
                 ));
+                host.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        padding: UiRect::all(Val::Px(12.0)),
+                        overflow: Overflow::scroll_y(),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                    ScrollArea,
+                ))
+                .with_children(|description| {
+                    description.spawn((
+                        text("", 14.0, HEADING_COLOR),
+                        Node {
+                            display: Display::None,
+                            width: Val::Percent(100.0),
+                            padding: UiRect::all(Val::Px(12.0)),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.12, 0.11, 0.12, 0.94)),
+                        SaveListLevelDescription,
+                    ));
+                });
             });
         spawn_solution_strip(detail, heading, icons);
         detail.spawn((

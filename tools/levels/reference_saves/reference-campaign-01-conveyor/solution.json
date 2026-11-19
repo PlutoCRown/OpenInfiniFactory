@@ -1,0 +1,65 @@
+{
+  "puzzle_id": "campaign-01-conveyor",
+  "blocks": [
+    {
+      "kind": "Conveyor",
+      "position": [
+        0,
+        1,
+        0
+      ],
+      "facing": "South",
+      "settings": null
+    },
+    {
+      "kind": "Conveyor",
+      "position": [
+        0,
+        1,
+        1
+      ],
+      "facing": "South",
+      "settings": null
+    },
+    {
+      "kind": "Conveyor",
+      "position": [
+        0,
+        1,
+        2
+      ],
+      "facing": "South",
+      "settings": null
+    },
+    {
+      "kind": "Conveyor",
+      "position": [
+        0,
+        1,
+        3
+      ],
+      "facing": "South",
+      "settings": null
+    },
+    {
+      "kind": "Conveyor",
+      "position": [
+        0,
+        1,
+        4
+      ],
+      "facing": "South",
+      "settings": null
+    },
+    {
+      "kind": "Conveyor",
+      "position": [
+        0,
+        1,
+        5
+      ],
+      "facing": "South",
+      "settings": null
+    }
+  ]
+}

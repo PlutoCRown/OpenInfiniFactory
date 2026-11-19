@@ -1,14 +1,16 @@
 use bevy::prelude::*;
 
 use crate::game::ui::access::i18n;
-use crate::shared::save::{SaveKind, SaveState, format_relative_saved_at};
+use crate::shared::save::{SaveCollection, SaveKind, SaveState, format_relative_saved_at};
 
 use super::types::SaveListAction;
 
+/// 存档列表按钮使用当前集合及选择状态生成视图。
 pub struct SaveListViewCtx<'a> {
     pub save_state: &'a SaveState,
 }
 
+/// 按钮视图统一描述标签、选择状态、权限和显隐。
 pub struct ActionButtonView {
     pub label: String,
     pub kind: Option<String>,
@@ -22,6 +24,7 @@ pub struct ActionButtonView {
 }
 
 impl SaveListAction {
+    /// 根据存档集合和当前选择生成按钮外观及操作权限。
     pub fn button_view(&self, ctx: &SaveListViewCtx<'_>) -> ActionButtonView {
         let free_selected = selected_is_free(ctx.save_state);
         ActionButtonView {
@@ -31,12 +34,24 @@ impl SaveListAction {
             favorite: self.button_favorite(ctx),
             enabled: self.is_enabled(ctx.save_state),
             selected: self.button_selected(ctx),
-            display: self.button_display(free_selected),
+            display: self.button_display(free_selected, ctx.save_state.collection),
         }
     }
 
     /// 是否可点（不碰 i18n，observer 里也能用）
     pub fn is_enabled(&self, save_state: &SaveState) -> bool {
+        if !save_state.collection.allows_puzzle_editing()
+            && matches!(
+                self,
+                Self::NewPuzzle
+                    | Self::NewFree
+                    | Self::EditSelectedPuzzle
+                    | Self::RenameSelectedPuzzle
+                    | Self::DeleteSelectedPuzzle
+            )
+        {
+            return false;
+        }
         match self {
             Self::SelectPuzzle(storage) => save_state
                 .top_level_worlds()
@@ -69,6 +84,7 @@ impl SaveListAction {
         }
     }
 
+    /// 返回当前动作或存档对应的显示名称。
     fn button_label(&self, ctx: &SaveListViewCtx<'_>) -> String {
         let save_state = ctx.save_state;
         match self {
@@ -90,6 +106,7 @@ impl SaveListAction {
         }
     }
 
+    /// 返回存档最近游玩的相对时间。
     fn button_meta(&self, ctx: &SaveListViewCtx<'_>) -> Option<String> {
         let entry = match self {
             Self::SelectPuzzle(storage) => ctx
@@ -113,6 +130,7 @@ impl SaveListAction {
         Some(format_relative_saved_at(last_play_time, now))
     }
 
+    /// 在内置集合中将谜题显示为关卡，其余集合保留存档种类。
     fn button_kind(&self, ctx: &SaveListViewCtx<'_>) -> Option<String> {
         match self {
             Self::SelectPuzzle(storage) => {
@@ -121,6 +139,9 @@ impl SaveListAction {
                     .top_level_worlds()
                     .find(|entry| entry.slot.puzzle == *storage)?;
                 let kind_key = match entry.kind {
+                    SaveKind::Puzzle if ctx.save_state.collection == SaveCollection::Levels => {
+                        "save.kind.level"
+                    }
                     SaveKind::Puzzle => "save.kind.puzzle",
                     SaveKind::Free => "save.kind.free",
                     SaveKind::Solution => "save.kind.solution",
@@ -131,6 +152,7 @@ impl SaveListAction {
         }
     }
 
+    /// 返回存档行的收藏状态。
     fn button_favorite(&self, ctx: &SaveListViewCtx<'_>) -> bool {
         match self {
             Self::SelectPuzzle(storage) => ctx
@@ -142,6 +164,7 @@ impl SaveListAction {
         }
     }
 
+    /// 返回存档行或方案卡片是否选中。
     fn button_selected(&self, ctx: &SaveListViewCtx<'_>) -> bool {
         match self {
             Self::SelectPuzzle(storage) => {
@@ -154,7 +177,20 @@ impl SaveListAction {
         }
     }
 
-    fn button_display(&self, free_selected: bool) -> Option<Display> {
+    /// 关卡隐藏谜题管理操作，自由世界隐藏方案相关操作。
+    fn button_display(&self, free_selected: bool, collection: SaveCollection) -> Option<Display> {
+        if !collection.allows_puzzle_editing()
+            && matches!(
+                self,
+                Self::NewPuzzle
+                    | Self::NewFree
+                    | Self::EditSelectedPuzzle
+                    | Self::RenameSelectedPuzzle
+                    | Self::DeleteSelectedPuzzle
+            )
+        {
+            return Some(Display::None);
+        }
         match self {
             Self::EditSelectedPuzzle
             | Self::RenameSelectedSolution
@@ -174,10 +210,12 @@ pub fn selected_top_level_kind(save_state: &SaveState) -> Option<SaveKind> {
         .map(|entry| entry.kind)
 }
 
+/// 判断选中存档是否为自由世界。
 fn selected_is_free(save_state: &SaveState) -> bool {
     selected_top_level_kind(save_state) == Some(SaveKind::Free)
 }
 
+/// 将方案存储标识转换成玩家设置的显示名称。
 fn solution_display_name(save_state: &SaveState, storage: &str) -> String {
     save_state
         .selected_puzzle_solutions()
@@ -187,6 +225,7 @@ fn solution_display_name(save_state: &SaveState, storage: &str) -> String {
         .unwrap_or_else(|| storage.to_string())
 }
 
+/// 按当前集合的顺序生成左侧列表行。
 pub fn save_list_puzzle_rows(save_state: &SaveState) -> Vec<String> {
     save_state
         .top_level_worlds()
@@ -194,6 +233,74 @@ pub fn save_list_puzzle_rows(save_state: &SaveState) -> Vec<String> {
         .collect()
 }
 
-pub fn save_list_title() -> String {
-    i18n.t("save.title.play_solution")
+/// 根据普通存档或内置关卡集合生成列表标题。
+pub fn save_list_title(collection: SaveCollection) -> String {
+    i18n.t(match collection {
+        SaveCollection::User => "save.title.play_solution",
+        SaveCollection::Levels => "save.title.levels",
+    })
+}
+
+/// 验证关卡集合的谜题权限和玩家方案权限彼此独立。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::save::{SaveEntry, SaveSlot};
+
+    /// 构建一关及其玩家方案，不读取或修改持久化存档。
+    fn level_state() -> SaveState {
+        let mut state = SaveState::default();
+        state.collection = SaveCollection::Levels;
+        state.entries = [
+            SaveSlot::puzzle("level-test"),
+            SaveSlot::solution("level-test", "my-solution"),
+        ]
+        .into_iter()
+        .map(|slot| SaveEntry {
+            kind: slot.kind(),
+            name: slot.storage_path(),
+            slot,
+            created_at: None,
+            updated_at: None,
+            last_play_time: None,
+            favorite: false,
+        })
+        .collect();
+        state.select_puzzle(Some("level-test".into()));
+        state.select_solution(Some("my-solution".into()));
+        state
+    }
+
+    /// 关卡谜题的管理按钮不可见且不可执行，方案仍能新建、管理和开始游玩。
+    #[test]
+    fn level_puzzles_are_read_only_while_solutions_remain_editable() {
+        let state = level_state();
+        for action in [
+            SaveListAction::NewPuzzle,
+            SaveListAction::NewFree,
+            SaveListAction::EditSelectedPuzzle,
+            SaveListAction::RenameSelectedPuzzle,
+            SaveListAction::DeleteSelectedPuzzle,
+        ] {
+            assert!(!action.is_enabled(&state), "{action:?}");
+            assert_eq!(
+                action.button_display(false, SaveCollection::Levels),
+                Some(Display::None),
+                "{action:?}"
+            );
+        }
+        for action in [
+            SaveListAction::NewSolution,
+            SaveListAction::RenameSelectedSolution,
+            SaveListAction::DeleteSelectedSolution,
+            SaveListAction::StartGame,
+        ] {
+            assert!(action.is_enabled(&state), "{action:?}");
+            assert_ne!(
+                action.button_display(false, SaveCollection::Levels),
+                Some(Display::None),
+                "{action:?}"
+            );
+        }
+    }
 }

@@ -1,0 +1,35 @@
+{
+  "puzzle_id": "campaign-03-detector",
+  "blocks": [
+    {
+      "kind": "Pusher",
+      "position": [
+        -1,
+        2,
+        0
+      ],
+      "facing": "East",
+      "settings": null
+    },
+    {
+      "kind": "Detector",
+      "position": [
+        0,
+        2,
+        1
+      ],
+      "facing": "North",
+      "settings": null
+    },
+    {
+      "kind": "Wire",
+      "position": [
+        -1,
+        2,
+        1
+      ],
+      "facing": "North",
+      "settings": null
+    }
+  ]
+}

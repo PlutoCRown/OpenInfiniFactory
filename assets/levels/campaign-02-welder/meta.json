@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "kind": "puzzle",
+  "name": "02 · 两块成为一体",
+  "solution_spawn": {
+    "x": 4.5,
+    "y": 8.5,
+    "z": 12.5,
+    "yaw": 0.25,
+    "pitch": -0.5,
+    "flying": true
+  },
+  "factory_block_filter": {
+    "mode": "whitelist",
+    "kinds": [
+      "Conveyor",
+      "Welder"
+    ]
+  },
+  "sun": {
+    "direction": [
+      0.76,
+      0.94,
+      0.4
+    ],
+    "illuminance": 7600,
+    "skybox_brightness": 850
+  },
+  "ambient": {
+    "brightness": 240
+  },
+  "level": {
+    "order": 2,
+    "objective": "把两路独立材料焊成横向两格成品，再同时送进并排的两个验收格。",
+    "objective_en": "Weld the two independent inputs into a two-block product and deliver it to the paired goal.",
+    "hints": [
+      "两路生成器的节拍已调好，铺好朝南的双车道后，材料会并排到达工作站。",
+      "两格材料都必须处在焊点上：在工位两侧各放一台焊接器，工作面相向。",
+      "只有相邻还不够；两个验收格要求同一个焊接结构。"
+    ],
+    "hints_en": [
+      "The inputs are timed to arrive side by side when carried south on two lanes.",
+      "Each input needs its own weld point: place a welder on each side of the station, facing inward.",
+      "Adjacent loose blocks will not pass; both goal cells require one welded structure."
+    ],
+    "scene": "双车道石英装配台，两侧预留焊接器石座",
+    "scene_en": "A two-lane assembly pad with stone welder pedestals"
+  }
+}

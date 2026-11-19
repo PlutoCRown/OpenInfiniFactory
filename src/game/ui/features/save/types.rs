@@ -53,6 +53,10 @@ pub struct SaveListFreeHint;
 #[derive(Component)]
 pub struct SaveListCoverHost;
 
+/// 关卡目标和操作提示，在封面区域显示可滚动说明。
+#[derive(Component)]
+pub struct SaveListLevelDescription;
+
 /// 封面 ImageNode
 #[derive(Component)]
 pub struct SaveListCoverImage;

@@ -66,13 +66,26 @@ pub fn read_save_asset(save_name: &str, file: &str) -> Option<Arc<[u8]>> {
         .cloned()
 }
 
+/// 写入存档附件，内建谜题仅允许更新收藏和游玩时间。
 pub fn write_save_bytes(save_name: &str, file: &str, value: &[u8]) -> bool {
-    lock_vault().put(save_file_key(save_name, file), value.to_vec());
+    let mut vault = lock_vault();
+    if crate::shared::levels::is_builtin(save_name)
+        && (file != META_FILE
+            || !vault
+                .get(&save_file_key(save_name, file))
+                .is_some_and(|previous| crate::shared::levels::allows_meta_update(previous, value)))
+    {
+        return false;
+    }
+    vault.put(save_file_key(save_name, file), value.to_vec());
     true
 }
 
 /// 删除单个存档附件；内存镜像和各平台落盘队列同步更新。
 pub fn remove_save_file(save_name: &str, file: &str) {
+    if crate::shared::levels::is_builtin(save_name) {
+        return;
+    }
     let key = save_file_key(save_name, file);
     let mut vault = lock_vault();
     if vault.entries.remove(&key).is_some() {
@@ -86,9 +99,9 @@ pub fn read_save_text(save_name: &str, file: &str) -> Option<String> {
     lock_vault().get_text(&save_file_key(save_name, file))
 }
 
+/// 通过同一只读检查写入文本，避免绕过内建谜题保护。
 pub fn write_save_text(save_name: &str, file: &str, value: &str) -> bool {
-    lock_vault().put_text(save_file_key(save_name, file), value);
-    true
+    write_save_bytes(save_name, file, value.as_bytes())
 }
 /// 写入仅供当前进程使用的测试存档，不进入持久化队列
 pub(crate) fn write_ephemeral_save(save_name: &str, file: &str, value: &[u8]) -> bool {
@@ -104,11 +117,19 @@ pub fn save_exists(save_name: &str) -> bool {
         .is_some()
 }
 
+/// 删除玩家存档目录，保留官方关卡本体。
 pub fn remove_save_folder(save_name: &str) -> bool {
+    if crate::shared::levels::is_builtin(save_name) {
+        return false;
+    }
     lock_vault().remove_prefix(&save_folder_prefix(save_name))
 }
 
+/// 移动玩家存档目录，禁止覆盖或移走官方关卡。
 pub fn rename_save_folder(old_name: &str, new_name: &str) -> bool {
+    if crate::shared::levels::is_builtin(old_name) || crate::shared::levels::is_builtin(new_name) {
+        return false;
+    }
     if save_exists(new_name) {
         return false;
     }

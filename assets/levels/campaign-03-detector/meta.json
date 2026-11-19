@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "kind": "puzzle",
+  "name": "03 · 看见才推动",
+  "solution_spawn": {
+    "x": 4.5,
+    "y": 8.5,
+    "z": 12.5,
+    "yaw": 0.25,
+    "pitch": -0.5,
+    "flying": true
+  },
+  "factory_block_filter": {
+    "mode": "whitelist",
+    "kinds": [
+      "Conveyor",
+      "Welder",
+      "Detector",
+      "Wire",
+      "Pusher"
+    ]
+  },
+  "sun": {
+    "direction": [
+      0.76,
+      0.94,
+      0.4
+    ],
+    "illuminance": 7600,
+    "skybox_brightness": 850
+  },
+  "ambient": {
+    "brightness": 240
+  },
+  "level": {
+    "order": 3,
+    "objective": "检测生成格里的材料，用电线给活塞供电，把它向东推入相邻验收格。",
+    "objective_en": "Detect material in the input cell and wire the signal to a pusher that delivers it east into the goal.",
+    "hints": [
+      "石台占住了材料下方，不能在生成格下铺传送带。活塞应放在生成格西侧、朝东。",
+      "把方块传感器放在生成格南侧、朝北，让它看见材料；用一格电线连接传感器与活塞的侧面。",
+      "有材料时信号变亮、活塞伸出；验收后断电，活塞收回，等待下一块。"
+    ],
+    "hints_en": [
+      "The solid worktop prevents a conveyor below the input. Place an east-facing pusher west of the generator.",
+      "Place a north-facing detector south of the input, then join it to the pusher's side with one wire.",
+      "Material turns the signal on and extends the pusher. After acceptance, the signal drops and the pusher retracts."
+    ],
+    "scene": "抬高的实体石台与玻璃背景柱",
+    "scene_en": "A raised solid worktop with glass pillars"
+  }
+}

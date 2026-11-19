@@ -216,7 +216,11 @@ fn load_puzzle_world(puzzle: &str) -> Option<WorldBlocks> {
     Some(world)
 }
 
+/// 保存可写存档，并保留已有名字、光照及扩展参数。
 fn write_save(slot: &SaveSlot, mut save: SaveFile) -> bool {
+    if slot.is_read_only() {
+        return false;
+    }
     let now = unix_now_secs();
     // 覆盖保存：名字 / 光照 / 创建时间只保留磁盘上已有的；每次写入刷新 updated_at
     let existing = read_save(slot);
@@ -260,6 +264,13 @@ fn write_save(slot: &SaveSlot, mut save: SaveFile) -> bool {
     true
 }
 
+/// 按标准存档类型归一化元数据，统一缺省值及浮点表示后再比较权限。
+pub(crate) fn canonical_metadata(bytes: &[u8]) -> Option<serde_json::Value> {
+    let meta: SaveMeta = serde_json::from_slice(bytes).ok()?;
+    serde_json::to_value(meta).ok()
+}
+
+/// 取得存档元数据使用的 Unix 秒时间戳。
 fn unix_now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

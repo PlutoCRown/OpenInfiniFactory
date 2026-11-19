@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "name": "02 · 两块成为一体",
+  "description": "把两路独立材料焊成横向两格成品，再同时送进并排的两个验收格。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "blocks": [
+        {
+          "position": [
+            0,
+            2,
+            2
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        },
+        {
+          "position": [
+            1,
+            2,
+            2
+          ],
+          "expect": {
+            "kind_detail": {
+              "type": "material"
+            },
+            "structure": {
+              "size": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "turn": 7,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 1
+        }
+      ]
+    },
+    {
+      "turn": 19,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 115,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 10
+        }
+      ]
+    }
+  ]
+}

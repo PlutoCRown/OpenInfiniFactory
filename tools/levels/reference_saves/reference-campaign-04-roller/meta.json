@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "04 · 红色出厂标准（参考解法）",
+  "player": {
+    "x": 4.5,
+    "y": 8.5,
+    "z": 12.5,
+    "yaw": 0.25,
+    "pitch": -0.5,
+    "flying": true
+  }
+}

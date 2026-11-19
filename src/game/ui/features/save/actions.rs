@@ -18,6 +18,7 @@ use super::prompt::{
 use super::types::SaveListAction;
 use super::view::selected_top_level_kind;
 
+/// 将可用的存档列表点击转换为业务动作。
 pub fn emit_save_list_actions(
     mut click: On<PointerClick>,
     mode: Res<State<GameMode>>,
@@ -63,6 +64,7 @@ pub fn emit_save_list_actions(
     }
 }
 
+/// 分发存档列表操作，并在执行前再次校验当前集合权限。
 pub fn dispatch_save_list_actions(
     mut commands: Commands,
     ui_context: UiContext,
@@ -84,6 +86,9 @@ pub fn dispatch_save_list_actions(
             continue;
         }
         let action = action.kind.clone();
+        if !action.is_enabled(&save_state) {
+            continue;
+        }
         match action {
             SaveListAction::NewPuzzle => open_new_puzzle_prompt(&mut commands),
             SaveListAction::NewFree => open_new_free_prompt(&mut commands),

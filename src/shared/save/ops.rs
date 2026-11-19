@@ -161,6 +161,9 @@ pub fn save_solution_as(
 
 /// 改名：更新 meta 中的名字；文件夹仅在 sanitize 后可用时跟着改
 pub fn rename_save_to(old: &SaveSlot, name: &str) -> Option<SaveSlot> {
+    if old.is_read_only() {
+        return None;
+    }
     let name = name.trim();
     if name.is_empty() {
         return None;
@@ -345,6 +348,9 @@ pub fn read_save_settings(slot: &SaveSlot) -> Option<SaveSettingsData> {
 
 /// 只写入存档设置，不改变方块数据和玩家脏状态。
 pub fn write_save_settings(slot: &SaveSlot, settings: &SaveSettingsData) -> bool {
+    if slot.is_read_only() {
+        return false;
+    }
     let Some(mut save) = read_save(slot) else {
         return false;
     };
@@ -395,7 +401,11 @@ pub fn has_solutions_for_puzzle(puzzle: &str) -> bool {
     !persistent_storage::list_solution_names(puzzle).is_empty()
 }
 
+/// 谜题创作变更时清除旧方案，官方关卡始终保留玩家方案。
 pub fn invalidate_solutions_for_puzzle(puzzle: &str) -> usize {
+    if crate::shared::levels::is_builtin(puzzle) {
+        return 0;
+    }
     persistent_storage::list_solution_names(puzzle)
         .into_iter()
         .filter(|name| delete_save(&SaveSlot::solution(puzzle, name)))

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "name": "04 · 红色出厂标准",
+  "description": "给每块材料刷上一面红漆，再送进南侧验收器；未刷或多刷都不合格。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "turn": 6,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 1
+        }
+      ]
+    },
+    {
+      "turn": 18,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 114,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 10
+        }
+      ]
+    }
+  ]
+}

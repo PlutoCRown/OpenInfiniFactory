@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "03 · 看见才推动（参考解法）",
+  "player": {
+    "x": 4.5,
+    "y": 8.5,
+    "z": 12.5,
+    "yaw": 0.25,
+    "pitch": -0.5,
+    "flying": true
+  }
+}

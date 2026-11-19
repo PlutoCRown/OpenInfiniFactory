@@ -31,6 +31,7 @@ pub struct PendingWorldLoad {
     cover_frame: Option<SceneFrameReady>,
 }
 
+/// 异步加载可游玩的存档，官方关卡只能从方案进入。
 pub fn handle_load_world(
     mut requests: MessageReader<LoadWorld>,
     mut pending: ResMut<PendingWorldLoad>,
@@ -41,6 +42,13 @@ pub fn handle_load_world(
     mut commands: Commands,
 ) {
     for request in requests.read() {
+        if request.slot.is_read_only() {
+            warn!(
+                "内建关卡只允许进入玩家方案：{}",
+                request.slot.storage_path()
+            );
+            continue;
+        }
         edit_history.clear();
         *busy = SessionBusy::Loading;
         pending.ready = None;

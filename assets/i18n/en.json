@@ -554,5 +554,8 @@
   "save_settings.picker_failed": "Could not read the selected file.",
   "save_settings.selecting": "Choosing a file…",
   "save_settings.mobile_picker_unavailable": "The system file picker is not connected on this mobile platform yet.",
-  "panel.pattern": "Pattern"
+  "panel.pattern": "Pattern",
+  "button.level_mode": "Level Mode",
+  "save.title.levels": "Tutorial Levels",
+  "save.kind.level": "Tutorial"
 }

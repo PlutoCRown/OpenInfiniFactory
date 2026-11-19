@@ -11,9 +11,10 @@ use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::screens::{spawn_save_puzzle_row, spawn_save_solution_card};
 use crate::game::ui::types::{
     SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
-    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPreviewTitle,
-    SaveListPuzzleRows, SaveListRenderState, SaveListRowKind, SaveListRowMeta, SaveListRowName,
-    SaveListSolutionRows, SaveListSolutionSection, SaveListTitleText,
+    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListLevelDescription,
+    SaveListPreviewTitle, SaveListPuzzleRows, SaveListRenderState, SaveListRowKind,
+    SaveListRowMeta, SaveListRowName, SaveListSolutionRows, SaveListSolutionSection,
+    SaveListTitleText,
 };
 use crate::shared::save::{SaveKind, SaveSlot, SaveState, read_cover_png};
 
@@ -35,8 +36,12 @@ pub fn update_save_list_rows(
     mut commands: Commands,
     mut titles: Query<
         (&mut Text, Has<SaveListPreviewTitle>),
-        Or<(With<SaveListTitleText>, With<SaveListPreviewTitle>)>,
+        (
+            Or<(With<SaveListTitleText>, With<SaveListPreviewTitle>)>,
+            Without<SaveListLevelDescription>,
+        ),
     >,
+    mut level_descriptions: Query<(&mut Text, &mut Node), With<SaveListLevelDescription>>,
     puzzle_rows_query: Query<Entity, With<SaveListPuzzleRows>>,
     solution_rows_query: Query<Entity, With<SaveListSolutionRows>>,
     children_query: Query<&Children>,
@@ -99,7 +104,22 @@ pub fn update_save_list_rows(
     ) || render_state.solution_keys != solution_rows;
 
     if structure_changed || locale_changed {
-        let title = save_list_title();
+        let title = save_list_title(save_state.collection);
+        let description = if save_state.collection.allows_puzzle_editing() {
+            None
+        } else {
+            save_state.selected_puzzle.as_deref().and_then(|puzzle| {
+                crate::shared::levels::description(puzzle, crate::game::ui::access::i18n.language())
+            })
+        };
+        for (mut text, mut node) in &mut level_descriptions {
+            text.0 = description.clone().unwrap_or_default();
+            node.display = if description.is_some() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
         let preview = save_state
             .top_level_worlds()
             .find(|entry| Some(&entry.slot.puzzle) == save_state.selected_puzzle.as_ref())

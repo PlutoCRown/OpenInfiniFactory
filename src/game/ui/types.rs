@@ -9,8 +9,8 @@ pub use crate::game::ui::core::{
 };
 pub use crate::game::ui::features::save::types::{
     SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
-    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListPanel,
-    SaveListPreviewTitle, SaveListPuzzleRows, SaveListRenderState, SaveListRowKind,
+    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListLevelDescription,
+    SaveListPanel, SaveListPreviewTitle, SaveListPuzzleRows, SaveListRenderState, SaveListRowKind,
     SaveListRowMeta, SaveListRowName, SaveListSaveRow, SaveListSolutionRows,
     SaveListSolutionSection, SaveListTitleText,
 };
@@ -359,6 +359,16 @@ impl InventoryItems {
         })
     }
 
+    /// 恢复方案快捷栏时按当前背包权限清除旧存档中的禁用物品。
+    pub fn apply_saved_solution_hotbar(&mut self, hotbar: SavedHotbar) {
+        self.apply_saved_hotbar(hotbar);
+        for slot in &mut self.hotbar {
+            if !self.backpack.contains(slot) {
+                *slot = None;
+            }
+        }
+    }
+
     /// 从存档快捷栏 DTO 写回 UI
     pub fn apply_saved_hotbar(&mut self, hotbar: SavedHotbar) {
         self.hotbar = hotbar.map(|slot| {
@@ -410,4 +420,44 @@ impl CarriedItem {
 pub enum SlotArea {
     Hotbar,
     Backpack,
+}
+
+/// 验证方案存档恢复后仍遵守当前谜题提供的背包权限。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::save::FactoryBlockFilterMode;
+
+    /// 旧快捷栏可保留允许的传送带和选区工具，不能带入焊接器或系统方块。
+    #[test]
+    fn saved_solution_hotbar_respects_current_inventory_permissions() {
+        let filter = FactoryBlockFilter {
+            mode: FactoryBlockFilterMode::Whitelist,
+            kinds: vec![BlockKind::Conveyor],
+        };
+        let mut inventory = InventoryItems::for_entry_with_filter(
+            WorldEntryMode::PlaySolution,
+            BuilderMode::Play,
+            Some(&filter),
+        );
+        let mut saved = [None; HOTBAR_SLOTS];
+        saved[0] = Some(SavedHotbarItem::Block(BlockKind::Conveyor));
+        saved[1] = Some(SavedHotbarItem::Block(BlockKind::Welder));
+        saved[2] = Some(SavedHotbarItem::Area(SavedAreaKind::Selection));
+        saved[3] = Some(SavedHotbarItem::Block(BlockKind::Generator));
+        inventory.apply_saved_solution_hotbar(saved);
+
+        assert_eq!(
+            inventory.hotbar[0],
+            Some(InventoryItem::Block(BlockKind::Conveyor))
+        );
+        assert_eq!(inventory.hotbar[1], None);
+        assert_eq!(
+            inventory.hotbar[2],
+            Some(InventoryItem::Area(AreaKind::Selection))
+        );
+        assert_eq!(inventory.hotbar[3], None);
+        assert!(!inventory.can_take_block(BlockKind::Welder));
+        assert!(!inventory.can_take_block(BlockKind::Generator));
+    }
 }

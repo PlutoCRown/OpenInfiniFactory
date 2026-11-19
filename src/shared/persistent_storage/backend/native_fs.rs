@@ -11,7 +11,9 @@ use crate::shared::platform::saves_directory;
 /// 把 saves 目录与 config 灌进内存镜像
 pub fn load_all() -> HashMap<String, Vec<u8>> {
     let root = saves_directory();
-    load_directory(root, &config_path())
+    let mut entries = load_directory(root, &config_path());
+    crate::shared::levels::mount(&mut entries);
+    entries
 }
 
 /// 将选定集合的配置和存档读取为逻辑键，便于验证目录隔离。

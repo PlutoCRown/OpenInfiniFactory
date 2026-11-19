@@ -8,10 +8,11 @@ use crate::game::ui::core::host::UiRootEntity;
 use crate::game::ui::core::runtime::UiPanelContext;
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::menu_button::{MenuButtonClick, MenuButtonSet, spawn_menu_button};
-use crate::shared::save::SaveState;
+use crate::shared::save::{SaveCollection, SaveState};
 
 use super::start_menu_mounts::sync_start_menu_mounts;
 
+/// 注册首页菜单、入口跳转和返回操作。
 pub struct StartMenuPlugin;
 
 /// 主菜单按钮只绑定业务系统，不持有业务资源集合。
@@ -20,11 +21,18 @@ struct StartMenuButton {
     on_click: fn(&mut Commands),
 }
 
+/// 首页菜单按钮按显示顺序绑定各自的业务系统。
 const START_MENU_BUTTONS: &[StartMenuButton] = &[
     StartMenuButton {
         label_key: "button.start_playing",
         on_click: |commands| {
             commands.run_system_cached(open_save_list);
+        },
+    },
+    StartMenuButton {
+        label_key: "button.level_mode",
+        on_click: |commands| {
+            commands.run_system_cached(open_level_list);
         },
     },
     StartMenuButton {
@@ -101,11 +109,17 @@ pub fn spawn_start_menu_buttons(panel: &mut ChildSpawnerCommands) {
                     ..default()
                 })
                 .with_children(|button| {
-                    spawn_menu_button(button, MenuButtonSet::StartMenu, 2, "button.quit_game")
+                    spawn_menu_button(
+                        button,
+                        MenuButtonSet::StartMenu,
+                        (START_MENU_BUTTONS.len() - 1) as u8,
+                        "button.quit_game",
+                    )
                 });
         });
 }
 
+/// 将首页按钮点击转交给对应入口系统。
 fn dispatch_start_menu_clicks(
     mut clicks: MessageReader<MenuButtonClick>,
     mode: Res<State<GameMode>>,
@@ -131,9 +145,20 @@ fn open_save_list(
     mut save_state: ResMut<SaveState>,
     mut solution_state: ResMut<SolutionState>,
 ) {
-    save_state.refresh();
+    save_state.set_collection(SaveCollection::User);
     save_state.select_puzzle(None);
     save_state.select_solution(None);
+    solution_state.save_list_entry = WorldEntryMode::PlaySolution;
+    navigation.show_start_menu(StartMenuPage::SaveList);
+}
+
+/// 关卡入口只展示内置谜题，玩家在各关创建和编辑自己的方案。
+fn open_level_list(
+    mut navigation: ResMut<UiNavigation>,
+    mut save_state: ResMut<SaveState>,
+    mut solution_state: ResMut<SolutionState>,
+) {
+    save_state.set_collection(SaveCollection::Levels);
     solution_state.save_list_entry = WorldEntryMode::PlaySolution;
     navigation.show_start_menu(StartMenuPage::SaveList);
 }

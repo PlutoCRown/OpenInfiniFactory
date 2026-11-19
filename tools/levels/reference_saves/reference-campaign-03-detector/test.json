@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "name": "03 · 看见才推动",
+  "description": "检测生成格里的材料，用电线给活塞供电，把它向东推入相邻验收格。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 1
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "blocks": [
+        {
+          "position": [
+            1,
+            2,
+            0
+          ],
+          "expect": {
+            "kind": "Goal",
+            "layer": "system"
+          }
+        }
+      ],
+      "queries": [
+        {
+          "endpoint": "/power?x=-1&y=2&z=0",
+          "path": "powered",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "turn": 9,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 73,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 10
+        }
+      ]
+    }
+  ]
+}

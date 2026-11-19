@@ -66,6 +66,7 @@ pub fn handle_reset_solution(
     }
 }
 
+/// 将作者方案切回谜题编辑，官方关卡保持方案游玩模式。
 pub fn handle_switch_to_edit_mode(
     mut requests: MessageReader<SwitchToEditMode>,
     mut playing: PlayingWorldParams,
@@ -74,6 +75,14 @@ pub fn handle_switch_to_edit_mode(
     mut edit_history: ResMut<EditHistory>,
 ) {
     for request in requests.read() {
+        if session
+            .save_state
+            .current
+            .as_ref()
+            .is_some_and(|slot| crate::shared::levels::is_builtin(&slot.puzzle))
+        {
+            continue;
+        }
         if request.save_first {
             let player_save = player
                 .single()

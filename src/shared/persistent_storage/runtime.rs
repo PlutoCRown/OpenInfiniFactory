@@ -63,9 +63,10 @@ fn poll_storage_hydrate(mut ready: ResMut<StorageReady>) {
         return;
     };
     let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(entries) = guard.take() else {
+    let Some(mut entries) = guard.take() else {
         return;
     };
+    crate::shared::levels::mount(&mut entries);
     lock_vault().replace_all(entries);
     ready.0 = true;
     bevy::log::info!("storage ready ({:?})", backend::backend_kind());

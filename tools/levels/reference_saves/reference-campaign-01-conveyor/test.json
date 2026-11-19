@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "name": "01 · 第一条运输线",
+  "description": "用传送带把生成器产出的方块送到南侧绿色验收器。",
+  "checkpoints": [
+    {
+      "turn": 0,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "turn": 6,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 1
+        }
+      ]
+    },
+    {
+      "turn": 18,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 2
+        }
+      ]
+    },
+    {
+      "turn": 114,
+      "queries": [
+        {
+          "endpoint": "/acceptors",
+          "path": "acceptors.0.count",
+          "equals": 10
+        }
+      ]
+    }
+  ]
+}
