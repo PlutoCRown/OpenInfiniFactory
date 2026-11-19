@@ -48,15 +48,22 @@ def bake_vertex_ao(
     prev_engine = scene.render.engine
     prev_device = scene.cycles.device
     prev_samples = scene.cycles.samples
+    prev_bake_type = scene.cycles.bake_type
+    bake = scene.render.bake
+    prev_target = bake.target
+    prev_clear = bake.use_clear
+    prev_selected_to_active = bake.use_selected_to_active
+    prev_ao_distance = scene.world.light_settings.distance
 
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = samples
     scene.cycles.bake_type = "AO"
-    bake = scene.render.bake
     bake.target = "VERTEX_COLORS"
-    bake.max_ray_distance = max_ray_distance
+    bake.use_selected_to_active = False
     bake.use_clear = True
+    # Cycles 的 AO 烘焙读取世界遮蔽距离；BakeSettings.max_ray_distance 仅用于投射匹配。
+    scene.world.light_settings.distance = max_ray_distance
 
     bpy.ops.object.select_all(action="DESELECT")
     for obj in meshes:
@@ -68,7 +75,19 @@ def bake_vertex_ao(
         f"strength={strength} meshes={len(meshes)}",
         file=sys.stderr,
     )
-    bpy.ops.object.bake(type="AO")
+    try:
+        result = bpy.ops.object.bake(type="AO")
+        if "FINISHED" not in result:
+            raise RuntimeError(f"AO bake did not finish: {result}")
+    finally:
+        scene.world.light_settings.distance = prev_ao_distance
+        bake.target = prev_target
+        bake.use_clear = prev_clear
+        bake.use_selected_to_active = prev_selected_to_active
+        scene.cycles.bake_type = prev_bake_type
+        scene.cycles.device = prev_device
+        scene.cycles.samples = prev_samples
+        scene.render.engine = prev_engine
 
     # 软混：v = 1 - (1 - ao) * strength，保留凹槽对比但不压死亮面
     for obj in meshes:
@@ -104,9 +123,6 @@ def bake_vertex_ao(
         if mesh.color_attributes.get(attr_name) is not None:
             mesh.color_attributes.active_color = mesh.color_attributes[attr_name]
 
-    scene.render.engine = prev_engine
-    scene.cycles.device = prev_device
-    scene.cycles.samples = prev_samples
     print("ao_bake: vertex AO done", file=sys.stderr)
 
 
@@ -166,3 +182,81 @@ def _wire_vertex_colors_for_gltf_export(attr_name: str) -> None:
         wired += 1
 
     print(f"ao_bake: wired vertex color into {wired} materials", file=sys.stderr)
+
+
+def bake_occlusion_texture(
+    obj: bpy.types.Object, *, size: int, distance: float, strength: float
+) -> None:
+    """给单材质、无贴图的静态部件展开 UV，并烘到 glTF 的独立 Occlusion 输入。"""
+    if len(obj.data.materials) != 1 or obj.data.uv_layers:
+        raise ValueError("Occlusion baking requires a single-material mesh without existing UVs")
+
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    obj.data.uv_layers.new(name="OcclusionUV")
+    bpy.ops.object.mode_set(mode="EDIT")
+    try:
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(island_margin=0.035, margin_method="FRACTION")
+    finally:
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+    material = obj.data.materials[0]
+    tree = material.node_tree
+    image = bpy.data.images.new(f"{obj.name}_AO", size, size, alpha=False)
+    image.colorspace_settings.name = "Non-Color"
+    image.generated_color = (1.0, 1.0, 1.0, 1.0)
+    texture = tree.nodes.new("ShaderNodeTexImage")
+    texture.label = "Baked ambient occlusion"
+    texture.image = image
+    texture.extension = "EXTEND"
+    tree.nodes.active = texture
+
+    scene = bpy.context.scene
+    if scene.world is None:
+        scene.world = bpy.data.worlds.new("World")
+    bake = scene.render.bake
+    previous = (
+        scene.render.engine, scene.cycles.device, scene.cycles.samples,
+        scene.world.light_settings.distance, bake.target, bake.use_clear,
+        bake.use_selected_to_active, bake.margin,
+    )
+    try:
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 64
+        scene.world.light_settings.distance = distance
+        bake.target = "IMAGE_TEXTURES"
+        bake.use_clear = True
+        bake.use_selected_to_active = False
+        bake.margin = 8
+        if "FINISHED" not in bpy.ops.object.bake(type="AO"):
+            raise RuntimeError(f"Occlusion bake did not finish for {obj.name}")
+    finally:
+        (
+            scene.render.engine, scene.cycles.device, scene.cycles.samples,
+            scene.world.light_settings.distance, bake.target, bake.use_clear,
+            bake.use_selected_to_active, bake.margin,
+        ) = previous
+
+    # 调整线性遮蔽强度，底色和已有法线贴图保持各自的数据。
+    import numpy as np
+
+    pixels = np.empty(size * size * 4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    rgb = pixels.reshape((-1, 4))[:, :3]
+    rgb[:] = 1.0 - (1.0 - np.clip(rgb, 0.0, 1.0)) * strength
+    image.pixels.foreach_set(pixels)
+    image.update()
+    image.pack()
+
+    group = bpy.data.node_groups.get("glTF Material Output")
+    if group is None:
+        group = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        group.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    settings = tree.nodes.new("ShaderNodeGroup")
+    settings.node_tree = group
+    channels = tree.nodes.new("ShaderNodeSeparateColor")
+    tree.links.new(texture.outputs["Color"], channels.inputs["Color"])
+    tree.links.new(channels.outputs["Red"], settings.inputs["Occlusion"])

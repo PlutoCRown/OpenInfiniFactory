@@ -25,13 +25,14 @@ _TOOLS = Path(__file__).resolve().parents[2]
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 from common.paths import REPO_ROOT
+from common.ao_bake import bake_occlusion_texture
 from common.bpy_util import (
     apply_mat,
     apply_transforms,
     boolean_diff,
     boolean_union,
     clear_scene,
-    export_factory_glb,
+    export_glb,
     join_by_material,
     link,
     make_mat,
@@ -548,7 +549,9 @@ def main() -> None:
     join_by_material()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    export_factory_glb(OUT_GLB)
+    # 只有静止外壳使用烘焙 AO；皮带的平铺 UV 会在游戏里滚动。
+    bake_occlusion_texture(bpy.data.objects["Part_Orange"], size=512, distance=0.055, strength=0.34)
+    export_glb(OUT_GLB)
     print(f"Wrote {OUT_GLB}", file=sys.stderr)
 
 
