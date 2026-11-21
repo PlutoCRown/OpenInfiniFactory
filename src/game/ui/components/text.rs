@@ -1,7 +1,6 @@
 use bevy::prelude::*;
 
 use super::super::types::LocalizedText;
-use crate::game::ui::access::i18n;
 
 const DEFAULT_BUTTON_SCALE: f32 = 1.2;
 const DEFAULT_TEXT_SCALE: f32 = 1.5;
@@ -25,11 +24,11 @@ pub fn text(value: impl Into<String>, font_size: f32, color: Color) -> impl Bund
     )
 }
 
-/// 生成本地化文本；须在 `UI 命令提交` / 已 `bind_ui_scope` 下调用，spawn 时直接填好文案
+/// 绑定静态文案键，实体插入时从所属游戏实例的语言表填入文字。
 pub fn localized_text(
     key: &'static str,
     font_size: f32,
     color: Color,
 ) -> (impl Bundle, LocalizedText) {
-    (text(i18n.t(key), font_size, color), LocalizedText { key })
+    (text("", font_size, color), LocalizedText { key })
 }

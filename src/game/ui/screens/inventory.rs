@@ -1,3 +1,4 @@
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use super::super::components::{
@@ -12,7 +13,7 @@ use super::super::types::{
 };
 use super::super::widgets::spawn_slot;
 use crate::game::state::{BuilderMode, WorldEntryMode};
-use crate::game::ui::access::i18n;
+
 use crate::game::ui::features::inventory::{InventoryTabButton, InventoryTitleText};
 use crate::game::ui::types::FreeInventoryTab;
 use crate::shared::touch_profile::TouchProfile;
@@ -83,18 +84,21 @@ pub fn spawn_hotbar(root: &mut ChildSpawnerCommands) {
 }
 
 pub fn spawn_inventory_panel(
+    locale: &I18n,
     root: &mut ChildSpawnerCommands,
     builder_mode: BuilderMode,
     entry: WorldEntryMode,
     touch: TouchProfile,
 ) {
     let title = {
-        let mode = i18n.t(match (entry, builder_mode) {
-            (WorldEntryMode::Free, _) => "save.kind.free",
-            (_, BuilderMode::Edit) => "mode.edit",
-            (_, BuilderMode::Play) => "mode.play",
-        });
-        i18n.fmt("inventory.title", &[("mode", mode.as_str())])
+        let mode = locale
+            .t(match (entry, builder_mode) {
+                (WorldEntryMode::Free, _) => "save.kind.free",
+                (_, BuilderMode::Edit) => "mode.edit",
+                (_, BuilderMode::Play) => "mode.play",
+            })
+            .to_owned();
+        locale.fmt("inventory.title", &[("mode", mode.as_str())])
     };
     let backpack_cols = if touch.enabled {
         HOTBAR_SLOTS
@@ -142,13 +146,13 @@ pub fn spawn_inventory_panel(
                                     InventoryTabButton(tab),
                                 ))
                                 .with_children(|button| {
-                                    button.spawn(text(i18n.t(key), 13.0, Color::WHITE)).insert(
-                                        TextFont {
+                                    button
+                                        .spawn(text(locale.t(key).to_owned(), 13.0, Color::WHITE))
+                                        .insert(TextFont {
                                             font_size: default_font_size(13.0),
                                             weight: FontWeight::SEMIBOLD,
                                             ..default()
-                                        },
-                                    );
+                                        });
                                 });
                             }
                         });

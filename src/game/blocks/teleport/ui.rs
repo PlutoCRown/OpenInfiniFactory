@@ -14,7 +14,7 @@ use crate::game::blocks::traits::BlockUi;
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::access::{UiContext, i18n, ui_icons};
+use crate::game::ui::access::ui_icons;
 use crate::game::ui::components::{
     BUTTON_BG, PanelOptions, button_border, default_button_size, default_font_size, localized_text,
     menu_button, raised_border, spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text,
@@ -250,18 +250,22 @@ fn on_click(
 
 fn process_teleport_rename_prompt(
     mut commands: Commands,
-    ui_context: UiContext,
+    locale: Res<crate::shared::i18n::I18n>,
     mut pending_rename: ResMut<PendingTeleportRename>,
     world: Res<WorldBlocks>,
 ) {
-    let _ui_scope = ui_context.enter();
     let Some(pos) = pending_rename.0.take() else {
         return;
     };
     if !world.system_blocks().contains_key(&pos) {
         return;
     }
-    open_teleport_rename_prompt(&mut commands, pos, world.teleport_settings(pos).name);
+    open_teleport_rename_prompt(
+        &locale,
+        &mut commands,
+        pos,
+        world.teleport_settings(pos).name,
+    );
 }
 
 fn update_panel(
@@ -301,6 +305,7 @@ fn update_dropdowns(
     triggers: Query<(&TeleportAction, &ComputedNode, &UiGlobalTransform), With<Button>>,
     mut pair_cache: Local<Option<(Option<IVec3>, u64, bool)>>,
 ) {
+    let locale = deps.ui_context.locale();
     let _ui_scope = deps.ui_context.enter();
     let panel = UiPanelId::Teleport;
     let panel_active = deps.ui_navigation.active_panel() == Some(panel);
@@ -312,7 +317,7 @@ fn update_dropdowns(
             .world
             .teleport_partner(pos)
             .map(|pair| deps.world.teleport_settings(pair).name)
-            .unwrap_or_else(|| i18n.t("teleport.none"));
+            .unwrap_or_else(|| locale.t("teleport.none").to_owned());
         for mut text in &mut labels {
             if text.0 != label {
                 text.0.clone_from(&label);
@@ -361,7 +366,7 @@ fn update_dropdowns(
             }
             if let Some(pos) = active_pos {
                 deps.commands.entity(entity).with_children(|parent| {
-                    spawn_pair_option(parent, i18n.t("teleport.none"), None);
+                    spawn_pair_option(parent, locale.t("teleport.none").to_owned(), None);
                     for candidate in pair_candidates(&deps.world, pos) {
                         spawn_pair_option(
                             parent,

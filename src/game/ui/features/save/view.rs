@@ -1,7 +1,7 @@
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
-use crate::game::ui::access::i18n;
 use crate::shared::save::{SaveCollection, SaveEntry, SaveKind, SaveState};
 
 use super::types::SaveListAction;
@@ -54,7 +54,7 @@ pub struct ActionButtonView {
 
 impl SaveListAction {
     /// 根据存档集合和当前选择生成按钮外观及操作权限。
-    pub fn button_view(&self, ctx: &SaveListViewCtx<'_>) -> ActionButtonView {
+    pub fn button_view(&self, locale: &I18n, ctx: &SaveListViewCtx<'_>) -> ActionButtonView {
         let entry = match self {
             Self::SelectPuzzle(id) | Self::ToggleFavorite(id) => {
                 ctx.puzzles.get(id.as_str()).copied()
@@ -63,10 +63,10 @@ impl SaveListAction {
             _ => None,
         };
         ActionButtonView {
-            label: self.button_label(entry),
-            kind: self.button_kind(entry, ctx.save_state.collection),
+            label: self.button_label(locale, entry),
+            kind: self.button_kind(locale, entry, ctx.save_state.collection),
             meta: if matches!(self, Self::SelectPuzzle(_) | Self::SelectSolution(_)) {
-                entry.and_then(Self::button_meta)
+                entry.and_then(|entry| Self::button_meta(locale, entry))
             } else {
                 None
             },
@@ -135,25 +135,25 @@ impl SaveListAction {
     }
 
     /// 返回当前动作或存档对应的显示名称。
-    fn button_label(&self, entry: Option<&SaveEntry>) -> String {
+    fn button_label(&self, locale: &I18n, entry: Option<&SaveEntry>) -> String {
         match self {
             Self::SelectPuzzle(id) | Self::SelectSolution(id) => {
                 entry.map(|e| &e.name).unwrap_or(id).clone()
             }
-            Self::NewPuzzle => i18n.t("button.new_puzzle"),
-            Self::NewFree => i18n.t("button.new_free"),
-            Self::NewSolution => i18n.t("button.new_solution"),
+            Self::NewPuzzle => locale.t("button.new_puzzle").to_owned(),
+            Self::NewFree => locale.t("button.new_free").to_owned(),
+            Self::NewSolution => locale.t("button.new_solution").to_owned(),
             Self::ToggleFavorite(_) => String::new(),
-            Self::EditSelectedPuzzle => i18n.t("button.edit_puzzle"),
+            Self::EditSelectedPuzzle => locale.t("button.edit_puzzle").to_owned(),
             Self::RenameSelectedPuzzle | Self::RenameSelectedSolution => String::new(),
             Self::DeleteSelectedPuzzle | Self::DeleteSelectedSolution => String::new(),
-            Self::StartGame => i18n.t("button.start_game"),
-            Self::Back => i18n.t("button.back"),
+            Self::StartGame => locale.t("button.start_game").to_owned(),
+            Self::Back => locale.t("button.back").to_owned(),
         }
     }
 
     /// 返回存档最近游玩的相对时间。
-    fn button_meta(entry: &SaveEntry) -> Option<String> {
+    fn button_meta(locale: &I18n, entry: &SaveEntry) -> Option<String> {
         let last_played = entry.last_play_time.map(|last_play_time| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -165,7 +165,7 @@ impl SaveListAction {
                 60..1440 => (minutes / 60, "save.ago.hours"),
                 _ => (minutes / 1440, "save.ago.days"),
             };
-            i18n.fmt(key, &[("value", &value.to_string())])
+            locale.fmt(key, &[("value", &value.to_string())])
         });
         if entry.kind == SaveKind::Solution {
             return last_played;
@@ -174,7 +174,12 @@ impl SaveListAction {
     }
 
     /// 在内置集合中将谜题显示为关卡，其余集合保留存档种类。
-    fn button_kind(&self, entry: Option<&SaveEntry>, collection: SaveCollection) -> Option<String> {
+    fn button_kind(
+        &self,
+        locale: &I18n,
+        entry: Option<&SaveEntry>,
+        collection: SaveCollection,
+    ) -> Option<String> {
         let entry = entry?;
         let key = match self {
             Self::SelectPuzzle(_) => match entry.kind {
@@ -186,7 +191,7 @@ impl SaveListAction {
             Self::SelectSolution(_) if entry.completed => "level.completed",
             _ => return None,
         };
-        Some(i18n.t(key))
+        Some(locale.t(key).to_owned())
     }
 
     /// 返回存档行或方案卡片是否选中。
@@ -244,11 +249,13 @@ pub fn save_list_puzzle_rows(save_state: &SaveState) -> Vec<String> {
 }
 
 /// 根据普通存档或内置关卡集合生成列表标题。
-pub fn save_list_title(collection: SaveCollection) -> String {
-    i18n.t(match collection {
-        SaveCollection::User => "save.title.play_solution",
-        SaveCollection::Levels => "save.title.levels",
-    })
+pub fn save_list_title(locale: &I18n, collection: SaveCollection) -> String {
+    locale
+        .t(match collection {
+            SaveCollection::User => "save.title.play_solution",
+            SaveCollection::Levels => "save.title.levels",
+        })
+        .to_owned()
 }
 
 /// 验证关卡集合的谜题权限和玩家方案权限彼此独立。

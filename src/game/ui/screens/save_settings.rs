@@ -5,7 +5,6 @@ use bevy::ui_widgets::{Button, TextInput};
 
 use crate::game::blocks::{BlockKind, all_blocks};
 use crate::game::state::UiPanelId;
-use crate::game::ui::access::i18n;
 use crate::game::ui::components::{
     BUTTON_BG, CONTROL_TEXT, PanelOptions, default_button_size, default_font_size, input_surface,
     raised_border, recessed_surface, scroll_container, scroll_content, slider_bundle, slider_fill,
@@ -15,6 +14,7 @@ use crate::game::ui::features::save_settings::types::SaveSettingsAction;
 use crate::game::ui::types::{
     HOTBAR_SLOTS, HoverTooltip, InventoryItem, InventoryItems, UiPanelBinding,
 };
+use crate::shared::i18n::I18n;
 use crate::shared::save::{PlayerSave, SaveSettingsData, SkyPreset};
 
 /// 光照滑条上限，覆盖室内到晴天直射日光的常用范围。
@@ -96,7 +96,11 @@ pub fn save_settings_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> 
 }
 
 /// 构建可滚动的分区表单，底部总保存按钮保持可见。
-pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSettingsSpawnCtx) {
+pub fn spawn_save_settings_panel(
+    root: &mut ChildSpawnerCommands,
+    view: &SaveSettingsSpawnCtx,
+    locale: &I18n,
+) {
     spawn_panel(
         root,
         PanelOptions::new(view.panel_w, "save_settings.title")
@@ -115,18 +119,18 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                     .spawn(scroll_content(4.0))
                     .with_children(|content| {
                         content.spawn((
-                            text(i18n.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
+                            text(locale.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
                             Pickable::IGNORE,
                         ));
-                        section(content, "save_settings.sky_presets", |card| {
+                        section(locale, content, "save_settings.sky_presets", |card| {
                             card.spawn((
-                                text(i18n.t("save_settings.sky_presets_hint"), 11.0, HINT_COLOR),
+                                text(locale.t("save_settings.sky_presets_hint"), 11.0, HINT_COLOR),
                                 Pickable::IGNORE,
                             ));
-                            sky_buttons(card, true);
+                            sky_buttons(locale, card, true);
                         });
-                        section(content, "save_settings.skybox", |card| {
-                            sky_buttons(card, false);
+                        section(locale, content, "save_settings.skybox", |card| {
+                            sky_buttons(locale, card, false);
                             card.spawn(Node {
                                 width: Val::Percent(100.0),
                                 flex_wrap: FlexWrap::Wrap,
@@ -176,7 +180,11 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                 })
                                 .with_children(|details| {
                                     details.spawn((
-                                        text(i18n.t("save_settings.skybox_hint"), 11.0, HINT_COLOR),
+                                        text(
+                                            locale.t("save_settings.skybox_hint"),
+                                            11.0,
+                                            HINT_COLOR,
+                                        ),
                                         Pickable::IGNORE,
                                     ));
                                     details
@@ -188,12 +196,14 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                         })
                                         .with_children(|buttons| {
                                             action_button(
+                                                locale,
                                                 buttons,
                                                 SaveSettingsAction::UploadSkybox,
                                                 "",
                                                 Some(SaveSettingsValueText::SkyboxAction),
                                             );
                                             action_button(
+                                                locale,
                                                 buttons,
                                                 SaveSettingsAction::ClearSkybox,
                                                 "save_settings.clear_skybox",
@@ -203,15 +213,20 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                 });
                             });
                         });
-                        section(content, "save_settings.global_light", |card| {
+                        section(locale, content, "save_settings.global_light", |card| {
                             card.spawn((
-                                text(i18n.t("save_settings.light_direction"), 12.0, Color::WHITE),
+                                text(
+                                    locale.t("save_settings.light_direction"),
+                                    12.0,
+                                    Color::WHITE,
+                                ),
                                 Pickable::IGNORE,
                             ));
                             let dir = crate::game::world::rendering::resolved_sun_direction(
                                 view.data.light_direction,
                             );
                             number_row(
+                                locale,
                                 card,
                                 &[
                                     (SaveSettingsNumberField::LightX, "X", dir.x),
@@ -220,13 +235,18 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                 ],
                             );
                             action_button(
+                                locale,
                                 card,
                                 SaveSettingsAction::CaptureLightDirection,
                                 "save_settings.capture_light",
                                 None,
                             );
                             card.spawn((
-                                text(i18n.t("save_settings.light_intensity"), 12.0, Color::WHITE),
+                                text(
+                                    locale.t("save_settings.light_intensity"),
+                                    12.0,
+                                    Color::WHITE,
+                                ),
                                 Pickable::IGNORE,
                             ));
                             let percent = (view.data.light_intensity / MAX_LIGHT_INTENSITY * 100.0)
@@ -249,7 +269,7 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                             ));
                         });
                         if view.edit_mode {
-                            section(content, "save_settings.solution_spawn", |card| {
+                            section(locale, content, "save_settings.solution_spawn", |card| {
                                 let spawn =
                                     view.data.solution_spawn.clone().unwrap_or(PlayerSave {
                                         x: 0.5,
@@ -260,6 +280,7 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                         flying: false,
                                     });
                                 number_row(
+                                    locale,
                                     card,
                                     &[
                                         (SaveSettingsNumberField::SpawnX, "X", spawn.x),
@@ -268,6 +289,7 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                     ],
                                 );
                                 number_row(
+                                    locale,
                                     card,
                                     &[
                                         (
@@ -283,14 +305,16 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                     ],
                                 );
                                 action_button(
+                                    locale,
                                     card,
                                     SaveSettingsAction::CaptureSolutionSpawn,
                                     "save_settings.capture_spawn",
                                     None,
                                 );
                             });
-                            section(content, "save_settings.factory_filter", |card| {
+                            section(locale, content, "save_settings.factory_filter", |card| {
                                 action_button(
+                                    locale,
                                     card,
                                     SaveSettingsAction::ToggleFactoryFilterMode,
                                     "",
@@ -313,9 +337,9 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                     }
                                 });
                             });
-                            section(content, "save_settings.solution_hotbar", |card| {
+                            section(locale, content, "save_settings.solution_hotbar", |card| {
                                 card.spawn((
-                                    text(i18n.t("save_settings.hotbar_hint"), 11.0, HINT_COLOR),
+                                    text(locale.t("save_settings.hotbar_hint"), 11.0, HINT_COLOR),
                                     Pickable::IGNORE,
                                 ));
                                 card.spawn(item_grid()).with_children(|row| {
@@ -342,12 +366,14 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                 });
                                 card.spawn(item_grid()).with_children(|row| {
                                     action_button(
+                                        locale,
                                         row,
                                         SaveSettingsAction::AssignHotbarItem(None),
                                         "save_settings.clear_slot",
                                         None,
                                     );
                                     action_button(
+                                        locale,
                                         row,
                                         SaveSettingsAction::ResetHotbar,
                                         "save_settings.reset_hotbar",
@@ -381,7 +407,13 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                             ..default()
                         },
                     ));
-                    action_button(footer, SaveSettingsAction::Save, "save_settings.save", None);
+                    action_button(
+                        locale,
+                        footer,
+                        SaveSettingsAction::Save,
+                        "save_settings.save",
+                        None,
+                    );
                 });
         },
     );
@@ -469,6 +501,7 @@ fn item_button(
 
 /// 统一分区卡片的间距、背景和标题。
 fn section(
+    locale: &I18n,
     parent: &mut ChildSpawnerCommands,
     title: &'static str,
     content: impl FnOnce(&mut ChildSpawnerCommands),
@@ -487,7 +520,7 @@ fn section(
         ))
         .with_children(|card| {
             card.spawn((
-                text(i18n.t(title), 15.0, Color::srgb(1.0, 0.90, 0.72)),
+                text(locale.t(title), 15.0, Color::srgb(1.0, 0.90, 0.72)),
                 Pickable::IGNORE,
             ));
             content(card);
@@ -495,7 +528,7 @@ fn section(
 }
 
 /// 显示整套预设或只调整天空的按钮。
-fn sky_buttons(card: &mut ChildSpawnerCommands, include_lighting: bool) {
+fn sky_buttons(locale: &I18n, card: &mut ChildSpawnerCommands, include_lighting: bool) {
     card.spawn(Node {
         flex_wrap: FlexWrap::Wrap,
         column_gap: Val::Px(8.0),
@@ -505,6 +538,7 @@ fn sky_buttons(card: &mut ChildSpawnerCommands, include_lighting: bool) {
     .with_children(|row| {
         if !include_lighting {
             action_button(
+                locale,
                 row,
                 SaveSettingsAction::SetSkyBackground(None),
                 "save_settings.sky_auto",
@@ -517,13 +551,14 @@ fn sky_buttons(card: &mut ChildSpawnerCommands, include_lighting: bool) {
             } else {
                 SaveSettingsAction::SetSkyBackground(Some(preset))
             };
-            action_button(row, action, label, None);
+            action_button(locale, row, action, label, None);
         }
     });
 }
 
 /// 创建表单动作按钮并绑定本地化文本。
 fn action_button(
+    locale: &I18n,
     parent: &mut ChildSpawnerCommands,
     action: SaveSettingsAction,
     label: &'static str,
@@ -548,9 +583,9 @@ fn action_button(
             let mut label = button.spawn((
                 text(
                     if label.is_empty() {
-                        String::new()
+                        ""
                     } else {
-                        i18n.t(label)
+                        locale.t(label)
                     },
                     12.0,
                     Color::WHITE,
@@ -565,6 +600,7 @@ fn action_button(
 
 /// 使用原生文本编辑器构建可以自动换行的独立数字输入框。
 fn number_row(
+    locale: &I18n,
     parent: &mut ChildSpawnerCommands,
     fields: &[(SaveSettingsNumberField, &'static str, f32)],
 ) {
@@ -590,9 +626,9 @@ fn number_row(
                     column.spawn((
                         text(
                             if label.starts_with("save_settings.") {
-                                i18n.t(label)
+                                locale.t(label)
                             } else {
-                                label.to_string()
+                                label
                             },
                             10.0,
                             HINT_COLOR,

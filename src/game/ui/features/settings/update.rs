@@ -1,9 +1,9 @@
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 use bevy::ui_widgets::{Slider, SliderValue};
 use bevy::window::PrimaryWindow;
 
-use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{ButtonSkin, position_slider_thumb, ui_logical_bounds};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::types::KeyBindingButton;
@@ -17,8 +17,7 @@ use super::types::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::debug_http::DebugHttpBridge;
 
-pub fn localized_chord_display(chord: ConfigChord) -> String {
-    use crate::game::ui::access::i18n;
+pub fn localized_chord_display(locale: &I18n, chord: ConfigChord) -> String {
     use crate::shared::config::primary_modifier_label;
 
     let mut parts = Vec::new();
@@ -26,31 +25,33 @@ pub fn localized_chord_display(chord: ConfigChord) -> String {
         parts.push(primary_modifier_label().to_string());
     }
     if chord.shift {
-        parts.push(i18n.t("input.modifier_shift"));
+        parts.push(locale.t("input.modifier_shift").to_owned());
     }
     if chord.alt {
-        parts.push(i18n.t("input.modifier_alt"));
+        parts.push(locale.t("input.modifier_alt").to_owned());
     }
     parts.push(chord.key.name().to_string());
     parts.join("+")
 }
 
-pub fn localized_binding_display(config: &GameConfig, action: ActionKeyName) -> String {
-    use crate::game::ui::access::i18n;
-
+pub fn localized_binding_display(
+    locale: &I18n,
+    config: &GameConfig,
+    action: ActionKeyName,
+) -> String {
     if action.is_chord() {
-        return localized_chord_display(config.chord(action));
+        return localized_chord_display(locale, config.chord(action));
     }
     match config.input(action) {
-        ConfigInput::MouseLeft => i18n.t("input.mouse_left"),
-        ConfigInput::MouseRight => i18n.t("input.mouse_right"),
-        ConfigInput::MouseMiddle => i18n.t("input.mouse_middle"),
+        ConfigInput::MouseLeft => locale.t("input.mouse_left").to_owned(),
+        ConfigInput::MouseRight => locale.t("input.mouse_right").to_owned(),
+        ConfigInput::MouseMiddle => locale.t("input.mouse_middle").to_owned(),
         ConfigInput::Key(key) => key.name().to_string(),
     }
 }
 
 pub fn update_settings_text_ui(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     ui_navigation: Res<UiNavigation>,
     config: Res<GameConfig>,
     pending_key_bind: Res<PendingKeyBind>,
@@ -61,9 +62,6 @@ pub fn update_settings_text_ui(
     added: Query<(), Added<SettingsText>>,
     key_buttons: Query<&KeyBindingButton>,
 ) {
-    let _ui_scope = ui_context.enter();
-    use crate::game::ui::access::i18n;
-
     if !ui_navigation.is_settings_open() {
         *primed = false;
         return;
@@ -80,7 +78,8 @@ pub fn update_settings_text_ui(
     let bridge_changed = false;
     *last_bridge = bridge_running;
 
-    let dirty = !*primed
+    let dirty = locale.is_changed()
+        || !*primed
         || config.is_changed()
         || pending_key_bind.is_changed()
         || bridge_changed
@@ -103,17 +102,17 @@ pub fn update_settings_text_ui(
                     .0
                     .filter(|pending| *pending == button.0)
                     .map(|_| "...".to_string())
-                    .unwrap_or_else(|| localized_binding_display(&config, button.0));
-                format!("{}: {suffix}", i18n.t(button.0.label_key()))
+                    .unwrap_or_else(|| localized_binding_display(&locale, &config, button.0));
+                format!("{}: {suffix}", locale.t(button.0.label_key()).to_owned())
             }
             SettingsTextKind::DebugHttp => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     if let Some(bridge) = bridge.as_ref() {
                         let port = bridge.port.to_string();
-                        i18n.fmt("settings.debug_http_running", &[("port", port.as_str())])
+                        locale.fmt("settings.debug_http_running", &[("port", port.as_str())])
                     } else {
-                        i18n.t("button.start_debug_http")
+                        locale.t("button.start_debug_http").to_owned()
                     }
                 }
                 #[cfg(target_arch = "wasm32")]
@@ -189,7 +188,7 @@ pub fn update_settings_sliders_ui(
 }
 
 pub fn update_settings_dropdowns_ui(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     ui_navigation: Res<UiNavigation>,
     config: Res<GameConfig>,
     active_slider: Res<ActiveSettingsSlider>,
@@ -221,15 +220,18 @@ pub fn update_settings_dropdowns_ui(
     added_labels: Query<(), Added<SettingsDropdownLabel>>,
     added_values: Query<(), Added<SettingsValueText>>,
 ) {
-    let _ui_scope = ui_context.enter();
     if !ui_navigation.is_settings_open() {
         *primed = false;
         return;
     }
 
-    let labels_dirty = !*primed || config.is_changed() || !added_labels.is_empty();
-    let values_dirty =
-        !*primed || config.is_changed() || active_slider.is_changed() || !added_values.is_empty();
+    let labels_dirty =
+        locale.is_changed() || !*primed || config.is_changed() || !added_labels.is_empty();
+    let values_dirty = locale.is_changed()
+        || !*primed
+        || config.is_changed()
+        || active_slider.is_changed()
+        || !added_values.is_empty();
     let placement_pending = dropdown_lists.iter().any(|(list, _, visibility, _)| {
         open_dropdown.0 == Some(list.0) && *visibility == Visibility::Hidden
     });
@@ -242,7 +244,7 @@ pub fn update_settings_dropdowns_ui(
 
     if labels_dirty {
         for (label, mut text) in &mut texts.p0() {
-            let next = label.0.trigger_label(&config);
+            let next = label.0.trigger_label(&locale, &config);
             if text.0 != next {
                 text.0 = next;
             }
@@ -251,7 +253,9 @@ pub fn update_settings_dropdowns_ui(
 
     if values_dirty {
         for (value, mut text) in &mut texts.p1() {
-            let next = value.0.display(&config, active_slider.preview(value.0));
+            let next = value
+                .0
+                .display(&locale, &config, active_slider.preview(value.0));
             if text.0 != next {
                 text.0 = next;
             }

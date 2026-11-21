@@ -6,7 +6,6 @@ use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
 
 use crate::game::state::{BuilderMode, PlacementState, SolutionState, WorldEntryMode};
-use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::components::{
     ButtonSkin, default_button_size, hover_border, inset_border, window_to_ui,
 };
@@ -18,6 +17,7 @@ use crate::game::ui::types::{
 };
 use crate::game::ui::widgets::{short_item_name, slot_color};
 use crate::game::world::rendering::BlockIconAssets;
+use crate::shared::i18n::I18n;
 use crate::shared::touch_profile::TouchProfile;
 
 use super::types::{InventoryTitleText, TouchInventoryState};
@@ -41,14 +41,13 @@ fn builder_mode_key(mode: BuilderMode) -> &'static str {
 }
 
 pub(super) fn update_inventory_title(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     builder_mode: Res<BuilderMode>,
     solution_state: Res<SolutionState>,
     mut titles: Query<&mut Text, With<InventoryTitleText>>,
     added: Query<(), Added<InventoryTitleText>>,
 ) {
-    let locale_changed = ui_context.locale_changed();
-    let _ui_scope = ui_context.enter();
+    let locale_changed = locale.is_changed();
     if !builder_mode.is_changed()
         && !solution_state.is_changed()
         && !locale_changed
@@ -56,12 +55,14 @@ pub(super) fn update_inventory_title(
     {
         return;
     }
-    let mode = i18n.t(match solution_state.entry {
-        WorldEntryMode::Free => "save.kind.free",
-        _ => builder_mode_key(*builder_mode),
-    });
+    let mode = locale
+        .t(match solution_state.entry {
+            WorldEntryMode::Free => "save.kind.free",
+            _ => builder_mode_key(*builder_mode),
+        })
+        .to_owned();
     for mut text in &mut titles {
-        text.0 = i18n.fmt("inventory.title", &[("mode", mode.as_str())]);
+        text.0 = locale.fmt("inventory.title", &[("mode", mode.as_str())]);
     }
 }
 
@@ -89,7 +90,7 @@ pub(super) fn update_inventory_tabs(
 
 /// 物品格内容与选中/悬停样式：只在相关状态变化时刷新，不跟鼠标每帧重绘
 pub(super) fn update_inventory_slots(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     placement: Res<PlacementState>,
     inventory: Res<InventoryItems>,
     touch: Res<TouchProfile>,
@@ -124,8 +125,7 @@ pub(super) fn update_inventory_slots(
     >,
     mut icons: Query<&mut ImageNode>,
 ) {
-    let locale_changed = ui_context.locale_changed();
-    let _ui_scope = ui_context.enter();
+    let locale_changed = locale.is_changed();
     let icons_ready = block_icons.is_some();
     let icons_became_ready = icons_ready && !render_state.had_block_icons;
     render_state.had_block_icons = icons_ready;
@@ -248,7 +248,7 @@ pub(super) fn update_inventory_slots(
                 text.0 = if has_icon {
                     String::new()
                 } else {
-                    item.map(|kind| i18n.t(short_item_name(kind)))
+                    item.map(|kind| locale.t(short_item_name(kind)).to_owned())
                         .unwrap_or_default()
                 };
             }

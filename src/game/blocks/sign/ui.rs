@@ -1,3 +1,4 @@
+use crate::shared::i18n::I18n;
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
@@ -17,7 +18,7 @@ use crate::game::blocks::{MaterialBlockId, material_catalog};
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{GameMode, SolutionState, UiPanelId};
-use crate::game::ui::access::{UiContext, i18n, ui, ui_icons};
+use crate::game::ui::access::{UiContext, ui, ui_icons};
 use crate::game::ui::components::{
     BUTTON_BG, PanelOptions, button_border, default_button_size, localized_text, raised_border,
     spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text, transparent_node,
@@ -246,11 +247,10 @@ fn on_click(
 
 fn process_sign_text_prompt(
     mut commands: Commands,
-    ui_context: UiContext,
+    locale: Res<I18n>,
     mut pending_text: ResMut<PendingSignTextEdit>,
     world: Res<WorldBlocks>,
 ) {
-    let _ui_scope = ui_context.enter();
     let Some(pos) = pending_text.0.take() else {
         return;
     };
@@ -259,10 +259,10 @@ fn process_sign_text_prompt(
     }
     let current = world.sign_settings(pos).text.unwrap_or_default();
     let spec = TextPromptProps {
-        title: i18n.t("sign.prompt.text"),
+        title: locale.t("sign.prompt.text").to_owned(),
         default_value: current,
-        save_text: i18n.t("button.confirm"),
-        cancel_text: i18n.t("button.cancel"),
+        save_text: locale.t("button.confirm").to_owned(),
+        cancel_text: locale.t("button.cancel").to_owned(),
         max_characters: None,
     };
     ui.open_text_prompt_then(&mut commands, spec, move |result, world| {

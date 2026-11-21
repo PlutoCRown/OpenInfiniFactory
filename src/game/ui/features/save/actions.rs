@@ -1,9 +1,9 @@
+use crate::shared::i18n::I18n;
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
 use crate::game::session::{LoadWorld, SessionBusy, SessionBusyCover};
 use crate::game::state::{GameMode, WorldEntryMode};
-use crate::game::ui::access::UiContext;
 use crate::game::ui::core::host::{UiAction, UiInstanceId};
 use crate::game::ui::core::text_input::primary_click;
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
@@ -67,7 +67,7 @@ pub fn emit_save_list_actions(
 /// 分发存档列表操作，并在执行前再次校验当前集合权限。
 pub fn dispatch_save_list_actions(
     mut commands: Commands,
-    ui_context: UiContext,
+    locale: Res<I18n>,
     mut actions: MessageReader<UiAction<SaveListAction>>,
     mut navigation: ResMut<UiNavigation>,
     mut save_state: ResMut<SaveState>,
@@ -77,7 +77,6 @@ pub fn dispatch_save_list_actions(
     mut load_requests: MessageWriter<LoadWorld>,
     cover_images: Query<(&ImageNode, &Node), With<SaveListCoverImage>>,
 ) {
-    let _ui_scope = ui_context.enter();
     if busy.is_busy() {
         return;
     }
@@ -90,8 +89,8 @@ pub fn dispatch_save_list_actions(
             continue;
         }
         match action {
-            SaveListAction::NewPuzzle => open_new_puzzle_prompt(&mut commands),
-            SaveListAction::NewFree => open_new_free_prompt(&mut commands),
+            SaveListAction::NewPuzzle => open_new_puzzle_prompt(&locale, &mut commands),
+            SaveListAction::NewFree => open_new_free_prompt(&locale, &mut commands),
             SaveListAction::NewSolution => {
                 if let Some(puzzle) = save_state.selected_puzzle.clone() {
                     commands.queue(move |world: &mut World| {
@@ -154,7 +153,7 @@ pub fn dispatch_save_list_actions(
                 else {
                     continue;
                 };
-                open_rename_puzzle_prompt(&mut commands, entry.slot.clone(), entry.name);
+                open_rename_puzzle_prompt(&locale, &mut commands, entry.slot.clone(), entry.name);
             }
             SaveListAction::DeleteSelectedPuzzle => {
                 let Some(puzzle) = save_state.selected_puzzle.clone() else {
@@ -168,7 +167,7 @@ pub fn dispatch_save_list_actions(
                     SaveKind::Free => SaveSlot::free(puzzle),
                     SaveKind::Solution => continue,
                 };
-                open_delete_confirm(&mut commands, slot);
+                open_delete_confirm(&locale, &mut commands, slot);
             }
             SaveListAction::RenameSelectedSolution => {
                 let Some(puzzle) = save_state.selected_puzzle.clone() else {
@@ -187,7 +186,7 @@ pub fn dispatch_save_list_actions(
                 if entry.slot.puzzle != puzzle {
                     continue;
                 }
-                open_rename_solution_prompt(&mut commands, entry.slot, entry.name);
+                open_rename_solution_prompt(&locale, &mut commands, entry.slot, entry.name);
             }
             SaveListAction::DeleteSelectedSolution => {
                 let Some(puzzle) = save_state.selected_puzzle.clone() else {
@@ -200,7 +199,11 @@ pub fn dispatch_save_list_actions(
                     .selected_puzzle_solutions()
                     .any(|entry| entry.slot.solution.as_deref() == Some(solution.as_str()))
                 {
-                    open_delete_confirm(&mut commands, SaveSlot::solution(puzzle, solution));
+                    open_delete_confirm(
+                        &locale,
+                        &mut commands,
+                        SaveSlot::solution(puzzle, solution),
+                    );
                 }
             }
             SaveListAction::StartGame => {

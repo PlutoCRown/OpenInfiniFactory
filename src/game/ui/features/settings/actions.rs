@@ -1,3 +1,4 @@
+use crate::shared::i18n::I18n;
 use bevy::picking::pointer::PointerButton;
 use bevy::picking::prelude::{PointerClick, PointerRelease};
 use bevy::prelude::*;
@@ -5,7 +6,7 @@ use bevy::ui_widgets::{Slider, SliderRange, ValueChange};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::debug_http::PendingDebugHttpStart;
-use crate::game::ui::access::{UiContext, ui};
+use crate::game::ui::access::ui;
 use crate::game::ui::core::host::{UiAction, UiInstanceId};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
@@ -37,19 +38,22 @@ const SETTINGS_FOOTER: &[SettingsFooterButton] = &[
         action: SettingsAction::OpenFolder,
         on_click: |_commands| open_config_folder(),
     },
+    #[cfg(not(target_arch = "wasm32"))]
     SettingsFooterButton {
         action: SettingsAction::StartDebugHttp,
         on_click: |commands| {
-            #[cfg(not(target_arch = "wasm32"))]
             commands.insert_resource(PendingDebugHttpStart(true));
         },
     },
 ];
 
 /// 重置设置按钮系统只在需要确认时获取本地化上下文。
-fn confirm_reset_defaults(ui_context: UiContext, mut commands: Commands) {
-    let _ui_scope = ui_context.enter();
-    ui.open_confirm_then(&mut commands, reset_defaults_spec(), on_reset_defaults);
+fn confirm_reset_defaults(locale: Res<I18n>, mut commands: Commands) {
+    ui.open_confirm_then(
+        &mut commands,
+        reset_defaults_spec(&locale),
+        on_reset_defaults,
+    );
 }
 
 pub fn settings_menu_actions(

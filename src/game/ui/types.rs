@@ -1,4 +1,5 @@
 //! Shared UI types and re-exports from modular subsystems.
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 pub use crate::game::block_editing::OpenBlockPanelDropdown;
@@ -76,9 +77,25 @@ pub enum StatusTextKind {
     SimulationOverlay,
 }
 
+/// 绑定到当前游戏语言的静态标签，在组件插入时就填入文字。
 #[derive(Component)]
+#[component(on_insert = initialize_localized_text)]
 pub struct LocalizedText {
     pub key: &'static str,
+}
+
+/// 在实体上取得文本和所属 World 的语言资源，避免依赖挂载调用栈。
+fn initialize_localized_text(
+    mut world: bevy::ecs::world::DeferredWorld,
+    context: bevy::ecs::lifecycle::HookContext,
+) {
+    let key = world.get::<LocalizedText>(context.entity).unwrap().key;
+    if let Some(locale) = world.get_resource::<I18n>() {
+        let label = locale.t(key).to_owned();
+        if let Some(mut text) = world.get_mut::<Text>(context.entity) {
+            text.0 = label;
+        }
+    }
 }
 
 #[derive(Component)]

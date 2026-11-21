@@ -1,3 +1,4 @@
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use super::components::{STATUS_TEXT, absolute_text_bundle, root_node};
@@ -39,6 +40,7 @@ fn spawn_gameplay_view_backdrop(root: &mut ChildSpawnerCommands, image: Handle<I
 }
 
 pub fn setup_playing_ui_system(world: &mut World) {
+    let locale = &world.resource::<I18n>().clone();
     let _ui_scope = crate::game::ui::access::enter_ui_world(world);
     let Some(view) = world.get_resource::<GameplayViewImage>() else {
         return;
@@ -61,13 +63,22 @@ pub fn setup_playing_ui_system(world: &mut World) {
         .copied()
         .unwrap_or_default();
     let mut commands = world.commands();
-    let inventory = setup_playing_ui(&mut commands, image, touch, builder_mode, entry, busy);
+    let inventory = setup_playing_ui(
+        locale,
+        &mut commands,
+        image,
+        touch,
+        builder_mode,
+        entry,
+        busy,
+    );
     drop(commands);
     world.resource_mut::<UiMountState>().inventory = Some(inventory);
 }
 
 /// 返回背包挂载根实体（常驻，用 Display 显隐）
 pub fn setup_playing_ui(
+    locale: &I18n,
     commands: &mut Commands,
     view_image: Handle<Image>,
     touch: TouchProfile,
@@ -85,7 +96,7 @@ pub fn setup_playing_ui(
             spawn_carried_label(root);
             spawn_item_tooltip(root);
             super::systems::nametag::spawn_aim_nametag(root);
-            spawn_session_busy_overlay(root, busy);
+            spawn_session_busy_overlay(locale, root, busy);
             spawn_virtual_remote(root, &touch, false);
             inventory_mount = Some(
                 root.spawn((
@@ -100,7 +111,7 @@ pub fn setup_playing_ui(
                     Pickable::IGNORE,
                 ))
                 .with_children(|container| {
-                    spawn_inventory_panel(container, builder_mode, entry, touch);
+                    spawn_inventory_panel(locale, container, builder_mode, entry, touch);
                 })
                 .id(),
             );

@@ -19,7 +19,6 @@ use crate::game::blocks::traits::BlockUi;
 use crate::game::blocks::{BlockKind, MaterialBlockId, material_catalog};
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::components::{
     PanelOptions, default_button_size, localized_text, spawn_panel as spawn_ui_panel, text,
     transparent_node,
@@ -374,7 +373,6 @@ fn cycle_anchor(current: Option<IVec3>, anchors: &[IVec3], forward: bool) -> Opt
 }
 
 fn update_panel(
-    ui_context: UiContext,
     ui_navigation: Res<UiNavigation>,
     world: Res<WorldBlocks>,
     locale: Res<I18n>,
@@ -431,7 +429,6 @@ fn update_panel(
     >,
     mut last_settings: Local<Option<(IVec3, GeneratorSettings)>>,
 ) {
-    let _ui_scope = ui_context.enter();
     let Some(pos) = ui_navigation.active_block_pos() else {
         return;
     };
@@ -503,7 +500,7 @@ fn update_panel(
     match settings.mode {
         GeneratorMode::Period { period, offset } => {
             for mut text in &mut mode_text {
-                let next = i18n.t("generator.mode_period");
+                let next = locale.t("generator.mode_period").to_owned();
                 if text.0 != next {
                     text.0 = next;
                 }
@@ -523,7 +520,7 @@ fn update_panel(
         }
         GeneratorMode::Link { anchor } => {
             for mut text in &mut mode_text {
-                let next = i18n.t("generator.mode_link");
+                let next = locale.t("generator.mode_link").to_owned();
                 if text.0 != next {
                     text.0 = next;
                 }

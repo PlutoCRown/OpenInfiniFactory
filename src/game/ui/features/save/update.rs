@@ -1,3 +1,4 @@
+use crate::shared::i18n::I18n;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageFormat, ImageType};
 use bevy::prelude::*;
@@ -46,6 +47,7 @@ pub fn update_save_list_rows(
     solution_rows_query: Query<Entity, With<SaveListSolutionRows>>,
     children_query: Query<&Children>,
 ) {
+    let locale = ui_context.locale();
     let locale_changed = ui_context.locale_changed();
     let _ui_scope = ui_context.enter();
     if !save_list_visible(&mode, &navigation) {
@@ -103,13 +105,14 @@ pub fn update_save_list_rows(
     ) || render_state.solution_keys != solution_rows;
 
     if structure_changed || locale_changed {
-        let title = save_list_title(save_state.collection);
+        let title = save_list_title(locale, save_state.collection);
         let description = if save_state.collection.allows_puzzle_editing() {
             None
         } else {
-            save_state.selected_puzzle.as_deref().and_then(|puzzle| {
-                crate::shared::levels::description(puzzle, crate::game::ui::access::i18n.language())
-            })
+            save_state
+                .selected_puzzle
+                .as_deref()
+                .and_then(|puzzle| crate::shared::levels::description(puzzle, locale.language()))
         };
         for (mut text, mut node) in &mut level_descriptions {
             text.0 = description.clone().unwrap_or_default();
@@ -123,7 +126,7 @@ pub fn update_save_list_rows(
             .top_level_worlds()
             .find(|entry| Some(&entry.slot.puzzle) == save_state.selected_puzzle.as_ref())
             .map(|entry| entry.slot.display_name())
-            .unwrap_or_else(|| crate::game::ui::access::i18n.t("save.preview"));
+            .unwrap_or_else(|| locale.t("save.preview").to_owned());
         for (mut text, is_preview) in &mut titles {
             let label = if is_preview { &preview } else { &title };
             if text.0 != *label {
@@ -332,7 +335,7 @@ pub fn update_save_list_cover(
 
 /// 刷新按钮样式与文案，并同步 Free/Puzzle 区域显隐
 pub fn update_save_list_styles(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     mode: Res<State<GameMode>>,
     navigation: Res<UiNavigation>,
     save_state: Res<SaveState>,
@@ -373,8 +376,8 @@ pub fn update_save_list_styles(
         ),
     >,
 ) {
-    let locale_changed = ui_context.locale_changed();
-    let _ui_scope = ui_context.enter();
+    let locale_changed = locale.is_changed();
+
     if !save_list_visible(&mode, &navigation) {
         return;
     }
@@ -410,7 +413,7 @@ pub fn update_save_list_styles(
     }
 
     for (entity, action, mut skin, mut node, disabled) in &mut buttons {
-        let view = action.button_view(&ctx);
+        let view = action.button_view(&locale, &ctx);
         if let Some(display) = view.display {
             if node.display != display {
                 node.display = display;

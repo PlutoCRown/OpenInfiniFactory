@@ -1,3 +1,4 @@
+use crate::shared::i18n::I18n;
 use bevy::picking::hover::Hovered;
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
@@ -25,7 +26,7 @@ use crate::game::blocks::{
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::access::{UiContext, i18n};
+use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{
     PanelOptions, default_button_size, localized_text, spawn_panel as spawn_ui_panel, text,
     transparent_node,
@@ -833,7 +834,7 @@ fn sync_attachment_slot_blocked(
 
 /// 不可附着槽悬停：跟随光标的提示（风格同背包 tooltip）
 fn update_face_tooltip(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     ui_navigation: Res<UiNavigation>,
     stamp_slots: Query<(&GoalStampSlot, &Hovered), With<MaterialIconSlotBlocked>>,
     paint_slots: Query<(&GoalPaintSlot, &Hovered), With<MaterialIconSlotBlocked>>,
@@ -842,7 +843,6 @@ fn update_face_tooltip(
     mut tooltip: Query<(&mut Node, &mut Visibility), (With<GoalFaceTooltip>, Without<Button>)>,
     mut tooltip_text: Query<&mut Text, With<GoalFaceTooltipText>>,
 ) {
-    let _ui_scope = ui_context.enter();
     let Ok((mut tooltip_node, mut tooltip_visibility)) = tooltip.single_mut() else {
         return;
     };
@@ -881,7 +881,7 @@ fn update_face_tooltip(
     };
     tooltip_node.set_if_neq(next);
     if let Ok(mut text) = tooltip_text.single_mut() {
-        let label = i18n.t("goal.face_not_attachable");
+        let label = locale.t("goal.face_not_attachable").to_owned();
         if text.0 != label {
             text.0 = label;
         }

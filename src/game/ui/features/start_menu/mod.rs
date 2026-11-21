@@ -292,6 +292,7 @@ mod tests {
     #[test]
     fn lazy_gameplay_and_block_views_mount_without_duplicate_components() {
         let mut app = menu_app();
+        let locale = &app.world().resource::<crate::shared::i18n::I18n>().clone();
         let _scope = crate::game::ui::access::enter_ui_world(app.world());
         let mut panel_count = 0;
         {
@@ -316,6 +317,7 @@ mod tests {
             ] {
                 for enabled in [false, true] {
                     crate::game::ui::layout::setup_playing_ui(
+                        locale,
                         &mut commands,
                         Handle::default(),
                         crate::shared::touch_profile::TouchProfile { enabled },

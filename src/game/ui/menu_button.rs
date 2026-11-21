@@ -3,7 +3,7 @@
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
-use crate::game::ui::access::{i18n, ui_font};
+use crate::game::ui::access::ui_font;
 use crate::game::ui::components::{
     ButtonKind, ButtonSkin, CONTROL_TEXT, default_font_size, full_width_button,
 };
@@ -54,7 +54,7 @@ pub fn spawn_menu_button(
         ))
         .with_children(|button| {
             button.spawn((
-                Text::new(i18n.t(label_key)),
+                Text::default(),
                 TextFont {
                     font: ui_font().into(),
                     font_size: default_font_size(if is_main { 18.0 } else { 16.0 }),

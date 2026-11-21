@@ -1,4 +1,5 @@
 use crate::shared::config::GameConfig;
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::shared::config::{
@@ -276,9 +277,7 @@ impl SettingsField {
         ((self.value(settings) - slider.min) / (slider.max - slider.min) * 100.0).clamp(0.0, 100.0)
     }
 
-    pub fn display(self, settings: &GameConfig, preview: Option<f32>) -> String {
-        use crate::game::ui::access::i18n;
-
+    pub fn display(self, locale: &I18n, settings: &GameConfig, preview: Option<f32>) -> String {
         let value = preview
             .and_then(|percent| {
                 self.slider().map(|slider| {
@@ -291,22 +290,22 @@ impl SettingsField {
             Self::Fov => format!("FOV {value:.0}"),
             Self::UiScale => {
                 let scale = format!("{value:.1}");
-                i18n.fmt("settings.ui_scale", &[("scale", scale.as_str())])
+                locale.fmt("settings.ui_scale", &[("scale", scale.as_str())])
             }
             Self::Gravity => {
                 let scale = format!("{value:.1}");
-                i18n.fmt("settings.gravity_value", &[("scale", scale.as_str())])
+                locale.fmt("settings.gravity_value", &[("scale", scale.as_str())])
             }
             Self::MouseSensitivityX => {
                 let scale = format!("{value:.1}");
-                i18n.fmt(
+                locale.fmt(
                     "settings.mouse_sensitivity_value",
                     &[("scale", scale.as_str())],
                 )
             }
             Self::MouseSensitivityY => {
                 let scale = format!("{value:.1}");
-                i18n.fmt(
+                locale.fmt(
                     "settings.mouse_sensitivity_value",
                     &[("scale", scale.as_str())],
                 )
@@ -379,15 +378,17 @@ pub enum SettingsDropdown {
 }
 
 impl SettingsDropdown {
-    pub fn trigger_label(self, config: &crate::shared::config::GameConfig) -> String {
-        use crate::game::ui::access::i18n;
-
+    pub fn trigger_label(
+        self,
+        locale: &I18n,
+        config: &crate::shared::config::GameConfig,
+    ) -> String {
         match self {
             Self::Language => {
-                let pending = config.language.unwrap_or_else(|| i18n.language());
-                let active = i18n.language();
+                let pending = config.language.unwrap_or_else(|| locale.language());
+                let active = locale.language();
                 if pending != active {
-                    i18n.fmt(
+                    locale.fmt(
                         "settings.language_pending_restart",
                         &[("lang", pending.native_name())],
                     )
@@ -395,27 +396,39 @@ impl SettingsDropdown {
                     pending.native_name().to_string()
                 }
             }
-            Self::PlaceSelectionMode => i18n.t(config.place_selection_mode.label_key()),
-            Self::DeleteSelectionMode => i18n.t(config.delete_selection_mode.label_key()),
-            Self::Shadows => i18n.t(if config.shadows_enabled {
-                "settings.option_on"
-            } else {
-                "settings.option_off"
-            }),
+            Self::PlaceSelectionMode => {
+                locale.t(config.place_selection_mode.label_key()).to_owned()
+            }
+            Self::DeleteSelectionMode => locale
+                .t(config.delete_selection_mode.label_key())
+                .to_owned(),
+            Self::Shadows => locale
+                .t(if config.shadows_enabled {
+                    "settings.option_on"
+                } else {
+                    "settings.option_off"
+                })
+                .to_owned(),
             Self::ShadowResolution => config.shadow_resolution.pixels().to_string(),
-            Self::Ssao => i18n.t(config.ssao_quality.label_key()),
-            Self::GameplayRenderRate => i18n.t(config.gameplay_render_rate.label_key()),
-            Self::Vsync => i18n.t(if config.vsync_enabled {
-                "settings.option_on"
-            } else {
-                "settings.option_off"
-            }),
-            Self::Skybox => i18n.t(if config.skybox_enabled {
-                "settings.option_on"
-            } else {
-                "settings.option_off"
-            }),
-            Self::WindowMode => i18n.t(config.window_mode.label_key()),
+            Self::Ssao => locale.t(config.ssao_quality.label_key()).to_owned(),
+            Self::GameplayRenderRate => {
+                locale.t(config.gameplay_render_rate.label_key()).to_owned()
+            }
+            Self::Vsync => locale
+                .t(if config.vsync_enabled {
+                    "settings.option_on"
+                } else {
+                    "settings.option_off"
+                })
+                .to_owned(),
+            Self::Skybox => locale
+                .t(if config.skybox_enabled {
+                    "settings.option_on"
+                } else {
+                    "settings.option_off"
+                })
+                .to_owned(),
+            Self::WindowMode => locale.t(config.window_mode.label_key()).to_owned(),
         }
     }
 }

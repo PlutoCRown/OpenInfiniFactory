@@ -1,9 +1,9 @@
 //! 会话忙碌遮罩：加载中 / 保存中
 
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::game::session::{SessionBusy, SessionBusyCover};
-use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::components::text;
 
 /// 全屏忙碌遮罩根节点
@@ -23,13 +23,20 @@ pub struct SessionBusyDim;
 pub struct SessionBusyLabel;
 
 /// 在菜单 / 游玩 UI 根下各挂一份遮罩（相机切换后仍能看见）
-pub fn spawn_session_busy_overlay(root: &mut ChildSpawnerCommands, busy: SessionBusy) {
+pub fn spawn_session_busy_overlay(
+    locale: &I18n,
+    root: &mut ChildSpawnerCommands,
+    busy: SessionBusy,
+) {
     let display = if busy.is_busy() {
         Display::Flex
     } else {
         Display::None
     };
-    let label = busy.label_key().map(|key| i18n.t(key)).unwrap_or_default();
+    let label = busy
+        .label_key()
+        .map(|key| locale.t(key).to_owned())
+        .unwrap_or_default();
     root.spawn((
         Node {
             width: Val::Percent(100.0),
@@ -91,7 +98,7 @@ pub fn spawn_session_busy_overlay(root: &mut ChildSpawnerCommands, busy: Session
 
 /// 按 SessionBusy 切换遮罩显隐、文案与封面
 pub fn update_session_busy_overlay(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     busy: Res<SessionBusy>,
     cover: Res<SessionBusyCover>,
     mut overlays: Query<&mut Node, (With<SessionBusyOverlay>, Without<SessionBusyCoverImage>)>,
@@ -101,7 +108,6 @@ pub fn update_session_busy_overlay(
     >,
     mut labels: Query<&mut Text, With<SessionBusyLabel>>,
 ) {
-    let _ui_scope = ui_context.enter();
     let busy_changed = busy.is_changed();
     let cover_changed = cover.is_changed();
 
@@ -138,13 +144,13 @@ pub fn update_session_busy_overlay(
         }
     }
 
-    if !busy_changed {
+    if !busy_changed && !locale.is_changed() {
         return;
     }
     let Some(key) = busy.label_key() else {
         return;
     };
-    let label = i18n.t(key);
+    let label = locale.t(key).to_owned();
     for mut text in &mut labels {
         if text.as_str() != label {
             *text = Text::new(label.clone());

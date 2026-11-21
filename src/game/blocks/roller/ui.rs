@@ -14,11 +14,9 @@ use crate::game::blocks::{PaintMaterialId, paint_catalog};
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::access::{UiContext, i18n};
-use crate::game::ui::components::{PanelOptions, spawn_panel_with_title_marker};
+use crate::game::ui::components::PanelOptions;
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
-use crate::game::ui::features::block_panels::BlockPanelSystems;
 use crate::game::ui::types::{UiActionLabel, UiPanelBinding};
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,9 +24,6 @@ pub enum RollerAction {
     TogglePaint,
     SetPaint(PaintMaterialId),
 }
-
-#[derive(Component, Clone, Copy)]
-pub struct RollerPanelTitle;
 
 impl UiActionLabel for RollerAction {
     fn label_key(self) -> &'static str {
@@ -45,11 +40,10 @@ impl BlockUi for RollerBlock {
 }
 
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
-    spawn_panel_with_title_marker(
+    crate::game::ui::components::spawn_panel(
         root,
         PanelOptions::new(420.0, "roller.title").closable(),
         UiPanelBinding(UiPanelId::Roller),
-        RollerPanelTitle,
         |panel| {
             spawn_color_select_row(panel, RollerAction::TogglePaint);
         },
@@ -68,8 +62,7 @@ pub fn spawn_overlays(root: &mut ChildSpawnerCommands) {
 }
 
 pub fn register(app: &mut App) {
-    app.add_observer(on_click)
-        .add_systems(Update, update_title.in_set(BlockPanelSystems));
+    app.add_observer(on_click);
 }
 
 inventory::submit! {
@@ -122,22 +115,5 @@ fn on_click(
             blocks.set_roller_settings(pos, settings);
         });
         solution_state.dirty = true;
-    }
-}
-
-fn update_title(
-    ui_context: UiContext,
-    ui_navigation: Res<UiNavigation>,
-    mut titles: Query<&mut Text, With<RollerPanelTitle>>,
-) {
-    let _ui_scope = ui_context.enter();
-    if ui_navigation.active_panel() != Some(UiPanelId::Roller) {
-        return;
-    }
-    let title = i18n.t("roller.title");
-    for mut text in &mut titles {
-        if text.0 != title {
-            text.0 = title.clone();
-        }
     }
 }

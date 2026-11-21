@@ -8,7 +8,7 @@ use super::button::{BUTTON_BG, button_border, raised_border, styled_button};
 use super::icon::spawn_ui_icon;
 use super::surface::{panel_gradient, recessed_surface, surface_shadow};
 use super::text::default_font_size;
-use crate::game::ui::access::{i18n, ui_font, ui_icons};
+use crate::game::ui::access::{ui_font, ui_icons};
 
 pub const PANEL_BG: Color = Color::srgb_u8(45, 44, 45);
 pub const PANEL_LIGHT_EDGE: Color = Color::srgb(0.392, 0.384, 0.380);
@@ -81,7 +81,7 @@ pub fn spawn_panel(
         root,
         options,
         markers,
-        i18n.t(options.title_key),
+        "",
         LocalizedText {
             key: options.title_key,
         },
@@ -90,25 +90,7 @@ pub fn spawn_panel(
     );
 }
 
-pub fn spawn_panel_with_title_marker(
-    root: &mut ChildSpawnerCommands,
-    options: PanelOptions,
-    markers: impl Bundle,
-    title_marker: impl Component,
-    content: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    spawn_panel_with_title(
-        root,
-        options,
-        markers,
-        i18n.t(options.title_key),
-        title_marker,
-        PanelCloseButton,
-        content,
-    );
-}
-
-/// 标题文案在 spawn 时写好（须已 bind_ui_scope）；`close_extras` 在 show_close 时挂到关闭钮
+/// 挂载面板标题与内容，并将关闭操作组件附到关闭按钮。
 pub fn spawn_panel_with_title(
     root: &mut ChildSpawnerCommands,
     options: PanelOptions,

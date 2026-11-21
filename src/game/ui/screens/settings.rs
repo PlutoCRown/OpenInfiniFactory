@@ -1,4 +1,5 @@
 use crate::shared::config::GameConfig;
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::shared::config::{
@@ -22,7 +23,6 @@ use super::super::widgets::{
     spawn_settings_tab,
 };
 use crate::game::state::UiPanelId;
-use crate::game::ui::access::i18n;
 
 /// 相对窗口逻辑像素的外边距（与存档列表一致）
 pub const SETTINGS_MARGIN: f32 = 48.0;
@@ -38,6 +38,7 @@ pub fn settings_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> (f32,
 
 /// 设置窗口由连续页签、灰色内容框和内部凹槽组成。
 pub fn spawn_settings_panel(
+    locale: &I18n,
     root: &mut ChildSpawnerCommands,
     settings: &GameConfig,
     panel_w: f32,
@@ -77,16 +78,16 @@ pub fn spawn_settings_panel(
                                 PANEL_INSET_BG,
                             ))
                             .with_children(|content| {
-                                spawn_gameplay_settings(content, settings);
-                                spawn_graphics_settings(content, settings);
-                                spawn_key_bindings(content, settings, touch_enabled);
-                                spawn_audio_settings(content, settings);
+                                spawn_gameplay_settings(locale, content, settings);
+                                spawn_graphics_settings(locale, content, settings);
+                                spawn_key_bindings(locale, content, settings, touch_enabled);
+                                spawn_audio_settings(locale, content, settings);
                             });
                     });
                 });
         },
     );
-    spawn_settings_dropdown_layers(root);
+    spawn_settings_dropdown_layers(locale, root);
 }
 
 /// 四个页签共享轨道并直接贴合下方内容框。
@@ -127,6 +128,7 @@ fn spawn_settings_dropdown_row(
 }
 
 fn spawn_settings_radio_row(
+    locale: &I18n,
     panel: &mut ChildSpawnerCommands,
     label_key: &'static str,
     group: SettingsDropdown,
@@ -141,12 +143,12 @@ fn spawn_settings_radio_row(
             spawn_settings_label(row, label_key);
             row.spawn(transparent_node(settings_control_cell()))
                 .with_children(|controls| {
-                    spawn_settings_radio_group(controls, settings_choice_options(group));
+                    spawn_settings_radio_group(controls, settings_choice_options(locale, group));
                 });
         });
 }
 
-fn spawn_settings_dropdown_layers(root: &mut ChildSpawnerCommands) {
+fn spawn_settings_dropdown_layers(locale: &I18n, root: &mut ChildSpawnerCommands) {
     // 仅保留仍为下拉的项；单选组不再挂列表层
     let mut dropdowns = vec![
         SettingsDropdown::Language,
@@ -157,7 +159,7 @@ fn spawn_settings_dropdown_layers(root: &mut ChildSpawnerCommands) {
         dropdowns.push(SettingsDropdown::WindowMode);
     }
     for dropdown in dropdowns {
-        spawn_settings_dropdown_list(root, dropdown, settings_choice_options(dropdown));
+        spawn_settings_dropdown_list(root, dropdown, settings_choice_options(locale, dropdown));
     }
 }
 
@@ -245,6 +247,7 @@ fn spawn_settings_label(row: &mut ChildSpawnerCommands, label_key: &'static str)
 }
 
 fn spawn_settings_item(
+    locale: &I18n,
     panel: &mut ChildSpawnerCommands,
     item: SettingsItem,
     settings: &GameConfig,
@@ -258,12 +261,12 @@ fn spawn_settings_item(
             spawn_settings_dropdown_row(panel, item.label_key, dropdown, tab)
         }
         SettingsControl::Radio(group) => {
-            spawn_settings_radio_row(panel, item.label_key, group, tab)
+            spawn_settings_radio_row(locale, panel, item.label_key, group, tab)
         }
     }
 }
 
-fn spawn_gameplay_settings(panel: &mut ChildSpawnerCommands, settings: &GameConfig) {
+fn spawn_gameplay_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, settings: &GameConfig) {
     panel
         .spawn(scroll_container())
         .insert(crate::game::ui::features::settings::types::SettingsTabPanel(SettingsTab::Gameplay))
@@ -272,14 +275,20 @@ fn spawn_gameplay_settings(panel: &mut ChildSpawnerCommands, settings: &GameConf
                 .spawn(scroll_content(24.0))
                 .with_children(|content| {
                     for item in GAMEPLAY_SETTINGS {
-                        spawn_settings_item(content, *item, settings, SettingsTab::Gameplay);
+                        spawn_settings_item(
+                            locale,
+                            content,
+                            *item,
+                            settings,
+                            SettingsTab::Gameplay,
+                        );
                     }
                     spawn_settings_footer(content);
                 });
         });
 }
 
-fn spawn_graphics_settings(panel: &mut ChildSpawnerCommands, settings: &GameConfig) {
+fn spawn_graphics_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, settings: &GameConfig) {
     panel
         .spawn(scroll_container())
         .insert(crate::game::ui::features::settings::types::SettingsTabPanel(SettingsTab::Graphics))
@@ -295,13 +304,20 @@ fn spawn_graphics_settings(panel: &mut ChildSpawnerCommands, settings: &GameConf
                         {
                             continue;
                         }
-                        spawn_settings_item(content, *item, settings, SettingsTab::Graphics);
+                        spawn_settings_item(
+                            locale,
+                            content,
+                            *item,
+                            settings,
+                            SettingsTab::Graphics,
+                        );
                     }
                 });
         });
 }
 
 fn spawn_key_bindings(
+    locale: &I18n,
     panel: &mut ChildSpawnerCommands,
     settings: &GameConfig,
     touch_enabled: bool,
@@ -318,7 +334,13 @@ fn spawn_key_bindings(
                     if touch_enabled {
                         spawn_localized_settings_button(content, SettingsAction::OpenVirtualLayout);
                         for item in TOUCH_SETTINGS {
-                            spawn_settings_item(content, *item, settings, SettingsTab::KeyBindings);
+                            spawn_settings_item(
+                                locale,
+                                content,
+                                *item,
+                                settings,
+                                SettingsTab::KeyBindings,
+                            );
                         }
                     }
                     if !touch_enabled {
@@ -346,7 +368,7 @@ fn spawn_key_bindings(
         });
 }
 
-fn spawn_audio_settings(panel: &mut ChildSpawnerCommands, settings: &GameConfig) {
+fn spawn_audio_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, settings: &GameConfig) {
     panel
         .spawn(scroll_container())
         .insert(crate::game::ui::features::settings::types::SettingsTabPanel(SettingsTab::Audio))
@@ -355,7 +377,7 @@ fn spawn_audio_settings(panel: &mut ChildSpawnerCommands, settings: &GameConfig)
                 .spawn(scroll_content(24.0))
                 .with_children(|content| {
                     for item in AUDIO_SETTINGS {
-                        spawn_settings_item(content, *item, settings, SettingsTab::Audio);
+                        spawn_settings_item(locale, content, *item, settings, SettingsTab::Audio);
                     }
                 });
         });
@@ -408,7 +430,10 @@ fn key_bindings_columns_bundle() -> impl Bundle {
     })
 }
 
-fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsAction)> {
+fn settings_choice_options(
+    locale: &I18n,
+    dropdown: SettingsDropdown,
+) -> Vec<(String, SettingsAction)> {
     match dropdown {
         SettingsDropdown::Language => crate::shared::i18n::Language::ALL
             .into_iter()
@@ -423,7 +448,7 @@ fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsA
             .into_iter()
             .map(|mode| {
                 (
-                    i18n.t(mode.label_key()),
+                    locale.t(mode.label_key()).to_owned(),
                     SettingsAction::SetPlaceSelectionMode(mode),
                 )
             })
@@ -432,18 +457,18 @@ fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsA
             .into_iter()
             .map(|mode| {
                 (
-                    i18n.t(mode.label_key()),
+                    locale.t(mode.label_key()).to_owned(),
                     SettingsAction::SetDeleteSelectionMode(mode),
                 )
             })
             .collect(),
         SettingsDropdown::Shadows => vec![
             (
-                i18n.t("settings.option_on"),
+                locale.t("settings.option_on").to_owned(),
                 SettingsAction::SetShadowsEnabled(true),
             ),
             (
-                i18n.t("settings.option_off"),
+                locale.t("settings.option_off").to_owned(),
                 SettingsAction::SetShadowsEnabled(false),
             ),
         ],
@@ -464,7 +489,7 @@ fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsA
             .into_iter()
             .map(|quality| {
                 (
-                    i18n.t(quality.label_key()),
+                    locale.t(quality.label_key()).to_owned(),
                     SettingsAction::SetSsaoQuality(quality),
                 )
             })
@@ -473,28 +498,28 @@ fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsA
             .into_iter()
             .map(|rate| {
                 (
-                    i18n.t(rate.label_key()),
+                    locale.t(rate.label_key()).to_owned(),
                     SettingsAction::SetGameplayRenderRate(rate),
                 )
             })
             .collect(),
         SettingsDropdown::Vsync => vec![
             (
-                i18n.t("settings.option_on"),
+                locale.t("settings.option_on").to_owned(),
                 SettingsAction::SetVsyncEnabled(true),
             ),
             (
-                i18n.t("settings.option_off"),
+                locale.t("settings.option_off").to_owned(),
                 SettingsAction::SetVsyncEnabled(false),
             ),
         ],
         SettingsDropdown::Skybox => vec![
             (
-                i18n.t("settings.option_on"),
+                locale.t("settings.option_on").to_owned(),
                 SettingsAction::SetSkyboxEnabled(true),
             ),
             (
-                i18n.t("settings.option_off"),
+                locale.t("settings.option_off").to_owned(),
                 SettingsAction::SetSkyboxEnabled(false),
             ),
         ],
@@ -502,7 +527,7 @@ fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsA
             .into_iter()
             .map(|mode| {
                 (
-                    i18n.t(mode.label_key()),
+                    locale.t(mode.label_key()).to_owned(),
                     SettingsAction::SetWindowMode(mode),
                 )
             })

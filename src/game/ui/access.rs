@@ -8,13 +8,12 @@ use std::cell::RefCell;
 use crate::game::state::UiPanelId;
 use crate::game::ui::components::UiIconAssets;
 use crate::game::ui::core::confirm_dialog::{ConfirmProps, ConfirmResult};
-use crate::game::ui::core::host::{PanelMount, UiHostCommands, UiInstanceId};
+use crate::game::ui::core::host::{PanelMount, UiHostCommands};
 use crate::game::ui::core::runtime::UiPanelContext;
 use crate::game::ui::core::text_prompt::{TextPromptProps, TextPromptResult};
-use crate::game::ui::features::save_settings::SaveSettingsUiState;
+use crate::game::ui::features::save_settings::mount_save_settings;
 use crate::game::ui::systems::UiFont;
-use crate::shared::i18n::{I18n, Language};
-use crate::shared::save::read_save_settings;
+use crate::shared::i18n::I18n;
 
 /// UI 只读依赖：由 Bevy 声明借用，不包含按钮业务所需的可变资源。
 #[derive(SystemParam)]
@@ -26,6 +25,11 @@ pub struct UiContext<'w> {
 }
 
 impl UiContext<'_> {
+    /// 返回当前界面使用的语言表。
+    pub fn locale(&self) -> &I18n {
+        &self.locale
+    }
+
     /// 文案资源是否在本系统上次执行后被替换。
     pub fn locale_changed(&self) -> bool {
         self.locale.is_changed()
@@ -35,7 +39,6 @@ impl UiContext<'_> {
     pub fn enter(&self) -> UiRenderScope {
         let _ = &self.thread;
         UiReadSnapshot {
-            i18n: self.locale.as_ref().clone(),
             icons: self.icons.as_deref().cloned(),
             font: self.font.as_ref().map(|font| font.0.clone()),
         }
@@ -43,10 +46,9 @@ impl UiContext<'_> {
     }
 }
 
-/// 仅在调用栈内持有不可变文案和资产句柄，不持有 World 或业务状态。
+/// 仅在调用栈内持有不可变资产句柄，不持有 World 或业务状态。
 #[derive(Clone)]
 struct UiReadSnapshot {
-    i18n: I18n,
     icons: Option<UiIconAssets>,
     font: Option<Handle<Font>>,
 }
@@ -81,7 +83,6 @@ thread_local! {
 /// 独占 World 入口显式建立 UI 上下文，返回值不借用 World。
 pub fn enter_ui_world(world: &World) -> UiRenderScope {
     UiReadSnapshot {
-        i18n: world.resource::<I18n>().clone(),
         icons: world.get_resource::<UiIconAssets>().cloned(),
         font: world.get_resource::<UiFont>().map(|font| font.0.clone()),
     }
@@ -142,6 +143,7 @@ impl Command for UiRequest {
         let _scope = enter_ui_world(world);
         match self {
             UiRequest::MountSettings { root, context } => {
+                let locale = world.resource::<I18n>().clone();
                 let settings = world.resource::<GameConfig>().clone();
                 let touch_enabled = world
                     .resource::<crate::shared::touch_profile::TouchProfile>()
@@ -161,6 +163,7 @@ impl Command for UiRequest {
                     |navigation| navigation.open(UiPanelId::Settings, context),
                     |parent| {
                         crate::game::ui::screens::spawn_settings_panel(
+                            &locale,
                             parent,
                             &settings,
                             panel_w,
@@ -218,7 +221,11 @@ impl Command for UiRequest {
     }
 }
 
-fn panel_size(world: &mut World, resolve: fn(f32, f32, f32) -> (f32, f32)) -> (f32, f32) {
+/// 根据当前窗口和 UI 缩放解析面板尺寸。
+pub(crate) fn panel_size(
+    world: &mut World,
+    resolve: fn(f32, f32, f32) -> (f32, f32),
+) -> (f32, f32) {
     use bevy::window::PrimaryWindow;
     let scale = world.resource::<UiScale>().0.max(0.01);
     let (width, height) = world
@@ -228,98 +235,6 @@ fn panel_size(world: &mut World, resolve: fn(f32, f32, f32) -> (f32, f32)) -> (f
         .map(|window| (window.width(), window.height()))
         .unwrap_or((1280.0, 720.0));
     resolve(width, height, scale)
-}
-
-fn mount_save_settings(world: &mut World, root: Option<Entity>) {
-    let Some(slot) = world
-        .resource::<crate::shared::save::SaveState>()
-        .current
-        .clone()
-    else {
-        return;
-    };
-    let data = read_save_settings(&slot).unwrap_or_default();
-    let skybox_bytes = crate::shared::persistent_storage::read_save_asset(
-        &slot.storage_path(),
-        crate::shared::save_format::SKYBOX_FILE,
-    );
-    let edit_mode = world.resource::<crate::game::state::SolutionState>().entry
-        == crate::game::state::WorldEntryMode::EditPuzzle;
-    let (panel_w, panel_h) = panel_size(world, crate::game::ui::screens::save_settings_panel_size);
-    {
-        let mut state = world.resource_mut::<SaveSettingsUiState>();
-        *state = SaveSettingsUiState {
-            slot: Some(slot),
-            data: data.clone(),
-            skybox_bytes,
-            edit_mode,
-            ..default()
-        };
-    }
-    let view = crate::game::ui::screens::SaveSettingsSpawnCtx {
-        data,
-        edit_mode,
-        panel_w,
-        panel_h,
-    };
-    let mut state = SystemState::<(UiHostCommands, Commands)>::new(world);
-    let (mut host, mut commands) = state.get_mut(world).expect("save settings host params");
-    host.mount_panel(
-        &mut commands,
-        root,
-        PanelMount {
-            panel: UiPanelId::Settings,
-            instance: Some(UiInstanceId::SAVE_SETTINGS),
-            replaces: |panel| panel.is_settings(),
-        },
-        |navigation| navigation.open(UiPanelId::Settings, UiPanelContext::SaveSettingsFromPause),
-        |parent| crate::game::ui::screens::spawn_save_settings_panel(parent, &view),
-    );
-    state.apply(world);
-}
-
-/// 全局只读文案快照访问点。
-#[allow(non_upper_case_globals)]
-pub const i18n: I18nAccess = I18nAccess;
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct I18nAccess;
-
-impl I18nAccess {
-    /// 使用当前系统声明的文案资源。
-    pub fn t(self, key: &'static str) -> String {
-        UI_CONTEXT.with(|context| {
-            context
-                .borrow()
-                .as_ref()
-                .expect("UI text requires a render scope")
-                .i18n
-                .t(key)
-                .to_owned()
-        })
-    }
-    /// 格式化当前语言的文案。
-    pub fn fmt(self, key: &'static str, values: &[(&str, &str)]) -> String {
-        UI_CONTEXT.with(|context| {
-            context
-                .borrow()
-                .as_ref()
-                .expect("UI text requires a render scope")
-                .i18n
-                .fmt(key, values)
-        })
-    }
-    /// 当前调用栈正在渲染的语言。
-    pub fn language(self) -> Language {
-        UI_CONTEXT.with(|context| {
-            context
-                .borrow()
-                .as_ref()
-                .expect("UI text requires a render scope")
-                .i18n
-                .language()
-        })
-    }
 }
 
 /// UI 挂载与模态请求入口。

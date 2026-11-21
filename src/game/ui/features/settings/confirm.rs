@@ -1,18 +1,18 @@
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
-use crate::game::ui::access::i18n;
 use crate::game::ui::core::confirm_dialog::{ConfirmProps, ConfirmResult};
 use crate::shared::config::{GameConfig, save_config};
 use crate::shared::touch_profile::TouchProfile;
 
 use super::types::{OpenSettingsDropdown, PendingKeyBind};
 
-pub fn reset_defaults_spec() -> ConfirmProps {
+pub fn reset_defaults_spec(locale: &I18n) -> ConfirmProps {
     ConfirmProps {
-        title: i18n.t("confirm.title"),
-        message: i18n.t("confirm.reset_defaults"),
-        confirm_text: i18n.t("button.confirm_reset_defaults"),
-        cancel_text: i18n.t("button.cancel"),
+        title: locale.t("confirm.title").to_owned(),
+        message: locale.t("confirm.reset_defaults").to_owned(),
+        confirm_text: locale.t("button.confirm_reset_defaults").to_owned(),
+        cancel_text: locale.t("button.cancel").to_owned(),
         extra: None,
     }
 }

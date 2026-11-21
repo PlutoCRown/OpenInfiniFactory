@@ -5,7 +5,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::game::session::SessionBusy;
 use crate::game::state::GameMode;
-use crate::game::ui::access::{i18n, ui_icons};
+use crate::game::ui::access::ui_icons;
 use crate::game::ui::core::host::{UiHostMountRoot, UiRootEntity};
 use crate::game::ui::core::{StartMenuPage, UiMountState, UiNavigation};
 use crate::game::ui::features::save::save_list_title;
@@ -30,6 +30,7 @@ pub fn sync_start_menu_mounts(
     mut save_list_render: ResMut<SaveListRenderState>,
     mut commands: Commands,
 ) {
+    let locale = ui_context.locale();
     let _ui_scope = ui_context.enter();
     if *mode.get() != GameMode::StartMenu {
         for entity in [mounts.main_menu.take(), mounts.save_list.take()]
@@ -69,7 +70,7 @@ pub fn sync_start_menu_mounts(
                     Pickable::IGNORE,
                 ))
                 .with_children(|c| {
-                    spawn_session_busy_overlay(c, busy_now);
+                    spawn_session_busy_overlay(locale, c, busy_now);
                 })
                 .id(),
             );
@@ -120,9 +121,10 @@ pub fn sync_start_menu_mounts(
             let (panel_w, panel_h) = save_list_panel_size(win_w, win_h, ui_scale.0);
             // 须在 with_children 延后执行前解析完（延后阶段已离开 UI 命令提交）
             let spawn_ctx = SaveListSpawnCtx {
-                title: save_list_title(save_state.collection),
-                puzzle_heading: i18n.t("save.title.select_puzzle_list"),
-                solution_heading: i18n.t("save.title.select_solution"),
+                preview_title: locale.t("save.preview").into(),
+                title: save_list_title(locale, save_state.collection),
+                puzzle_heading: locale.t("save.title.select_puzzle_list").to_owned(),
+                solution_heading: locale.t("save.title.select_solution").to_owned(),
                 icons: ui_icons(),
             };
             let mut entity = None;

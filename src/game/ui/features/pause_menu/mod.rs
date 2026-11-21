@@ -6,7 +6,7 @@ use bevy::ui_widgets::Button;
 use crate::game::session;
 use crate::game::session::{SessionBusy, puzzle_save_needs_confirm};
 use crate::game::state::{BuilderMode, GameMode, SolutionState, WorldEntryMode};
-use crate::game::ui::access::{UiContext, i18n, ui};
+use crate::game::ui::access::ui;
 use crate::game::ui::core::host::PlayingUiRootEntity;
 use crate::game::ui::core::runtime::{UiNavigation, UiPanelContext};
 use crate::game::ui::features::save::{
@@ -15,6 +15,7 @@ use crate::game::ui::features::save::{
 use crate::game::ui::menu_button::{
     MenuButtonClick, MenuButtonMarker, MenuButtonSet, spawn_menu_button,
 };
+use crate::shared::i18n::I18n;
 use crate::shared::save::{SaveKind, SaveState};
 
 use super::playing_overlays::sync_playing_overlay_mounts;
@@ -29,7 +30,7 @@ pub struct PauseMenuPlugin;
 /// 按钮只声明展示规则和命令绑定，执行系统独立声明业务依赖。
 struct PauseMenuButton {
     label_key: &'static str,
-    label: Option<fn(&SaveState) -> String>,
+    label: Option<fn(&SaveState) -> &'static str>,
     visible: Option<fn(&SaveState, &SolutionState) -> bool>,
     on_click: fn(&mut Commands),
 }
@@ -55,12 +56,10 @@ const PAUSE_MENU_BUTTONS: &[PauseMenuButton] = &[
     PauseMenuButton {
         label_key: "button.save_world",
         visible: None,
-        label: Some(|save| {
-            i18n.t(match save.current_kind {
-                Some(SaveKind::Solution) => "button.save_solution",
-                Some(SaveKind::Free) => "button.save_world",
-                _ => "button.save_puzzle",
-            })
+        label: Some(|save| match save.current_kind {
+            Some(SaveKind::Solution) => "button.save_solution",
+            Some(SaveKind::Free) => "button.save_world",
+            _ => "button.save_puzzle",
         }),
         on_click: |commands| {
             commands.run_system_cached(save_world);
@@ -110,11 +109,9 @@ const PAUSE_MENU_BUTTONS: &[PauseMenuButton] = &[
     },
     PauseMenuButton {
         label_key: "button.back_to_save_list",
-        label: Some(|save| {
-            i18n.t(match save.current_collection() {
-                crate::shared::save::SaveCollection::User => "button.back_to_save_list",
-                crate::shared::save::SaveCollection::Levels => "button.back_to_level_list",
-            })
+        label: Some(|save| match save.current_collection() {
+            crate::shared::save::SaveCollection::User => "button.back_to_save_list",
+            crate::shared::save::SaveCollection::Levels => "button.back_to_level_list",
         }),
         visible: None,
         on_click: |commands| {
@@ -130,7 +127,7 @@ fn resume_playing(mut navigation: ResMut<UiNavigation>) {
 
 /// 模式按钮决定是否确认，实际世界事务由会话层执行。
 fn toggle_builder_mode(
-    view: UiContext,
+    locale: Res<I18n>,
     builder: Res<BuilderMode>,
     solution: Res<SolutionState>,
     mut commands: Commands,
@@ -141,37 +138,40 @@ fn toggle_builder_mode(
     if *builder == BuilderMode::Edit {
         commands.write_message(session::BeginSolutionPlay);
     } else {
-        let _scope = view.enter();
-        ui.open_confirm_then(&mut commands, save_before_edit_spec(), on_save_before_edit);
+        ui.open_confirm_then(
+            &mut commands,
+            save_before_edit_spec(&locale),
+            on_save_before_edit,
+        );
     }
 }
 
 /// 保存按钮只选择确认流程和会话请求。
-fn save_world(view: UiContext, save: Res<SaveState>, mut commands: Commands) {
-    let _scope = view.enter();
+fn save_world(locale: Res<I18n>, save: Res<SaveState>, mut commands: Commands) {
     if puzzle_save_needs_confirm(&save) {
-        open_save_puzzle_confirm(&mut commands);
+        open_save_puzzle_confirm(&locale, &mut commands);
     } else {
         session::save_current_world(&mut commands);
     }
 }
 
 /// 为另存谜题按钮打开命名输入。
-fn save_as_puzzle(view: UiContext, mut commands: Commands) {
-    let _scope = view.enter();
-    open_save_as_new_puzzle_prompt(&mut commands, false);
+fn save_as_puzzle(locale: Res<I18n>, mut commands: Commands) {
+    open_save_as_new_puzzle_prompt(&locale, &mut commands, false);
 }
 
 /// 为导出谜题按钮打开命名输入。
-fn export_puzzle(view: UiContext, mut commands: Commands) {
-    let _scope = view.enter();
-    open_export_as_puzzle_prompt(&mut commands);
+fn export_puzzle(locale: Res<I18n>, mut commands: Commands) {
+    open_export_as_puzzle_prompt(&locale, &mut commands);
 }
 
 /// 重置按钮只打开确认框。
-fn confirm_reset_solution(view: UiContext, mut commands: Commands) {
-    let _scope = view.enter();
-    ui.open_confirm_then(&mut commands, reset_solution_spec(), on_reset_solution);
+fn confirm_reset_solution(locale: Res<I18n>, mut commands: Commands) {
+    ui.open_confirm_then(
+        &mut commands,
+        reset_solution_spec(&locale),
+        on_reset_solution,
+    );
 }
 
 /// 设置按钮挂载全局设置页。
@@ -190,16 +190,15 @@ fn open_save_settings(root: Option<Res<PlayingUiRootEntity>>, mut commands: Comm
 
 /// 返回按钮只读取未保存标记，保存和换档由会话层处理。
 fn return_to_save_list(
-    view: UiContext,
+    locale: Res<I18n>,
     saves: Res<SaveState>,
     solution: Res<SolutionState>,
     mut commands: Commands,
 ) {
-    let _scope = view.enter();
     if solution.has_unsaved_changes() {
         ui.open_confirm_then(
             &mut commands,
-            return_to_save_list_spec(saves.current_collection()),
+            return_to_save_list_spec(&locale, saves.current_collection()),
             on_return_to_save_list,
         );
     } else {
@@ -270,15 +269,14 @@ fn dispatch_pause_menu_clicks(
 
 /// 根据只读展示数据更新暂停菜单。
 fn sync_pause_menu_buttons(
-    ui_context: UiContext,
+    locale: Res<I18n>,
     save_state: Res<SaveState>,
     solution_state: Res<SolutionState>,
     mut buttons: Query<(&MenuButtonMarker, &Children, &mut Node), With<Button>>,
     mut texts: Query<&mut Text>,
     added: Query<(), Added<MenuButtonMarker>>,
 ) {
-    let _ui_scope = ui_context.enter();
-    let labels_dirty = save_state.is_changed() || ui_context.locale_changed() || !added.is_empty();
+    let labels_dirty = save_state.is_changed() || locale.is_changed() || !added.is_empty();
     for (marker, children, mut node) in &mut buttons {
         if marker.set != MenuButtonSet::PauseMenu {
             continue;
@@ -300,10 +298,11 @@ fn sync_pause_menu_buttons(
         if !labels_dirty {
             continue;
         }
-        let label = match button.label {
-            Some(label) => label(&save_state),
-            None => i18n.t(button.label_key),
-        };
+        let label = locale
+            .t(button
+                .label
+                .map_or(button.label_key, |label| label(&save_state)))
+            .to_owned();
         for child in children.iter() {
             if let Ok(mut text) = texts.get_mut(child) {
                 if text.0 != label {

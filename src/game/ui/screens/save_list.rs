@@ -9,7 +9,7 @@ use super::super::types::{
     SaveListRowKind, SaveListRowMeta, SaveListRowName, SaveListSaveRow, SaveListSolutionRows,
     SaveListSolutionSection, SaveListTitleText,
 };
-use crate::game::ui::access::{i18n, ui_icons};
+use crate::game::ui::access::ui_icons;
 use crate::game::ui::components::{
     BUTTON_BG, ButtonKind, ButtonSkin, HorizontalWheelScroll, PanelOptions,
     PreserveButtonTextColor, UiIconAssets, button_border, default_button_size, raised_border,
@@ -29,6 +29,7 @@ const HEADING_COLOR: Color = Color::srgb(1.0, 0.902, 0.753);
 /// 存档弹窗挂载时预解析的文案与图标。
 pub struct SaveListSpawnCtx {
     pub title: String,
+    pub preview_title: String,
     pub puzzle_heading: String,
     pub solution_heading: String,
     pub icons: UiIconAssets,
@@ -54,6 +55,7 @@ pub fn spawn_save_list(
         title,
         puzzle_heading,
         solution_heading,
+        preview_title,
         icons,
     } = ctx;
     spawn_panel_with_title(
@@ -81,7 +83,7 @@ pub fn spawn_save_list(
                 })
                 .with_children(|body| {
                     spawn_puzzle_column(body, puzzle_heading);
-                    spawn_right_column(body, solution_heading, &icons);
+                    spawn_right_column(body, solution_heading, preview_title, &icons);
                 });
             spawn_footer(content);
         },
@@ -169,7 +171,12 @@ fn spawn_puzzle_column(body: &mut ChildSpawnerCommands, heading: String) {
 }
 
 /// 封面标题同行放存档操作，底部整条区域留给横向方案卡片。
-fn spawn_right_column(body: &mut ChildSpawnerCommands, heading: String, icons: &UiIconAssets) {
+fn spawn_right_column(
+    body: &mut ChildSpawnerCommands,
+    heading: String,
+    preview_title: String,
+    icons: &UiIconAssets,
+) {
     body.spawn(recessed_surface(
         Node {
             flex_grow: 1.0,
@@ -183,7 +190,7 @@ fn spawn_right_column(body: &mut ChildSpawnerCommands, heading: String, icons: &
         SECTION_BG,
     ))
     .with_children(|detail| {
-        spawn_preview_header(detail, icons);
+        spawn_preview_header(detail, preview_title, icons);
         detail
             .spawn((
                 Node {
@@ -249,7 +256,7 @@ fn spawn_right_column(body: &mut ChildSpawnerCommands, heading: String, icons: &
             });
         spawn_solution_strip(detail, heading, icons);
         detail.spawn((
-            text(i18n.t("save.title.free_mode"), 13.0, HEADING_COLOR),
+            text("", 13.0, HEADING_COLOR),
             LocalizedText {
                 key: "save.title.free_mode",
             },
@@ -266,7 +273,7 @@ fn spawn_right_column(body: &mut ChildSpawnerCommands, heading: String, icons: &
 }
 
 /// 当前存档名称弹性占宽，编辑、重命名与红色删除按钮靠右排列。
-fn spawn_preview_header(detail: &mut ChildSpawnerCommands, icons: &UiIconAssets) {
+fn spawn_preview_header(detail: &mut ChildSpawnerCommands, title: String, icons: &UiIconAssets) {
     detail
         .spawn((
             Node {
@@ -282,7 +289,7 @@ fn spawn_preview_header(detail: &mut ChildSpawnerCommands, icons: &UiIconAssets)
         ))
         .with_children(|header| {
             header.spawn((
-                text(i18n.t("save.preview"), 14.0, HEADING_COLOR),
+                text(title, 14.0, HEADING_COLOR),
                 TextLayout::no_wrap(),
                 SaveListPreviewTitle,
                 Node {

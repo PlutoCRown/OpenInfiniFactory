@@ -11,7 +11,7 @@ mod widgets;
 
 use bevy::prelude::*;
 
-pub use access::{i18n, ui};
+pub use access::ui;
 pub use layout::{setup_menu_ui, setup_playing_ui_system};
 pub use systems::{
     PanelCloseDeps, apply_ui_font, dismiss_dropdowns_on_outside_click, load_ui_font, load_ui_icons,

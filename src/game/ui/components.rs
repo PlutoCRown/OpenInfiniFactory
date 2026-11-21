@@ -24,7 +24,7 @@ pub use panel::{
     INVENTORY_SLOT_GAP, INVENTORY_TRAY_PADDING, PANEL_INSET_BG, PanelOptions, STATUS_TEXT,
     absolute_text_bundle, compact_raised_panel, inventory_tray_row_bundle, panel_bundle,
     panel_bundle_auto, panel_content, panel_title_bar, panel_title_label, spawn_panel,
-    spawn_panel_with_title, spawn_panel_with_title_marker,
+    spawn_panel_with_title,
 };
 pub use scroll::{
     HorizontalWheelScroll, horizontal_scroll, scroll_container, scroll_content, scroll_dragged,

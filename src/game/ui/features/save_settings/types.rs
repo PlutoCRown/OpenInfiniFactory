@@ -35,6 +35,8 @@ pub struct SaveSettingsUiState {
     pub edit_mode: bool,
     pub selected_hotbar_slot: usize,
     pub file_picker: Option<Mutex<Receiver<SkyboxSelection>>>,
+    /// 草稿提交后正在等待落盘的版本。
+    pub checkpoint: Option<crate::shared::persistent_storage::SaveCheckpoint>,
     pub status: String,
     pub status_error: bool,
 }

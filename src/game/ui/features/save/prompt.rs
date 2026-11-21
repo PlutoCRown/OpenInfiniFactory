@@ -1,23 +1,28 @@
+use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::game::session;
-use crate::game::ui::access::{i18n, ui};
+use crate::game::ui::access::ui;
 use crate::game::ui::core::text_prompt::{TextPromptProps, TextPromptResult};
 use crate::shared::save::{SaveSlot, SaveState, rename_save_to};
 
-pub fn text_prompt_spec(title_key: &'static str, default_value: &str) -> TextPromptProps {
+pub fn text_prompt_spec(
+    locale: &I18n,
+    title_key: &'static str,
+    default_value: &str,
+) -> TextPromptProps {
     TextPromptProps {
-        title: i18n.t(title_key),
+        title: locale.t(title_key).to_owned(),
         default_value: default_value.to_string(),
-        save_text: i18n.t("button.confirm"),
-        cancel_text: i18n.t("button.cancel"),
+        save_text: locale.t("button.confirm").to_owned(),
+        cancel_text: locale.t("button.cancel").to_owned(),
         max_characters: Some(24),
     }
 }
 
-pub fn open_new_puzzle_prompt(mut commands: &mut Commands) {
-    let spec = text_prompt_spec("save.prompt.new_puzzle", "puzzle");
-    ui.open_text_prompt_then(&mut commands, spec, |result, world| {
+pub fn open_new_puzzle_prompt(locale: &I18n, commands: &mut Commands) {
+    let spec = text_prompt_spec(locale, "save.prompt.new_puzzle", "puzzle");
+    ui.open_text_prompt_then(commands, spec, |result, world| {
         let TextPromptResult::Saved(requested) = result else {
             return;
         };
@@ -29,9 +34,9 @@ pub fn open_new_puzzle_prompt(mut commands: &mut Commands) {
     });
 }
 
-pub fn open_new_free_prompt(mut commands: &mut Commands) {
-    let spec = text_prompt_spec("save.prompt.new_free", "free");
-    ui.open_text_prompt_then(&mut commands, spec, |result, world| {
+pub fn open_new_free_prompt(locale: &I18n, commands: &mut Commands) {
+    let spec = text_prompt_spec(locale, "save.prompt.new_free", "free");
+    ui.open_text_prompt_then(commands, spec, |result, world| {
         let TextPromptResult::Saved(requested) = result else {
             return;
         };
@@ -45,12 +50,13 @@ pub fn open_new_free_prompt(mut commands: &mut Commands) {
 
 /// 重命名选中谜题（改显示名，必要时跟着改文件夹）
 pub fn open_rename_puzzle_prompt(
-    mut commands: &mut Commands,
+    locale: &I18n,
+    commands: &mut Commands,
     slot: SaveSlot,
     current_name: String,
 ) {
-    let spec = text_prompt_spec("save.prompt.rename_puzzle", &current_name);
-    ui.open_text_prompt_then(&mut commands, spec, move |result, world| {
+    let spec = text_prompt_spec(locale, "save.prompt.rename_puzzle", &current_name);
+    ui.open_text_prompt_then(commands, spec, move |result, world| {
         let TextPromptResult::Saved(requested) = result else {
             return;
         };
@@ -78,12 +84,13 @@ pub fn open_rename_puzzle_prompt(
 
 /// 重命名选中方案
 pub fn open_rename_solution_prompt(
-    mut commands: &mut Commands,
+    locale: &I18n,
+    commands: &mut Commands,
     slot: SaveSlot,
     current_name: String,
 ) {
-    let spec = text_prompt_spec("save.prompt.rename_solution", &current_name);
-    ui.open_text_prompt_then(&mut commands, spec, move |result, world| {
+    let spec = text_prompt_spec(locale, "save.prompt.rename_solution", &current_name);
+    ui.open_text_prompt_then(commands, spec, move |result, world| {
         let TextPromptResult::Saved(requested) = result else {
             return;
         };
@@ -108,9 +115,13 @@ pub fn open_rename_solution_prompt(
 }
 
 /// 输入新谜题名称，按来源决定保存成功后是否返回关卡列表。
-pub fn open_save_as_new_puzzle_prompt(mut commands: &mut Commands, return_to_list: bool) {
-    let spec = text_prompt_spec("save.prompt.save_as_new_puzzle", "puzzle");
-    ui.open_text_prompt_then(&mut commands, spec, move |result, world| {
+pub fn open_save_as_new_puzzle_prompt(
+    locale: &I18n,
+    commands: &mut Commands,
+    return_to_list: bool,
+) {
+    let spec = text_prompt_spec(locale, "save.prompt.save_as_new_puzzle", "puzzle");
+    ui.open_text_prompt_then(commands, spec, move |result, world| {
         let TextPromptResult::Saved(requested) = result else {
             return;
         };
@@ -123,9 +134,9 @@ pub fn open_save_as_new_puzzle_prompt(mut commands: &mut Commands, return_to_lis
 }
 
 /// Free：导出为新谜题（不离开当前 Free 会话）
-pub fn open_export_as_puzzle_prompt(mut commands: &mut Commands) {
-    let spec = text_prompt_spec("save.prompt.export_as_puzzle", "puzzle");
-    ui.open_text_prompt_then(&mut commands, spec, |result, world| {
+pub fn open_export_as_puzzle_prompt(locale: &I18n, commands: &mut Commands) {
+    let spec = text_prompt_spec(locale, "save.prompt.export_as_puzzle", "puzzle");
+    ui.open_text_prompt_then(commands, spec, |result, world| {
         let TextPromptResult::Saved(requested) = result else {
             return;
         };

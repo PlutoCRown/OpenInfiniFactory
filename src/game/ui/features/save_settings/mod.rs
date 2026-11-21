@@ -1,3 +1,5 @@
+mod mount;
+pub(crate) use mount::mount_save_settings;
 mod actions;
 pub mod types;
 
@@ -8,7 +10,6 @@ use bevy::prelude::*;
 pub use actions::{dispatch_save_settings_actions, emit_save_settings_actions};
 pub use types::{SaveSettingsSkyboxPreviewCache, SaveSettingsUiState};
 
-use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::components::position_slider_thumb;
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::screens::SKY_PRESETS;
@@ -18,6 +19,7 @@ use crate::game::ui::screens::{
 };
 use crate::game::ui::types::{InventoryItem, InventoryItems};
 use crate::game::world::rendering::BlockIconAssets;
+use crate::shared::i18n::I18n;
 use crate::shared::save::FactoryBlockFilterMode;
 use types::SaveSettingsAction;
 
@@ -43,7 +45,7 @@ impl Plugin for SaveSettingsPlugin {
 /// 从草稿更新预览、模式、选中标记与操作反馈，图片只在内容变化时解码。
 pub fn update_save_settings_ui(
     mut commands: Commands,
-    ui_context: UiContext,
+    locale: Res<I18n>,
     navigation: Res<UiNavigation>,
     mut state: ResMut<SaveSettingsUiState>,
     mut preview_cache: ResMut<SaveSettingsSkyboxPreviewCache>,
@@ -74,10 +76,25 @@ pub fn update_save_settings_ui(
     edited_inputs: Query<(), Changed<bevy::text::EditableText>>,
     slider: Query<&bevy::ui_widgets::SliderValue, With<SaveSettingsLightSlider>>,
 ) {
-    let locale_changed = ui_context.locale_changed();
-    let _scope = ui_context.enter();
+    let locale_changed = locale.is_changed();
     if !navigation.is_save_settings_open() {
         return;
+    }
+    if let Some(checkpoint) = state.checkpoint {
+        use crate::shared::persistent_storage::WriteStatus;
+        match checkpoint.status() {
+            WriteStatus::Pending => {}
+            WriteStatus::Committed => {
+                state.checkpoint = None;
+                state.status = locale.t("save_settings.saved").into();
+                state.status_error = false;
+            }
+            WriteStatus::Failed if !state.status_error => {
+                state.status = locale.t("toast.storage_write_failed").into();
+                state.status_error = true;
+            }
+            WriteStatus::Failed => {}
+        }
     }
     // 新面板替换接收端后，旧对话框返回的文件不会落入另一个存档。
     let selection =
@@ -88,7 +105,7 @@ pub fn update_save_settings_ui(
                 Ok(result) => Some(result),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(i18n.t("save_settings.picker_failed")))
+                    Some(Err(locale.t("save_settings.picker_failed").to_owned()))
                 }
             });
     if let Some(selection) = selection {
@@ -120,13 +137,13 @@ pub fn update_save_settings_ui(
                         state.skybox_dirty = true;
                     }
                     _ => {
-                        state.status = i18n.t("save_settings.invalid_skybox");
+                        state.status = locale.t("save_settings.invalid_skybox").to_owned();
                         state.status_error = true;
                     }
                 }
             }
             Err(error) => {
-                state.status = format!("{} {error}", i18n.t("save_settings.picker_failed"));
+                state.status = format!("{} {error}", locale.t("save_settings.picker_failed"));
                 state.status_error = true;
             }
             Ok(None) => {}
@@ -228,39 +245,45 @@ pub fn update_save_settings_ui(
                 "{:.0} lx  ·  0 – {:.0} lx",
                 state.data.light_intensity, MAX_LIGHT_INTENSITY
             ),
-            SaveSettingsValueText::FilterMode => i18n.t(if whitelist {
-                "save_settings.whitelist"
-            } else {
-                "save_settings.blacklist"
-            }),
-            SaveSettingsValueText::FilterHint => i18n.t(if whitelist {
-                "save_settings.whitelist_hint"
-            } else {
-                "save_settings.blacklist_hint"
-            }),
-            SaveSettingsValueText::SkyboxAction => i18n.t(if state.file_picker.is_some() {
-                "save_settings.selecting"
-            } else if state.skybox_bytes.is_some() {
-                "save_settings.replace_skybox"
-            } else {
-                "save_settings.upload_skybox"
-            }),
+            SaveSettingsValueText::FilterMode => locale
+                .t(if whitelist {
+                    "save_settings.whitelist"
+                } else {
+                    "save_settings.blacklist"
+                })
+                .to_owned(),
+            SaveSettingsValueText::FilterHint => locale
+                .t(if whitelist {
+                    "save_settings.whitelist_hint"
+                } else {
+                    "save_settings.blacklist_hint"
+                })
+                .to_owned(),
+            SaveSettingsValueText::SkyboxAction => locale
+                .t(if state.file_picker.is_some() {
+                    "save_settings.selecting"
+                } else if state.skybox_bytes.is_some() {
+                    "save_settings.replace_skybox"
+                } else {
+                    "save_settings.upload_skybox"
+                })
+                .to_owned(),
             SaveSettingsValueText::SkyboxEmpty => {
                 if let Some(preset) = state.data.sky_preset {
                     SKY_PRESETS
                         .iter()
                         .find(|(candidate, _)| *candidate == preset)
-                        .map(|(_, key)| i18n.t(key))
+                        .map(|(_, key)| locale.t(key).to_owned())
                         .unwrap_or_default()
                 } else if state.skybox_bytes.is_none() {
-                    i18n.t("save_settings.no_skybox")
+                    locale.t("save_settings.no_skybox").to_owned()
                 } else {
                     String::new()
                 }
             }
             SaveSettingsValueText::Status => {
                 if state.file_picker.is_some() {
-                    i18n.t("save_settings.selecting")
+                    locale.t("save_settings.selecting").to_owned()
                 } else {
                     state.status.clone()
                 }
@@ -356,14 +379,12 @@ mod tests {
     /// 建立表单状态与动作测试环境，不加载窗口、不触碰用户存档。
     fn form_app() -> App {
         let mut app = App::new();
-        app.insert_resource(crate::shared::i18n::I18n::new(
-            crate::shared::i18n::Language::English,
-        ))
-        .init_resource::<UiNavigation>()
-        .init_resource::<Assets<Image>>()
-        .init_resource::<SolutionState>()
-        .init_resource::<PuzzleLighting>()
-        .add_plugins(SaveSettingsPlugin);
+        app.insert_resource(I18n::new(crate::shared::i18n::Language::English))
+            .init_resource::<UiNavigation>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<SolutionState>()
+            .init_resource::<PuzzleLighting>()
+            .add_plugins(SaveSettingsPlugin);
         app.world_mut()
             .resource_mut::<UiNavigation>()
             .open(UiPanelId::Settings, UiPanelContext::SaveSettingsFromPause);
@@ -691,6 +712,7 @@ mod tests {
             };
             {
                 let _scope = enter_ui_world(app.world());
+                let locale = app.world().resource::<I18n>().clone();
                 app.world_mut()
                     .commands()
                     .spawn(Node {
@@ -698,7 +720,7 @@ mod tests {
                         height: Val::Percent(100.0),
                         ..default()
                     })
-                    .with_children(|root| spawn_save_settings_panel(root, &view));
+                    .with_children(|root| spawn_save_settings_panel(root, &view, &locale));
                 app.world_mut().flush();
             }
             app.finish();
@@ -810,9 +832,7 @@ mod tests {
                 .disable::<PipelinedRenderingPlugin>(),
         )
         .add_plugins(crate::game::ui::components::UiSurfacePlugin)
-        .insert_resource(crate::shared::i18n::I18n::new(
-            crate::shared::i18n::Language::ChineseSimplified,
-        ))
+        .insert_resource(I18n::new(crate::shared::i18n::Language::ChineseSimplified))
         .init_resource::<crate::shared::config::GameConfig>()
         .insert_resource(crate::shared::touch_profile::TouchProfile { enabled: false })
         .add_plugins(crate::game::ui::features::settings::SettingsPlugin)
@@ -882,6 +902,7 @@ mod tests {
             panel_w,
             panel_h,
         };
+        let locale = app.world().resource::<I18n>().clone();
         {
             let _scope = enter_ui_world(app.world());
             app.world_mut()
@@ -891,7 +912,7 @@ mod tests {
                     height: Val::Percent(100.0),
                     ..default()
                 })
-                .with_children(|root| spawn_save_settings_panel(root, &view));
+                .with_children(|root| spawn_save_settings_panel(root, &view, &locale));
             app.world_mut().flush();
         }
         // 使用项目现有的预烘焙图标，避免测试依赖整个世界场景初始化。
@@ -958,6 +979,7 @@ mod tests {
                         })
                         .with_children(|root| {
                             crate::game::ui::screens::spawn_inventory_panel(
+                                &locale,
                                 root,
                                 crate::game::state::BuilderMode::Edit,
                                 crate::game::state::WorldEntryMode::Free,
@@ -1031,7 +1053,7 @@ mod tests {
                         })
                         .with_children(|root| {
                             crate::game::ui::screens::spawn_settings_panel(
-                                root, &config, panel_w, panel_h, false,
+                                &locale, root, &config, panel_w, panel_h, false,
                             )
                         });
                     app.world_mut().flush();

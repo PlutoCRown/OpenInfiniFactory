@@ -5,7 +5,6 @@ use bevy::ui_widgets::ValueChange;
 
 use crate::game::player::controller::{FlyCamera, capture_player_save};
 use crate::game::state::SolutionState;
-use crate::game::ui::access::{UiContext, i18n};
 use crate::game::ui::core::host::{UiAction, UiInstanceId};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
@@ -13,6 +12,7 @@ use crate::game::ui::screens::{
     MAX_LIGHT_INTENSITY, SaveSettingsLightSlider, SaveSettingsNumberField,
 };
 use crate::game::ui::types::{HOTBAR_SLOTS, InventoryItems};
+use crate::shared::i18n::I18n;
 use crate::shared::save::{
     FactoryBlockFilterMode, PlayerSave, PuzzleLighting, SaveSettingsData, SkyPreset,
     write_save_settings, write_save_skybox,
@@ -115,7 +115,7 @@ fn apply_numeric_fields(
 /// 编辑、采集与文件选择只更新草稿，总保存成功后再同步游戏状态。
 pub fn dispatch_save_settings_actions(
     mut commands: Commands,
-    ui_context: UiContext,
+    locale: Res<I18n>,
     navigation: Res<UiNavigation>,
     mut actions: MessageReader<UiAction<SaveSettingsAction>>,
     mut state: ResMut<SaveSettingsUiState>,
@@ -131,7 +131,6 @@ pub fn dispatch_save_settings_actions(
         ),
     >,
 ) {
-    let _scope = ui_context.enter();
     for message in actions.read() {
         if message.instance != UiInstanceId::SAVE_SETTINGS || !navigation.is_save_settings_open() {
             continue;
@@ -148,6 +147,7 @@ pub fn dispatch_save_settings_actions(
         {
             continue;
         }
+        state.checkpoint = None;
         state.status.clear();
         state.status_error = false;
         match message.kind {
@@ -295,7 +295,9 @@ pub fn dispatch_save_settings_actions(
                     let _ = sender.send(Ok(bytes));
                 });
                 #[cfg(any(target_os = "android", target_os = "ios"))]
-                let _ = sender.send(Err(i18n.t("save_settings.mobile_picker_unavailable")));
+                let _ = sender.send(Err(locale
+                    .t("save_settings.mobile_picker_unavailable")
+                    .to_owned()));
             }
             SaveSettingsAction::Save => {
                 let Some(slot) = state.slot.clone() else {
@@ -310,18 +312,22 @@ pub fn dispatch_save_settings_actions(
                     state.edit_mode,
                 );
                 if let Err(error) = result {
-                    state.status = i18n.t(error);
+                    state.status = locale.t(error).to_owned();
                     state.status_error = true;
                     continue;
                 }
                 if !write_save_settings(&slot, &next) {
-                    state.status = i18n.t("save_settings.save_failed");
+                    state.status = locale.t("save_settings.save_failed").to_owned();
                     state.status_error = true;
                     continue;
                 }
                 if state.skybox_dirty {
                     if let Some(bytes) = &state.skybox_bytes {
-                        write_save_skybox(&slot, bytes);
+                        if !write_save_skybox(&slot, bytes) {
+                            state.status = locale.t("save_settings.save_failed").into();
+                            state.status_error = true;
+                            continue;
+                        }
                     } else {
                         persistent_storage::remove_save_file(&slot.storage_path(), SKYBOX_FILE);
                     }
@@ -336,7 +342,9 @@ pub fn dispatch_save_settings_actions(
                 }
                 state.data = next;
                 state.skybox_dirty = false;
-                state.status = i18n.t("save_settings.saved");
+                solution.save_checkpoint = persistent_storage::SaveCheckpoint::current();
+                state.checkpoint = Some(solution.save_checkpoint);
+                state.status = locale.t("status.session_saving").into();
             }
         }
     }
