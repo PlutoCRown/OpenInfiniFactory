@@ -575,10 +575,11 @@ fn apply_structure_animations(
                 BlockEntityLayer::Animatable,
                 entity,
             );
-            let connected_material =
-                data.kind.is_material() && assets.connected_texture(data.kind).is_some();
+            let oriented_material = data.kind.is_material()
+                && (assets.connected_texture(data.kind).is_some()
+                    || assets.world_texture(data.kind).is_some());
             let animated = AnimatedBlock::new(animation, phase.timing(), |pos, facing| {
-                block_pose(data, pos, facing, connected_material)
+                block_pose(data, pos, facing, oriented_material)
             });
             let start = animated.transform();
             // try_insert：若同队列里已被销毁，只跳过，不 panic

@@ -224,7 +224,7 @@ impl SurfaceIndex {
 pub(super) fn sync_shared_faces(
     mut index: Local<SurfaceIndex>,
     changed: Query<
-        (Entity, &JoiningBlock, &GlobalTransform),
+        (Entity, Ref<JoiningBlock>, &GlobalTransform),
         Or<(Changed<GlobalTransform>, Changed<JoiningBlock>)>,
     >,
     mut removed: RemovedComponents<JoiningBlock>,
@@ -246,7 +246,7 @@ pub(super) fn sync_shared_faces(
             mesh.0 = block.source;
         }
     }
-    for (entity, &group, transform) in &changed {
+    for (entity, group, transform) in &changed {
         let Ok(mesh) = surfaces.get(entity) else {
             continue;
         };
@@ -257,6 +257,11 @@ pub(super) fn sync_shared_faces(
                 faces: Vec::new(),
                 mask: 0,
             });
+        // 材料落定后替换了完整 UV 网格，重新从这份网格派生接触面。
+        if group.is_changed() {
+            block.source = mesh.0.clone();
+            block.mask = 0;
+        }
         let Some(original) = meshes.get(&block.source) else {
             continue;
         };
@@ -284,7 +289,7 @@ pub(super) fn sync_shared_faces(
                 continue;
             }
             let key = SurfaceKey {
-                block: group,
+                block: *group,
                 outline: shape.outline(i, pose).into(),
             };
             let side = normal[normal.abs().max_position()] > 0.0;

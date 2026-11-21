@@ -38,6 +38,7 @@ pub const DEFAULT_CONFIG: GameConfig = GameConfig {
     render_scale: 1.0,
     shadow_resolution: ShadowResolution::High,
     shadows_enabled: true,
+    screen_space_reflections: desktop_reflections_supported(),
     ssao_quality: ConfigSsaoQuality::High,
     gameplay_render_rate: ConfigGameplayRenderRate::Fps60,
     vsync_enabled: true,
@@ -78,6 +79,9 @@ pub struct GameConfig {
     pub shadow_resolution: ShadowResolution,
     #[serde(default = "default_shadows_enabled")]
     pub shadows_enabled: bool,
+    /// 桌面三维场景使用屏幕空间反射，按玩家画质偏好保存。
+    #[serde(default = "desktop_reflections_supported")]
+    pub screen_space_reflections: bool,
     #[serde(default = "default_ssao_quality")]
     pub ssao_quality: ConfigSsaoQuality,
     #[serde(default = "default_gameplay_render_rate")]
@@ -172,6 +176,15 @@ impl ShadowResolution {
             Self::High => 2048,
         }
     }
+}
+
+/// 桌面渲染后端支持本项目的延迟反射通道。
+pub const fn desktop_reflections_supported() -> bool {
+    cfg!(not(any(
+        target_arch = "wasm32",
+        target_os = "android",
+        target_os = "ios"
+    )))
 }
 
 fn default_shadows_enabled() -> bool {

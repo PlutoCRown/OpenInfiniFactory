@@ -89,6 +89,7 @@ impl<'w, 's> DebugHttpSessionSnapshot<'w, 's> {
 /// 供 HTTP /perf 读取的帧统计（合并参数，避免 poll 系统超限）
 #[derive(SystemParam)]
 pub struct DebugHttpPerfSnapshot<'w, 's> {
+    gameplay_image: Option<Res<'w, crate::game::cameras::GameplayViewImage>>,
     perf: Res<'w, PerfStats>,
     shadow_map: Res<'w, bevy::light::DirectionalLightShadowMap>,
     diagnostics: Res<'w, DiagnosticsStore>,
@@ -107,6 +108,7 @@ pub struct DebugHttpPerfSnapshot<'w, 's> {
         (
             &'static Camera,
             Has<ScreenSpaceAmbientOcclusion>,
+            Has<bevy::pbr::ScreenSpaceReflections>,
             Has<Bloom>,
             Has<TemporalAntiAliasing>,
             Has<DepthPrepass>,
@@ -154,12 +156,13 @@ impl<'w, 's> DebugHttpPerfSnapshot<'w, 's> {
             .post_processing
             .single()
             .ok()
-            .map(|(camera, ssao, bloom, taa, depth, motion, normal)| {
+            .map(|(camera, ssao, ssr, bloom, taa, depth, motion, normal)| {
                 serde_json::json!({
                     "camera_active": camera.is_active,
                     "render_size": camera.physical_viewport_size().map(|size| size.to_array()),
                     "shadow_map_size": self.shadow_map.size,
                     "ssao": ssao,
+                    "ssr": ssr,
                     "bloom": bloom,
                     "taa": taa,
                     "depth_prepass": depth,
@@ -348,13 +351,23 @@ fn handle_embedded_debug_command(
             let normalized_target = target.to_ascii_lowercase();
             let screenshot = match normalized_target.as_str() {
                 "window" => Screenshot::primary_window(),
+                "gameplay" => {
+                    let Some(image) = &perf_snapshot.gameplay_image else {
+                        return json_error("gameplay view is not available");
+                    };
+                    Screenshot::image(image.0.clone())
+                }
                 "showcase" => {
                     let Some(showcase_state) = showcase.showcase.as_ref() else {
                         return json_error("startup showcase is not available");
                     };
                     Screenshot::image(showcase_state.view.clone())
                 }
-                _ => return json_error("screenshot target must be `window` or `showcase`"),
+                _ => {
+                    return json_error(
+                        "screenshot target must be `window`, `gameplay` or `showcase`",
+                    );
+                }
             };
             let capture_id = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

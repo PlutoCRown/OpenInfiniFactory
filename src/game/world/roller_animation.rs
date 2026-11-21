@@ -138,6 +138,7 @@ pub(crate) fn animate_rollers(
         &RollerPart,
         &mut Transform,
         &mut MeshMaterial3d<StandardMaterial>,
+        Option<&crate::game::world::rendering::ReflectionSource>,
     )>,
 ) {
     if parts.is_empty() {
@@ -155,14 +156,16 @@ pub(crate) fn animate_rollers(
     }
     let animations = &mut presentation.roller_animations;
     animations.advance(time.delta_secs());
-    for (part, mut transform, mut material) in &mut parts {
+    for (part, mut transform, mut material, reflected) in &mut parts {
         *transform = part_transform(animations.height(part.block_id), part.rotates);
         if part.patterned {
             if let Some(target) = paints
                 .get(&part.block_id)
                 .and_then(|paint| assets.as_ref()?.roller_pattern_materials.get(paint))
             {
-                if material.0 != *target {
+                if crate::game::world::rendering::ReflectionSource::original(reflected, &material.0)
+                    != target
+                {
                     material.0 = target.clone();
                 }
             }

@@ -155,6 +155,9 @@ fn load_one_material(
         .map_err(|e| format!("read {}: {e}", meta_path.display()))?;
     let meta: MaterialBlockMetaFile =
         serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", meta_path.display()))?;
+    if let Some(texture) = meta.world_texture {
+        texture.validate(dir, model_path.is_some(), meta.connected_texture.is_some())?;
+    }
     if meta.id.is_empty() {
         return Err(format!("{}: id must not be empty", meta_path.display()));
     }
@@ -196,6 +199,7 @@ fn load_one_material(
         string_id: meta.id,
         model_path,
         texture_path,
+        world_texture: meta.world_texture,
         connected_texture,
         normal_path: optional_file(dir, NORMAL_FILE),
         icon_path: optional_file(dir, ICON_FILE),

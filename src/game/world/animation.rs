@@ -249,9 +249,9 @@ pub(crate) fn block_pose(
     data: BlockData,
     pos: IVec3,
     facing: Facing,
-    connected_material: bool,
+    oriented_material: bool,
 ) -> Transform {
-    let rotates = connected_material
+    let rotates = oriented_material
         || data.kind.is_directional()
         || data
             .kind
@@ -584,12 +584,18 @@ pub fn animate_blocks(
 }
 
 /// 模拟运行时滚动传送带皮带 UV（独立系统，避免与 animate_blocks 的 Transform 查询冲突）
-pub fn scroll_conveyor_belts(
+pub(crate) fn scroll_conveyor_belts(
     time: Res<Time>,
     mode: Res<State<crate::game::state::GameMode>>,
     simulation: Res<crate::game::state::SimulationState>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    belts: Query<&MeshMaterial3d<StandardMaterial>, With<ScrollingConveyorBelt>>,
+    belts: Query<
+        (
+            &MeshMaterial3d<StandardMaterial>,
+            Option<&crate::game::world::rendering::ReflectionSource>,
+        ),
+        With<ScrollingConveyorBelt>,
+    >,
 ) {
     let showcase_running = *mode.get() == crate::game::state::GameMode::StartMenu;
     if !simulation.running && !showcase_running {
@@ -605,7 +611,9 @@ pub fn scroll_conveyor_belts(
     let delta_v = time.delta_secs() * speed * (crate::game::blocks::BLOCK_SIZE / BELT_WORLD_PER_V)
         / SIMULATION_TURN_SECONDS;
     let mut updated = std::collections::HashSet::new();
-    for handle in &belts {
+    for (handle, reflected) in &belts {
+        let handle =
+            crate::game::world::rendering::ReflectionSource::original(reflected, &handle.0);
         if !updated.insert(handle.id()) {
             continue;
         }

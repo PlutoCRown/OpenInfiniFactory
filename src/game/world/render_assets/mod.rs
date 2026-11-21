@@ -82,6 +82,7 @@ pub struct WorldRenderAssets {
     scene_face_uvs: HashMap<BlockKind, [[f32; 2]; 24]>,
     /// 已解析图集和六面模板，按数据注册的方块种类查找。
     connected_textures: HashMap<BlockKind, ConnectedTexture>,
+    world_textures: HashMap<BlockKind, crate::game::world::rendering::world_texture::WorldTexture>,
     has_connected_materials: bool,
     /// 合并 mesh 时可作为实心遮挡邻面的场景种类（不透明立方体）
     scene_face_occluders: HashSet<BlockKind>,
@@ -219,6 +220,27 @@ impl WorldRenderAssets {
                 &mut block_materials,
                 &mut preview_materials,
             );
+        }
+
+        let world_textures: HashMap<_, _> = scene_registry
+            .ordered()
+            .filter_map(|p| Some((BlockKind::Scene(p.id), p.world_texture?)))
+            .chain(
+                material_registry
+                    .ordered()
+                    .filter_map(|p| Some((BlockKind::Material(p.id), p.world_texture?))),
+            )
+            .collect();
+        for (kind, texture) in &world_textures {
+            if let Some(mut material) = materials.get_mut(block_materials[kind].base()) {
+                if let Some(roughness) = texture.roughness {
+                    material.perceptual_roughness = roughness;
+                    material.reflectance = 0.5;
+                }
+                if let Some(reflectance) = texture.reflectance {
+                    material.reflectance = reflectance;
+                }
+            }
         }
 
         let connected_packs = scene_registry
@@ -444,6 +466,7 @@ impl WorldRenderAssets {
             scene_face_uvs,
             has_connected_materials: connected_textures.keys().any(|kind| kind.is_material()),
             connected_textures,
+            world_textures,
             scene_face_occluders,
             shadowless_scene_blocks,
             factory_models,
@@ -660,7 +683,15 @@ impl WorldRenderAssets {
         self.scene_face_uvs.get(&kind)
     }
 
-    /// 取得当前关卡注册的连接纹理图集。
+    /// 取得当前资源包使用的世界纹理周期。
+    pub(crate) fn world_texture(
+        &self,
+        kind: BlockKind,
+    ) -> Option<crate::game::world::rendering::world_texture::WorldTexture> {
+        self.world_textures.get(&kind).copied()
+    }
+
+    /// 获取方块使用的连接图集。
     pub(crate) fn connected_texture(&self, kind: BlockKind) -> Option<&ConnectedTexture> {
         self.connected_textures.get(&kind)
     }

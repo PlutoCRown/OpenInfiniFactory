@@ -183,6 +183,10 @@ pub const GRAPHICS_SETTINGS: &[SettingsItem] = &[
         control: SettingsControl::Radio(SettingsDropdown::ShadowResolution),
     },
     SettingsItem {
+        label_key: "settings.reflections",
+        control: SettingsControl::Radio(SettingsDropdown::Reflections),
+    },
+    SettingsItem {
         label_key: "settings.ssao",
         control: SettingsControl::Dropdown(SettingsDropdown::Ssao),
     },
@@ -369,6 +373,7 @@ pub enum SettingsDropdown {
     PlaceSelectionMode,
     DeleteSelectionMode,
     Shadows,
+    Reflections,
     ShadowResolution,
     Ssao,
     GameplayRenderRate,
@@ -410,6 +415,13 @@ impl SettingsDropdown {
                 })
                 .to_owned(),
             Self::ShadowResolution => config.shadow_resolution.pixels().to_string(),
+            Self::Reflections => locale
+                .t(if config.screen_space_reflections {
+                    "settings.option_on"
+                } else {
+                    "settings.option_off"
+                })
+                .to_owned(),
             Self::Ssao => locale.t(config.ssao_quality.label_key()).to_owned(),
             Self::GameplayRenderRate => {
                 locale.t(config.gameplay_render_rate.label_key()).to_owned()
@@ -444,6 +456,7 @@ pub enum SettingsAction {
     SetDeleteSelectionMode(ConfigSelectionMode),
     SetLanguage(Language),
     SetShadowsEnabled(bool),
+    SetReflections(bool),
     SetShadowResolution(ShadowResolution),
     SetSsaoQuality(crate::shared::config::ConfigSsaoQuality),
     SetGameplayRenderRate(ConfigGameplayRenderRate),
@@ -475,6 +488,7 @@ impl UiActionLabel for SettingsAction {
             | Self::SetDeleteSelectionMode(_)
             | Self::SetLanguage(_)
             | Self::SetShadowResolution(_)
+            | Self::SetReflections(_)
             | Self::SetShadowsEnabled(_)
             | Self::SetSsaoQuality(_)
             | Self::SetGameplayRenderRate(_)
@@ -503,6 +517,7 @@ impl SettingsAction {
             Self::SetPlaceSelectionMode(mode) => config.place_selection_mode == mode,
             Self::SetDeleteSelectionMode(mode) => config.delete_selection_mode == mode,
             Self::SetShadowResolution(resolution) => config.shadow_resolution == resolution,
+            Self::SetReflections(enabled) => config.screen_space_reflections == enabled,
             Self::SetShadowsEnabled(enabled) => config.shadows_enabled == enabled,
             Self::SetVsyncEnabled(enabled) => config.vsync_enabled == enabled,
             Self::SetSkyboxEnabled(enabled) => config.skybox_enabled == enabled,

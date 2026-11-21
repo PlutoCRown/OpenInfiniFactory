@@ -72,6 +72,44 @@
           "description": "可选底面源 PNG；已打包到图集中。省略时底面使用连接纹理。"
         }
       }
+    },
+    "world_texture": {
+      "type": "object",
+      "description": "以世界原点为基准平铺 texture.png，限标准立方体。",
+      "additionalProperties": false,
+      "required": [
+        "size"
+      ],
+      "properties": {
+        "size": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "roughness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "可选表面粗糙度；指定时使用标准非金属反射。"
+        },
+        "reflectance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "非金属高光强度；标准釉面取 0.5。"
+        }
+      }
     }
+  },
+  "not": {
+    "required": [
+      "connected_texture",
+      "world_texture"
+    ]
   }
 }

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "kind": "free",
+  "name": "白瓷反射室 · Porcelain Lab",
+  "player": {
+    "x": 2.04,
+    "y": 4.11,
+    "z": 0.82,
+    "yaw": 0.66,
+    "pitch": -0.44,
+    "flying": true
+  },
+  "sun": {
+    "direction": [
+      0.44,
+      0.87,
+      0.31
+    ],
+    "illuminance": 5800,
+    "color": [
+      1,
+      0.985,
+      0.965
+    ],
+    "skybox_brightness": 920
+  },
+  "ambient": {
+    "brightness": 90,
+    "color": [
+      0.94,
+      0.97,
+      1
+    ]
+  }
+}

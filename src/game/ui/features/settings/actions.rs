@@ -211,6 +211,11 @@ pub fn dispatch_settings_actions(
                 open_dropdown.0 = None;
                 save_config(&config);
             }
+            SettingsAction::SetReflections(enabled) => {
+                config.screen_space_reflections = enabled;
+                open_dropdown.0 = None;
+                save_config(&config);
+            }
             SettingsAction::SetShadowsEnabled(enabled) => {
                 config.shadows_enabled = enabled;
                 open_dropdown.0 = None;

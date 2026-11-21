@@ -177,7 +177,7 @@ impl ConnectedTexture {
 }
 
 /// 把方块局部偏移旋转到世界网格。
-fn local_to_world(facing: Facing, offset: IVec3) -> IVec3 {
+pub(super) fn local_to_world(facing: Facing, offset: IVec3) -> IVec3 {
     match facing {
         Facing::East => Facing::West.inverse_rotate_offset(offset),
         Facing::West => Facing::East.inverse_rotate_offset(offset),
@@ -382,6 +382,7 @@ mod tests {
             string_id: "test_connected_material".to_owned(),
             model_path: None,
             texture_path: Some(pack.join("texture.png")),
+            world_texture: None,
             connected_texture: Some(ConnectedTexturePack {
                 atlas: pack.join("connected.png"),
                 top: false,

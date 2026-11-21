@@ -185,6 +185,7 @@ pub fn sync_ssao_settings(
             Has<Bloom>,
             Option<&Skybox>,
             Has<DepthPrepass>,
+            Has<bevy::pbr::ScreenSpaceReflections>,
         ),
         With<crate::game::cameras::GameplayCamera>,
     >,
@@ -207,7 +208,7 @@ pub fn sync_ssao_settings(
     let disable_bloom = launch
         .as_ref()
         .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_bloom);
-    for (entity, existing, has_normals, has_bloom, skybox, has_depth) in &cameras {
+    for (entity, existing, has_normals, has_bloom, skybox, has_depth, has_reflections) in &cameras {
         let ssao = has_geometry
             .then(|| gameplay_ssao(config.ssao_quality))
             .flatten();
@@ -227,7 +228,7 @@ pub fn sync_ssao_settings(
             None => {}
         }
         // 诊断模式关闭 TAA 后，空场景也不留下仅供旧 SSAO 使用的深度预通道。
-        if disable_taa && !needs_ssao && has_depth {
+        if disable_taa && !needs_ssao && !has_reflections && has_depth {
             commands.entity(entity).remove::<DepthPrepass>();
         }
         // 程序化天空的亮度低于泛光阈值。贴图天空仍可能有 HDR 高光。

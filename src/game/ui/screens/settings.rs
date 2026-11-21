@@ -282,6 +282,7 @@ fn spawn_graphics_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, sett
                         if matches!(
                             item.control,
                             SettingsControl::Dropdown(SettingsDropdown::WindowMode)
+                                | SettingsControl::Radio(SettingsDropdown::Reflections)
                         ) && StoragePlatform::current() != StoragePlatform::Desktop
                         {
                             continue;
@@ -446,6 +447,16 @@ fn settings_choice_options(
                 )
             })
             .collect(),
+        SettingsDropdown::Reflections => vec![
+            (
+                locale.t("settings.option_on").to_owned(),
+                SettingsAction::SetReflections(true),
+            ),
+            (
+                locale.t("settings.option_off").to_owned(),
+                SettingsAction::SetReflections(false),
+            ),
+        ],
         SettingsDropdown::Shadows => vec![
             (
                 locale.t("settings.option_on").to_owned(),

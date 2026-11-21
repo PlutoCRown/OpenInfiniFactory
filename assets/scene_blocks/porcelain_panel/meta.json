@@ -1,0 +1,5 @@
+{
+  "$schema": "../../../schemas/scene_block.meta.schema.json",
+  "id": "porcelain_panel",
+  "world_texture": {"size": [2, 2], "roughness": 0.23}
+}

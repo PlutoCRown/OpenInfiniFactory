@@ -99,6 +99,9 @@ fn load_one_pack(
     let meta: SceneBlockMetaFile =
         serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", meta_path.display()))?;
 
+    if let Some(texture) = meta.world_texture {
+        texture.validate(dir, model_path.is_some(), meta.connected_texture.is_some())?;
+    }
     if meta.id.is_empty() {
         return Err(format!("{}: id must not be empty", meta_path.display()));
     }
@@ -156,6 +159,7 @@ fn load_one_pack(
         casts_shadow: meta.casts_shadow,
         model_path,
         texture_path,
+        world_texture: meta.world_texture,
         connected_texture,
         collision_model_path,
         collision_tris,

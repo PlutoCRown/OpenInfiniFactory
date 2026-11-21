@@ -9,6 +9,7 @@ pub(crate) mod depth_bias;
 mod directional_shadows;
 /// 按格子范围绘制选区和删除框。
 mod edit_bounds;
+pub(crate) mod world_texture;
 pub(crate) use edit_bounds::{EditBounds, EditBoundsOverlay};
 mod frame_ready;
 mod fx;
@@ -19,8 +20,10 @@ mod lighting;
 pub(crate) mod portal_material;
 mod previews;
 mod procedural_sky;
+mod reflections;
 mod scene;
 mod scene_chunks;
+pub(crate) use reflections::ReflectionSource;
 mod scene_mesh;
 /// 按实际网格轮廓剔除同种方块的接触面。
 mod shared_faces;
@@ -133,6 +136,7 @@ impl Plugin for WorldRenderingPlugin {
                     crate::game::world::animation::animate_blocks,
                     apply_pending_teleport_snaps,
                     connected_texture::update_material_tiles,
+                    world_texture::settle_world_textures,
                     crate::game::world::animation::scroll_conveyor_belts,
                     crate::game::world::animation::update_lifter_disk_glow,
                     crate::game::world::roller_animation::animate_rollers,
@@ -156,7 +160,9 @@ impl Plugin for WorldRenderingPlugin {
             )
             .add_systems(
                 PostUpdate,
-                sync_ssao_settings.after(VisibilitySystems::VisibilityPropagate),
+                (reflections::sync_reflections, sync_ssao_settings)
+                    .chain()
+                    .after(VisibilitySystems::VisibilityPropagate),
             );
     }
 }

@@ -274,8 +274,12 @@ fn append_scene_block(
         });
         texture.world_uvs(tiles, facing)
     });
-    if let Some(face_uvs) = connected_uvs
+    let world_uvs = assets
+        .world_texture(data.kind)
+        .map(|texture| texture.uvs(pos, Facing::North));
+    if let Some(face_uvs) = world_uvs
         .as_ref()
+        .or(connected_uvs.as_ref())
         .or_else(|| assets.scene_face_uvs(data.kind))
     {
         append_scene_cube_faces(

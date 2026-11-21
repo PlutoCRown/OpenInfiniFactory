@@ -284,7 +284,7 @@ pub fn help_json() -> String {
             {"method": "GET", "path": "/acceptors", "desc": "acceptor structures with accepted counts"},
             {"method": "GET", "path": "/status", "desc": "session + simulation + current save path/dirty/exit_requires_save snapshot"},
             {"method": "GET", "path": "/perf", "desc": "load_ms + sim turn + frame timing"},
-            {"method": "POST", "path": "/screenshot?target=window|showcase", "desc": "capture the embedded game window or startup showcase texture to a temporary PNG"},
+            {"method": "POST", "path": "/screenshot?target=window|gameplay|showcase", "desc": "capture the embedded game window, gameplay view or startup showcase texture to a temporary PNG"},
             {"method": "GET", "path": "/blockKinds", "desc": "all registered block kinds"},
             {"method": "POST", "path": "/session/enter?name=", "desc": "load save (alias /loadSave)"},
             {"method": "POST", "path": "/session/exit", "desc": "exit world / reset headless session"},

@@ -324,7 +324,17 @@ pub(crate) fn spawn_block_model(
         }
     });
 
-    let connected_material_pose = connected.is_some() && data.kind.is_material();
+    let world_texture = assets.world_texture(data.kind);
+    let (sample_pos, sample_facing) =
+        animation.map_or((pos, data.facing), |a| (a.from_pos, a.from_facing));
+    let sample_facing = if data.kind.is_directional() || data.kind.is_material() {
+        sample_facing
+    } else {
+        Facing::North
+    };
+
+    let oriented_material =
+        (connected.is_some() || world_texture.is_some()) && data.kind.is_material();
     let is_preview = edit_preview.is_some();
     let has_factory_visual = assets.factory_visual(data.kind).is_some();
     // 游玩态验收器：半透明目标材料 + 扫光；编辑/图标/放置预览仍用绿壳
@@ -343,7 +353,7 @@ pub(crate) fn spawn_block_model(
         block_pose(material, pos, settings.facing, false).rotation
     });
     let model_pose = |pos, facing| {
-        let mut pose = block_pose(data, pos, facing, connected_material_pose);
+        let mut pose = block_pose(data, pos, facing, oriented_material);
         if let Some(rotation) = ghost_rotation {
             pose.rotation = rotation;
         }
@@ -386,7 +396,9 @@ pub(crate) fn spawn_block_model(
     } else {
         match assets.scene_material(data.kind) {
             Some(scene_material) => {
-                let mesh = if let Some((texture, tiles)) = connected_material.zip(tiles) {
+                let mesh = if let Some(texture) = world_texture {
+                    meshes.add(texture.mesh(sample_pos, sample_facing, world, assets))
+                } else if let Some((texture, tiles)) = connected_material.zip(tiles) {
                     if tiles == texture.isolated {
                         texture.mesh.clone()
                     } else {
@@ -433,6 +445,12 @@ pub(crate) fn spawn_block_model(
         });
     }
 
+    if world_texture.is_some() && with_block_entity && data.kind.is_material() {
+        entity.insert(super::world_texture::WorldTexturePose(
+            sample_pos,
+            sample_facing,
+        ));
+    }
     if let Some(tiles) = tiles {
         entity.insert(ConnectedMaterialTiles(tiles));
     }
