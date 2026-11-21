@@ -1,8 +1,9 @@
 //! 开发工具：用与游戏相同的离屏相机把场景/材料/工厂方块 bake 成 icon.png
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use bevy::app::AppExit;
 use bevy::camera::visibility::RenderLayers;
@@ -23,8 +24,9 @@ use crate::game::world::grid::WorldBlocks;
 use crate::game::world::render_assets::WorldRenderAssets;
 use crate::game::world::rendering::spawn::{SpawnBlockOpts, SpawnMode, spawn_block_model};
 use crate::game::world::rendering::{
-    BlockIconRenderEntity, BlockIconRenderRoot, ShadowProxyMaterial, bakeable_block_icon_kinds,
-    baked_block_icon_only_id, baked_block_icon_path, light_panel_icon_path, selection_icon_path,
+    BlockIconRenderEntity, BlockIconRenderRoot, PortalMaterial, ShadowProxyMaterial,
+    bakeable_block_icon_kinds, baked_block_icon_only_id, baked_block_icon_path,
+    light_panel_icon_path, selection_icon_path,
 };
 use crate::shared::platform;
 
@@ -32,8 +34,26 @@ const ICON_RENDER_LAYER: usize = 3;
 const ICON_SPACING: f32 = 4.0;
 /// 正交取景边长；越小方块越满，留白越少（单位立方体斜视约需 ≥1.5）
 const ICON_ORTHO_SIZE: f32 = 1.55;
+/// 场景、材料和印花沿用原取景角。
 const ICON_CAMERA_OFFSET: Vec3 = Vec3::new(2.8, 2.2, 2.8);
+/// 工厂图标沿三轴等分的体对角线观察，1.8 的画幅为单位方块留出透明边距。
+const FACTORY_ICON_VIEW: (Vec3, f32) = (Vec3::splat(2.8), 1.8);
 const FRAMES_BEFORE_CAPTURE: u8 = 4;
+
+/// 个别设备按本体格中心调整焦点高度和正交画幅，取景参数也供 Blender 烘焙使用。
+#[derive(serde::Deserialize)]
+struct FactoryIconFraming {
+    center_height: f32,
+    ortho_size: f32,
+}
+
+/// 从共享资源表读取需要单独取景的工厂方块。
+static FACTORY_FRAMING: LazyLock<HashMap<String, FactoryIconFraming>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../tools/assets/common/factory_icon_framing.json"
+    ))
+    .expect("工厂图标取景表格式错误")
+});
 
 /// bake 命令行配置
 #[derive(Clone, Debug, Resource)]
@@ -206,6 +226,7 @@ pub fn run(config: BakeSceneIconsConfig) {
                     ..default()
                 }),
         )
+        .add_plugins(MaterialPlugin::<PortalMaterial>::default())
         .init_asset::<ShadowProxyMaterial>()
         .add_systems(Startup, setup_bake)
         .add_systems(Update, (tick_bake_capture, exit_when_bake_done))
@@ -226,6 +247,7 @@ fn setup_bake(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut shadow_proxy_materials: ResMut<Assets<ShadowProxyMaterial>>,
+    mut portal_materials: ResMut<Assets<PortalMaterial>>,
     config: Res<BakeSceneIconsConfig>,
 ) {
     let mut scene_registry = SceneBlockRegistry::default();
@@ -253,7 +275,7 @@ fn setup_bake(
     commands.insert_resource(scene_registry.clone());
     commands.insert_resource(material_registry.clone());
 
-    let assets = WorldRenderAssets::new(
+    let mut assets = WorldRenderAssets::new(
         &mut meshes,
         &mut materials,
         &mut shadow_proxy_materials,
@@ -263,6 +285,7 @@ fn setup_bake(
         &stamp_registry,
         &paint_registry,
     );
+    assets.install_portal_material(&mut portal_materials);
     let icon_layer = RenderLayers::layer(ICON_RENDER_LAYER);
     let icon_world = WorldBlocks::default();
 
@@ -497,7 +520,17 @@ fn push_bake_target(
     spawn_bake_icon_model(
         commands, meshes, assets, icon_world, kind, origin, icon_layer,
     );
-    spawn_bake_camera(commands, image_handle, origin, icon_layer);
+    let (center, offset, size) = if let Some(id) = baked_block_icon_only_id(kind) {
+        let (height, size) = FACTORY_FRAMING
+            .get(id)
+            .map_or((0.0, FACTORY_ICON_VIEW.1), |view| {
+                (view.center_height, view.ortho_size)
+            });
+        (origin + Vec3::Y * height, FACTORY_ICON_VIEW.0, size)
+    } else {
+        (origin, ICON_CAMERA_OFFSET, ICON_ORTHO_SIZE)
+    };
+    spawn_bake_camera(commands, image_handle, center, icon_layer, offset, size);
     *index += 1;
 }
 
@@ -540,7 +573,8 @@ fn push_selection_bake_target(
         BlockIconRenderEntity,
         BlockIconRenderRoot,
     ));
-    spawn_bake_camera(commands, image_handle, origin, icon_layer);
+    let (offset, size) = FACTORY_ICON_VIEW;
+    spawn_bake_camera(commands, image_handle, origin, icon_layer, offset, size);
     *index += 1;
 }
 
@@ -599,15 +633,19 @@ fn push_light_panel_bake_target(
         BlockIconRenderEntity,
         BlockIconRenderRoot,
     ));
-    spawn_bake_camera(commands, image_handle, origin, icon_layer);
+    let (offset, size) = FACTORY_ICON_VIEW;
+    spawn_bake_camera(commands, image_handle, origin, icon_layer, offset, size);
     *index += 1;
 }
 
+/// 使用指定的正交视向与画幅拍摄当前图标。
 fn spawn_bake_camera(
     commands: &mut Commands,
     image_handle: Handle<Image>,
     origin: Vec3,
     icon_layer: &RenderLayers,
+    offset: Vec3,
+    size: f32,
 ) {
     commands.spawn((
         Camera3d::default(),
@@ -619,12 +657,12 @@ fn spawn_bake_camera(
         RenderTarget::Image(image_handle.into()),
         Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::Fixed {
-                width: ICON_ORTHO_SIZE,
-                height: ICON_ORTHO_SIZE,
+                width: size,
+                height: size,
             },
             ..OrthographicProjection::default_3d()
         }),
-        Transform::from_translation(origin + ICON_CAMERA_OFFSET).looking_at(origin, Vec3::Y),
+        Transform::from_translation(origin + offset).looking_at(origin, Vec3::Y),
         AmbientLight {
             color: Color::WHITE,
             brightness: 520.0,

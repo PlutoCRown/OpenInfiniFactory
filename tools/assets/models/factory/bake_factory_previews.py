@@ -5,6 +5,7 @@
 """
 
 import argparse
+import json
 import math
 from pathlib import Path
 import sys
@@ -17,6 +18,9 @@ _TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_TOOLS))
 from common.bpy_util import clear_scene
 from common.paths import REPO_ROOT
+
+# 两套烘焙器共用的工厂图标构图，焦点高度相对方块本体中心。
+ICON_FRAMING = json.loads((_TOOLS / "common/factory_icon_framing.json").read_text())
 
 
 def apply_preview_occlusion() -> None:
@@ -54,18 +58,18 @@ def add_light(name: str, location: tuple, power: float, size: float, color: tupl
     obj.rotation_euler = (Vector((0, 0.25, 0)) - obj.location).to_track_quat("-Z", "Y").to_euler()
 
 
-def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_view: bool = False, front_view: bool = False, side_view: bool = False, bottom_view: bool = False, downward: bool = False, camera_direction: tuple = None, fit_bounds: bool = False) -> None:
+def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_view: bool = False, front_view: bool = False, side_view: bool = False, bottom_view: bool = False, downward: bool = False, reverse_conveyor: bool = False, camera_direction: tuple = None, fit_bounds: bool = False) -> None:
     """重新导入 GLB 渲染，确保预览使用游戏实际读取的内嵌贴图。"""
     clear_scene()
     bpy.ops.import_scene.gltf(filepath=str(source))
     apply_preview_occlusion()
-    if downward:
-        # 工作面从 Blender +Y 转向 -Z，对应向下版本的图标朝向。
-        rotation = Matrix.Rotation(-math.pi * 0.5, 4, "X")
+    if downward or reverse_conveyor:
+        # 朝下的工作面绕 X 轴转四分之一圈，反向传送带绕同轴翻转半圈。
+        rotation = Matrix.Rotation(math.pi if reverse_conveyor else -math.pi * 0.5, 4, "X")
         for obj in bpy.context.scene.objects:
             if obj.parent is None:
                 obj.matrix_world = rotation @ obj.matrix_world
-    # 钻头等跨两格模型按实际包围盒居中，避免尖端被标准一格相机裁掉。
+    # 包围盒用于完整模型预览；有独立图标取景配置时以本体格为准。
     points = [obj.matrix_world @ Vector(corner) for obj in bpy.context.scene.objects if obj.type == "MESH" for corner in obj.bound_box]
     lower = Vector(tuple(min(point[axis] for point in points) for axis in range(3)))
     upper = Vector(tuple(max(point[axis] for point in points) for axis in range(3)))
@@ -99,9 +103,15 @@ def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_
     camera = bpy.data.objects.new("FactoryPreviewCamera", camera_data)
     bpy.context.collection.objects.link(camera)
     center = Vector((0, 0.45 if extended else 0, 0))
-    if large_model:
+    framing = ICON_FRAMING.get(source.parent.name) if icon and source.parent.parent.name == "factory_blocks" else None
+    if framing:
+        center = Vector((0, 0, framing["center_height"]))
+    elif large_model:
         center = (lower + upper) * 0.5
     camera.location = center + Vector((0, 0, 7) if top_view else (3.2, 5.0, 3.1))
+    if icon and not stamp:
+        # 传送带保留从箭头同侧观察的朝向；三轴绝对值相等。
+        camera.location = center + Vector((-4 if source.parent.name == "conveyor" else 4, 4, 4))
     if front_view:
         camera.location = center + Vector((0, 7, 0))
     if side_view:
@@ -112,10 +122,12 @@ def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_
         camera.location = center + Vector(camera_direction).normalized() * 7
     camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
     camera_data.type = "ORTHO"
-    camera_data.ortho_scale = 2.5 if extended else (1.65 if icon else 1.85)
+    camera_data.ortho_scale = 2.5 if extended else (1.8 if icon else 1.85)
     if top_view or front_view or side_view or bottom_view:
         camera_data.ortho_scale = 1.45
-    if large_model:
+    if framing:
+        camera_data.ortho_scale = framing["ortho_size"]
+    elif large_model:
         orientation = camera.rotation_euler.to_quaternion()
         right = orientation @ Vector((1, 0, 0))
         up = orientation @ Vector((0, 1, 0))
@@ -133,6 +145,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--bake-icons", action="store_true")
+    parser.add_argument("--icons-only", action="store_true", help="只刷新图标，不渲染审阅图")
     parser.add_argument("--asset-type", choices=("factory", "stamp"), default="factory")
     parser.add_argument("--only", nargs="+", required=True)
     parser.add_argument("--top-view", action="store_true")
@@ -148,6 +161,14 @@ def main() -> None:
         root = REPO_ROOT / "assets" / ("stamp_materials" if args.asset_type == "stamp" else "factory_blocks") / kind
         if not (root / "model.glb").is_file():
             parser.error(f"缺少 {root / 'model.glb'}")
+        if args.icons_only or args.bake_icons:
+            render_model(root / "model.glb", root / "icon.png", extended=False, icon=True, front_view=args.asset_type == "stamp")
+            if args.asset_type == "factory" and kind == "conveyor":
+                render_model(root / "model.glb", root / "icon_reverse.png", extended=False, icon=True, reverse_conveyor=True)
+            if args.downward_variant or (args.asset_type == "factory" and kind in ("detector", "welder")):
+                render_model(root / "model.glb", root / "icon_down.png", extended=False, icon=True, downward=True)
+        if args.icons_only:
+            continue
         for state in ("model", "extended"):
             if not (root / f"{state}.glb").is_file():
                 continue
@@ -164,10 +185,6 @@ def main() -> None:
             render_model(root / "model.glb", args.output_dir / f"{kind}_custom.png", extended=False, icon=False, camera_direction=tuple(args.camera_direction))
         if args.downward_variant:
             render_model(root / "model.glb", args.output_dir / f"{kind}_down.png", extended=False, icon=False, downward=True)
-        if args.bake_icons:
-            render_model(root / "model.glb", root / "icon.png", extended=False, icon=True, front_view=args.asset_type == "stamp")
-            if args.downward_variant:
-                render_model(root / "model.glb", root / "icon_down.png", extended=False, icon=True, downward=True)
 
 
 if __name__ == "__main__":
