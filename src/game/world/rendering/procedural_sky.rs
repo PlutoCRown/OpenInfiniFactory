@@ -85,7 +85,7 @@ struct SkyPipeline {
     sampler: Sampler,
 }
 
-/// 一次性生成周期天气噪声，供上下云层在同一次绘制中采样。
+/// 一次性生成周期天气噪声，供云层和星空预设采样。
 fn prepare_sky_pipeline(
     mut commands: Commands,
     device: Res<RenderDevice>,

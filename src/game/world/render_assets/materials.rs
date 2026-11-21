@@ -54,24 +54,30 @@ fn apply_system_shell_bias(_material: &mut StandardMaterial, _kind: BlockKind) {
     }
 }
 
-/// 半透明放置预览材质
+/// 放置预览统一使用 46% 不透明度，贴图自身的透明度继续生效。
+pub(super) fn translucent_preview(mut material: StandardMaterial) -> StandardMaterial {
+    material.base_color = material.base_color.with_alpha(0.46);
+    material.alpha_mode = AlphaMode::Blend;
+    material
+}
+
+/// 为纯色或贴图方块生成放置预览材质。
 pub(super) fn preview_block_material(
     kind: BlockKind,
     texture: Option<Handle<Image>>,
     normal: Option<Handle<Image>>,
 ) -> StandardMaterial {
-    StandardMaterial {
-        base_color: kind.material().with_alpha(0.46),
+    translucent_preview(StandardMaterial {
+        base_color: kind.material(),
         base_color_texture: texture,
         normal_map_texture: normal,
-        alpha_mode: AlphaMode::Blend,
         perceptual_roughness: 0.94,
         reflectance: 0.08,
         ..default()
-    }
+    })
 }
 
-/// 模型/场景预览：幽灵色；原本不透明的保持 Opaque（多零件不闪），Blend/Mask 保留镂空
+/// 为工厂零件、材料和印花生成保留原透明模式的预览材质。
 pub(super) fn preview_model_material(material: StandardMaterial) -> StandardMaterial {
     let c = material.base_color.to_srgba();
     // 源材质已是透明/镂空时必须保留 alpha_mode，否则贴图透明区会按 RGB（常为黑）实心画出

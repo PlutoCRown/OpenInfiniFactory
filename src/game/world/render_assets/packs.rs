@@ -7,7 +7,9 @@ use bevy::prelude::*;
 
 use crate::game::blocks::BlockKind;
 
-use super::materials::{preview_block_material, preview_model_material, scene_color_material};
+use super::materials::{
+    preview_block_material, preview_model_material, scene_color_material, translucent_preview,
+};
 
 /// 把 model.glb 或 texture.png（可选 normal.png）装进 scene_* / block_materials
 /// 有 model.glb 时只走 GLB；无模型的纯立方体才用 texture/normal.png
@@ -37,7 +39,12 @@ pub(super) fn insert_configured_pack(
                 }
                 scene_meshes.insert(kind, loaded.mesh);
                 if let Some(base) = materials.get(&loaded.material).cloned() {
-                    preview_materials.insert(kind, materials.add(preview_model_material(base)));
+                    let preview = if kind.is_scene() {
+                        translucent_preview(base)
+                    } else {
+                        preview_model_material(base)
+                    };
+                    preview_materials.insert(kind, materials.add(preview));
                 }
                 scene_block_materials.insert(kind, loaded.material.clone());
                 block_materials.insert(kind, loaded.material);

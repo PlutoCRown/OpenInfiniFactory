@@ -30,11 +30,9 @@ pub struct WorldRenderAssets {
     pub(crate) weld_spark: Handle<Mesh>,
     /// 共用的碎片方片与贴图采样范围。
     pub(crate) debris_quads: [Handle<Mesh>; 16],
-    /// 焊接扩散粒子薄方片（局部 XY，法线 +Z）
-    pub(crate) weld_burst_quad: Handle<Mesh>,
-    connector_x: Handle<Mesh>,
-    connector_y: Handle<Mesh>,
-    connector_z: Handle<Mesh>,
+    /// 焊接电弧和焊接成功粒子共用的单位方片。
+    pub(crate) weld_quad: Handle<Mesh>,
+    pub(crate) laser_beam: Handle<Mesh>,
     wire_connector_x: Handle<Mesh>,
     wire_connector_y: Handle<Mesh>,
     wire_connector_z: Handle<Mesh>,
@@ -87,8 +85,7 @@ pub struct WorldRenderAssets {
     pub(crate) active_wire_material: Handle<StandardMaterial>,
     /// 抬升器顶盘：模拟期微弱白自发光（通电关闭时切回 GLB 原材质）
     pub(crate) lifter_disk_lit_material: Handle<StandardMaterial>,
-    pub(crate) weld_connector_material: Handle<StandardMaterial>,
-    /// 焊接扩散粒子：白底 + 黄自发光（与焊点同风格，须 lit）
+    /// 焊接成功时扩散的暖色粒子材质。
     pub(crate) weld_burst_material: Handle<StandardMaterial>,
     pub(crate) laser_beam_material: Handle<StandardMaterial>,
     /// 与破坏碎片区分的验收发光材质。
@@ -281,14 +278,13 @@ impl WorldRenderAssets {
                 reflectance: 0.10,
                 ..default()
             });
-            let preview = materials.add(StandardMaterial {
-                base_color: Color::WHITE.with_alpha(0.46),
+            let preview = materials.add(materials::translucent_preview(StandardMaterial {
+                base_color: Color::WHITE,
                 base_color_texture: Some(texture),
-                alpha_mode: AlphaMode::Blend,
                 perceptual_roughness: 0.94,
                 reflectance: 0.08,
                 ..default()
-            });
+            }));
             for kind in [
                 BlockKind::Material(fallback_material_id()),
                 BlockKind::Scene(fallback_scene_id()),
@@ -412,10 +408,8 @@ impl WorldRenderAssets {
             light_panel,
             debris_quads: crate::game::world::rendering::debris_quads(meshes),
             weld_spark: meshes.add(Cuboid::new(0.24, 0.24, 0.24)),
-            weld_burst_quad: meshes.add(Rectangle::new(1.0, 1.0)),
-            connector_x: meshes.add(Cuboid::new(0.55, 0.045, 0.045)),
-            connector_y: meshes.add(Cuboid::new(0.045, 0.55, 0.045)),
-            connector_z: meshes.add(Cuboid::new(0.045, 0.045, 0.55)),
+            weld_quad: meshes.add(Rectangle::new(1.0, 1.0)),
+            laser_beam: meshes.add(Cuboid::new(0.045, 0.045, 0.55)),
             wire_connector_x: meshes.add(Cuboid::new(0.652, 0.304, 0.304)),
             wire_connector_y: meshes.add(Cuboid::new(0.304, 0.652, 0.304)),
             wire_connector_z: meshes.add(Cuboid::new(0.304, 0.304, 0.652)),
@@ -474,14 +468,6 @@ impl WorldRenderAssets {
                 emissive: LinearRgba::new(2.2, 2.2, 2.2, 1.0),
                 perceptual_roughness: 0.5,
                 metallic: 0.08,
-                ..default()
-            }),
-            // 白杆 + 黄自发光（须 lit：unlit 会丢掉 emissive，Bloom 看不到）
-            weld_connector_material: materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::new(11.0, 7.0, 0.3, 1.0),
-                perceptual_roughness: 1.0,
-                metallic: 0.0,
                 ..default()
             }),
             weld_burst_material: materials.add(StandardMaterial {
@@ -738,16 +724,6 @@ impl WorldRenderAssets {
     /// 单位立方体阴影代理（复用方块网格）
     pub(crate) fn shadow_proxy_cube(&self) -> Handle<Mesh> {
         self.block.clone()
-    }
-
-    pub(crate) fn connector_mesh(&self, offset: IVec3) -> Handle<Mesh> {
-        if offset.x != 0 {
-            self.connector_x.clone()
-        } else if offset.y != 0 {
-            self.connector_y.clone()
-        } else {
-            self.connector_z.clone()
-        }
     }
 
     pub(crate) fn wire_connector_mesh(&self, offset: IVec3) -> Handle<Mesh> {

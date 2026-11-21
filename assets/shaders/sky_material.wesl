@@ -14,53 +14,28 @@ struct SkyUniform {
 @group(0) @binding(2) var weather: texture_2d<f32>;
 @group(0) @binding(3) var weather_sampler: sampler;
 
-// 沿视线穿过有厚度的云层，逐步累积散射颜色和剩余透射率。
-fn volume_clouds(dir: vec3<f32>, sunlight_view: f32, background: vec3<f32>) -> vec3<f32> {
-    let altitude = abs(dir.y);
+// 在云层中面确定连续的云形，以局部厚度和朝阳一侧的密度差表现明暗。
+fn cloud_layer(dir: vec3<f32>, sunlight_view: f32, background: vec3<f32>) -> vec3<f32> {
+    let altitude = dir.y;
     if altitude < 0.13 {
         return background;
     }
 
-    let above = dir.y > 0.0;
     let slope = dir.xz / max(altitude, 0.22);
-    let origin = slope * 0.22 + vec2<f32>(0.00014, 0.00008) * sky.time
-        + select(vec2<f32>(0.27, 0.63), vec2<f32>(0.80, 0.14), above);
-    let step_uv = slope * (0.16 / 8.0);
-    let optical_step = 1.55 / mix(0.68, 1.0, altitude);
-    let sun_shift = sky.sun_dir.xz * 0.047;
+    let uv = slope * 0.30 + vec2<f32>(0.00014, 0.00008) * sky.time
+        + vec2<f32>(0.80, 0.14);
+    let broad = textureSampleLevel(weather, weather_sampler, uv, 0.0).r;
+    let detail = textureSampleLevel(weather, weather_sampler, uv * 3.13 + vec2<f32>(0.085, -0.12), 0.0).r;
+    let shape = broad * 0.72 + detail * 0.28;
+    let thickness = smoothstep(0.435, 0.65, shape);
+    let toward_sun = textureSampleLevel(weather, weather_sampler, uv + sky.sun_dir.xz * 0.047, 0.0).r;
+    let lit = clamp(0.80 - 0.36 * thickness + (broad - toward_sun) * 2.7, 0.0, 1.0);
     let base_light = vec3<f32>(0.26, 0.36, 0.53);
     let sun_light = vec3<f32>(0.96, 0.96, 0.94)
         + vec3<f32>(0.06, 0.035, 0.01) * sunlight_view;
-    var transmission = 1.0;
-    var scattered = vec3<f32>(0.0);
-
-    for (var i = 0u; i < 8u; i += 1u) {
-        let slice = (f32(i) + 0.5) / 8.0;
-        let height = select(1.0 - slice, slice, above);
-        let uv = origin + step_uv * (f32(i) + 0.5);
-        let broad = textureSampleLevel(weather, weather_sampler, uv, 0.0).r;
-        let vertical_profile = smoothstep(0.01, 0.34, height) * (1.0 - smoothstep(0.67, 1.0, height));
-        if broad > 0.34 {
-            let detail_uv = uv * 3.13 + vec2<f32>(height * 0.17, -height * 0.24);
-            let detail = textureSampleLevel(weather, weather_sampler, detail_uv, 0.0).r;
-            let shape = broad * 0.72 + detail * 0.28;
-            let density = smoothstep(0.455, 0.635, shape) * vertical_profile;
-            if density > 0.012 {
-                let toward_sun = textureSampleLevel(weather, weather_sampler, uv + sun_shift, 0.0).r;
-                let lit = clamp(0.20 + 0.56 * height + (broad - toward_sun) * 2.7, 0.0, 1.0);
-                let cloud_color = mix(base_light, sun_light, lit);
-                let absorbed = 1.0 - exp(-density * optical_step);
-                scattered += transmission * absorbed * cloud_color;
-                transmission *= 1.0 - absorbed;
-                if transmission < 0.025 {
-                    break;
-                }
-            }
-        }
-    }
-
+    let opacity = 1.0 - exp(-3.6 * thickness / mix(0.68, 1.0, altitude));
     let horizon_fade = smoothstep(0.13, 0.41, altitude);
-    return mix(background, scattered + transmission * background, horizon_fade);
+    return mix(background, mix(base_light, sun_light, lit), opacity * horizon_fade);
 }
 
 // 稳定的格点随机值用于全天球星点，宽度随经线收敛调整。
@@ -131,5 +106,5 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     background += vec3<f32>(0.14, 0.10, 0.048) * pow(mu, 12.0);
     let sun = smoothstep(0.99968, 0.99987, mu);
     background = mix(background, vec3<f32>(1.0, 0.89, 0.73), sun);
-    return vec4<f32>(volume_clouds(dir, mu, background), 1.0);
+    return vec4<f32>(cloud_layer(dir, mu, background), 1.0);
 }

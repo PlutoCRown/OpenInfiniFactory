@@ -577,7 +577,7 @@ pub(crate) fn spawn_block_model(
         entity.insert(AnimatedBlock::new(animation, timing));
     }
 
-    // 子节点：模型零件 → 焊接杆 → 电线臂/灯板 → 材料漆 → 验收器附件 → 生成器预览 → 调试罩
+    // 子节点：模型零件 → 焊接电弧 → 电线臂/灯板 → 材料漆 → 验收器附件 → 生成器预览 → 调试罩
     entity.with_children(|parent| {
         let mut model_root = parent.spawn((Transform::default(), Visibility::default()));
         if let Some((_, icon_layer)) = icon_render {
@@ -620,11 +620,9 @@ pub(crate) fn spawn_block_model(
                 let neighbor = pos + offset;
                 if weld_neighbor_connects_to(world, neighbor, -offset) {
                     let local_offset = local_connector_offset(data, offset);
-                    let translation = local_offset.as_vec3() * 0.225;
-                    let mut child = parent.spawn((
-                        Mesh3d(assets.connector_mesh(local_offset)),
-                        MeshMaterial3d(assets.weld_connector_material.clone()),
-                        Transform::from_translation(translation),
+                    let mut child = parent.spawn(super::weld_arc::segment(
+                        assets.weld_quad.clone(),
+                        local_offset,
                     ));
                     if let Some((_, icon_layer)) = icon_render {
                         child.insert((icon_layer.clone(), BlockIconRenderEntity));

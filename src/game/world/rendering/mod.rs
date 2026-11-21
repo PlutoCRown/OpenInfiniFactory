@@ -26,6 +26,8 @@ pub(crate) mod spawn;
 mod ssao_background;
 mod style;
 pub(crate) use style::RenderStyleProfile;
+/// 持续显示焊接连接的动态电弧。
+mod weld_arc;
 mod world_rebuild;
 
 pub use crate::game::world::render_assets::{EditPreviewKind, WorldRenderAssets};
@@ -109,6 +111,7 @@ impl Plugin for WorldRenderingPlugin {
                 SkyboxPlugin,
                 GoalGhostPlugin,
                 PortalMaterialPlugin,
+                weld_arc::WeldArcPlugin,
                 bevy::pbr::MaterialPlugin::<ShadowProxyMaterial>::default(),
             ))
             .add_systems(

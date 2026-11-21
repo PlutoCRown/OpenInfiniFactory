@@ -53,8 +53,8 @@ pub(crate) fn debris_quads(meshes: &mut Assets<Mesh>) -> [Handle<Mesh>; 16] {
     })
 }
 
-/// 连接器/激光杆默认长度（用于按实际距离缩放）
-const CONNECTOR_BEAM_LENGTH: f32 = 0.55;
+/// 激光杆默认长度（用于按实际距离缩放）
+const LASER_BEAM_LENGTH: f32 = 0.55;
 
 /// 由激光束数据算出世界空间起终点
 fn laser_beam_segment(beam: &LaserBeam) -> (Vec3, Vec3) {
@@ -84,7 +84,7 @@ pub fn spawn_laser_beams(
         let direction = beam.direction.as_vec3();
         let (start, end) = laser_beam_segment(beam);
         let full_length = (end - start).length().max(0.01);
-        let axis_scale = full_length / CONNECTOR_BEAM_LENGTH;
+        let axis_scale = full_length / LASER_BEAM_LENGTH;
         // 统一用 Z 向杆再旋转到发射方向；按轴向选 X/Y mesh 会导致竖直激光几乎看不见
         let rotation = Quat::from_rotation_arc(Vec3::Z, direction);
         let transform = Transform::from_translation(start + (end - start) * 0.5)
@@ -93,7 +93,7 @@ pub fn spawn_laser_beams(
 
         commands.spawn((
             SceneEffect,
-            Mesh3d(assets.connector_mesh(IVec3::Z)),
+            Mesh3d(assets.laser_beam.clone()),
             MeshMaterial3d(assets.laser_beam_material.clone()),
             transform,
             LaserBeamBurst::new(start, direction, full_length, axis_scale, duration),
@@ -176,7 +176,7 @@ pub fn spawn_weld_bursts(
             let duration = target_radius / SPEED;
             commands.spawn((
                 SceneEffect,
-                Mesh3d(assets.weld_burst_quad.clone()),
+                Mesh3d(assets.weld_quad.clone()),
                 MeshMaterial3d(assets.weld_burst_material.clone()),
                 Transform::from_translation(origin)
                     .with_rotation(rotation)
