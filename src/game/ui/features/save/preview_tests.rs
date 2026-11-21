@@ -325,13 +325,44 @@ fn assert_save_layout(world: &mut World) {
         })
         .collect();
     let find = |action: SaveListAction| buttons.iter().find(|button| button.0 == action).unwrap();
+    let start = find(SaveListAction::StartGame);
+    let back = buttons
+        .iter()
+        .find(|button| button.0 == SaveListAction::Back && button.2 == start.2)
+        .unwrap();
+    let footer_node = world.get::<ComputedNode>(start.2).unwrap();
+    let footer = ui_logical_bounds(
+        footer_node,
+        world.get::<UiGlobalTransform>(start.2).unwrap(),
+    );
+    // 行宽与按钮边界分别按物理像素取整。
+    let tolerance = Vec2::splat(footer_node.inverse_scale_factor());
+    for button in [start, back] {
+        assert!(
+            button.1.min.cmpge(footer.min - tolerance).all()
+                && button.1.max.cmple(footer.max + tolerance).all(),
+            "{:?}: {:?} outside footer {:?}",
+            button.0,
+            button.1,
+            footer
+        );
+    }
+    assert!(start.1.intersect(back.1).is_empty());
+    if footer.width() >= start.1.width() + back.1.width() + 12.0 {
+        assert!((start.1.center().y - back.1.center().y).abs() < 1.0);
+    }
     let puzzle = find(SaveListAction::NewPuzzle);
     let free = find(SaveListAction::NewFree);
     let parent = ui_logical_bounds(
         world.get::<ComputedNode>(puzzle.2).unwrap(),
         world.get::<UiGlobalTransform>(puzzle.2).unwrap(),
     );
-    assert!((puzzle.1.width() - free.1.width()).abs() < 1.0);
+    assert!(
+        (puzzle.1.width() - free.1.width()).abs() <= tolerance.x,
+        "{:?} {:?}",
+        puzzle.1,
+        free.1
+    );
     // 两侧边距各经一次物理像素取整，非整数 UI 缩放下可相差两个物理像素。
     let left_margin = puzzle.1.min.x - parent.min.x;
     let right_margin = parent.max.x - free.1.max.x;
@@ -358,7 +389,17 @@ fn assert_save_layout(world: &mut World) {
         .single(world)
         .unwrap()
         .parent();
-    assert_eq!(title_parent, edit.2);
+    assert_eq!(
+        world.get::<ChildOf>(title_parent),
+        world.get::<ChildOf>(edit.2)
+    );
+    let bounds = |entity| {
+        ui_logical_bounds(
+            world.get::<ComputedNode>(entity).unwrap(),
+            world.get::<UiGlobalTransform>(entity).unwrap(),
+        )
+    };
+    assert!(bounds(title_parent).intersect(bounds(edit.2)).is_empty());
     for action in [
         SaveListAction::DeleteSelectedPuzzle,
         SaveListAction::DeleteSelectedSolution,

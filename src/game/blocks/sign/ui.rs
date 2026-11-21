@@ -17,7 +17,7 @@ use crate::game::blocks::traits::BlockUi;
 use crate::game::blocks::{MaterialBlockId, material_catalog};
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
-use crate::game::state::{GameMode, SolutionState, UiPanelId};
+use crate::game::state::{SolutionState, UiPanelId};
 use crate::game::ui::access::{UiContext, ui, ui_icons};
 use crate::game::ui::components::{
     BUTTON_BG, PanelOptions, button_border, default_button_size, localized_text, raised_border,
@@ -28,7 +28,7 @@ use crate::game::ui::core::text_input::primary_click;
 use crate::game::ui::core::text_prompt::{TextPromptProps, TextPromptResult};
 use crate::game::ui::features::block_panels::BlockPanelSystems;
 use crate::game::ui::types::{CarriedItem, UiActionLabel, UiPanelBinding};
-use crate::game::world::grid::{SignDisplay, WorldBlocks};
+use crate::game::world::grid::{SignDisplay, SignSettings, WorldBlocks};
 
 const DISPLAY_SLOT: u8 = 0;
 
@@ -51,14 +51,6 @@ struct SignDisplayList;
 #[derive(Component, Clone, Copy)]
 struct SignMaterialOption(MaterialBlockId);
 
-/// 点击编辑后延迟到 UI 命令提交 内打开文本提示
-#[derive(Resource, Default)]
-struct PendingSignTextEdit(Option<IVec3>);
-
-/// 文本提示改完后重建告示渲染（清掉板上 icon）
-#[derive(Resource, Default)]
-struct PendingSignVisualRefresh(Option<IVec3>);
-
 impl UiActionLabel for SignAction {
     fn label_key(self) -> &'static str {
         match self {
@@ -77,7 +69,7 @@ impl BlockUi for SignBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     spawn_ui_panel(
         root,
-        PanelOptions::new(460.0, "sign.title").closable(),
+        PanelOptions::new(Val::Auto, "sign.title").closable(),
         UiPanelBinding(UiPanelId::Sign),
         |panel| {
             spawn_row(panel, "panel.sign_text", |row| {
@@ -104,21 +96,12 @@ pub fn spawn_overlays(root: &mut ChildSpawnerCommands) {
 }
 
 pub fn register(app: &mut App) {
-    app.init_resource::<PendingSignTextEdit>()
-        .init_resource::<PendingSignVisualRefresh>()
-        .add_observer(on_click)
-        .add_systems(
-            Update,
-            (process_sign_text_prompt, update_panel, update_dropdowns)
-                .chain()
-                .in_set(BlockPanelSystems),
-        )
-        .add_systems(
-            Update,
-            flush_sign_visual_refresh
-                .run_if(in_state(GameMode::Playing))
-                .in_set(crate::game::schedule::GameSet::Placement),
-        );
+    app.add_observer(on_click).add_systems(
+        Update,
+        (update_panel, update_dropdowns)
+            .chain()
+            .in_set(BlockPanelSystems),
+    );
 }
 
 inventory::submit! {
@@ -139,6 +122,8 @@ fn spawn_row(
         .spawn(transparent_node(Node {
             width: Val::Percent(100.0),
             min_height: Val::Px(default_button_size(40.0)),
+            flex_wrap: FlexWrap::Wrap,
+            row_gap: Val::Px(4.0),
             display: Display::Flex,
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Center,
@@ -187,7 +172,6 @@ fn on_click(
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
     mut carried: ResMut<CarriedItem>,
-    mut pending_text: ResMut<PendingSignTextEdit>,
     mut solution_state: ResMut<SolutionState>,
     mut edit_history: ResMut<EditHistory>,
     mut world: EditableWorldParams,
@@ -207,14 +191,14 @@ fn on_click(
         return;
     };
 
-    if matches!(action, SignAction::EditText) {
-        pending_text.0 = Some(pos);
-        return;
-    }
-
     let mut settings = world.world.sign_settings(pos);
-    let changed = match action {
-        SignAction::EditText => unreachable!(),
+    match action {
+        SignAction::EditText => {
+            world
+                .commands
+                .run_system_cached_with(open_sign_text_prompt, pos);
+            return;
+        }
         SignAction::ToggleDisplay => {
             if let Some(material) = click_material_slot(
                 UiPanelId::Sign,
@@ -224,7 +208,6 @@ fn on_click(
             ) {
                 settings.display = Some(SignDisplay::Material(material));
                 settings.text = None;
-                true
             } else {
                 return;
             }
@@ -233,27 +216,23 @@ fn on_click(
             settings.display = Some(SignDisplay::Material(material));
             settings.text = None;
             open_dropdown.close();
-            true
         }
-    };
+    }
 
-    if changed {
-        apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
-            blocks.set_sign_settings(pos, settings);
-        });
+    if apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
+        blocks.set_sign_settings(pos, settings);
+    }) {
         solution_state.dirty = true;
     }
 }
 
-fn process_sign_text_prompt(
+/// 在点击的告示位置打开文字编辑框。
+fn open_sign_text_prompt(
+    In(pos): In<IVec3>,
     mut commands: Commands,
     locale: Res<I18n>,
-    mut pending_text: ResMut<PendingSignTextEdit>,
     world: Res<WorldBlocks>,
 ) {
-    let Some(pos) = pending_text.0.take() else {
-        return;
-    };
     if !world.blocks().contains_key(&pos) {
         return;
     }
@@ -275,43 +254,30 @@ fn process_sign_text_prompt(
         } else {
             Some(trimmed.to_string())
         };
-        if !world.resource::<WorldBlocks>().blocks().contains_key(&pos) {
-            return;
-        }
-        let mut settings = world.resource::<WorldBlocks>().sign_settings(pos);
-        settings.text = text;
-        settings.display = None;
-        let before = world
-            .resource::<WorldBlocks>()
-            .block_settings()
-            .get(&pos)
-            .cloned();
-        {
-            let mut world_blocks = world.resource_mut::<WorldBlocks>();
-            world_blocks.set_sign_settings(pos, settings);
-        }
-        let after = world
-            .resource::<WorldBlocks>()
-            .block_settings()
-            .get(&pos)
-            .cloned();
-        if let Some(mut history) = world.get_resource_mut::<EditHistory>() {
-            history.record_settings(pos, before, after);
-        }
-        world.resource_mut::<SolutionState>().dirty = true;
-        world.resource_mut::<PendingSignVisualRefresh>().0 = Some(pos);
+        world
+            .commands()
+            .run_system_cached_with(commit_sign_text, (pos, text));
     });
 }
 
-/// 消费文本编辑后的告示视觉刷新
-fn flush_sign_visual_refresh(
-    mut pending: ResMut<PendingSignVisualRefresh>,
+/// 提交告示文字时将图标清空，使用同一次编辑结果刷新并标脏。
+fn commit_sign_text(
+    In((pos, text)): In<(IVec3, Option<String>)>,
+    mut history: ResMut<EditHistory>,
     mut world: EditableWorldParams,
+    mut solution: ResMut<SolutionState>,
 ) {
-    let Some(pos) = pending.0.take() else {
-        return;
-    };
-    crate::game::block_editing::world_refresh::refresh_world_after_edit(&mut world, pos);
+    if apply_block_settings_edit(&mut history, &mut world, pos, |world| {
+        world.set_sign_settings(
+            pos,
+            SignSettings {
+                text,
+                display: None,
+            },
+        )
+    }) {
+        solution.dirty = true;
+    }
 }
 
 fn update_panel(

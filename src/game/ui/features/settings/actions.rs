@@ -79,8 +79,10 @@ pub fn settings_menu_actions(
                 save_config(&config);
                 pending_key_bind.0 = None;
             }
-        } else if let Some(input) = input_from_buttons(&keys, &mouse_buttons) {
-            config.set_input(action, input);
+        } else if let Some(input) = input_from_buttons(&keys, &mouse_buttons)
+            && config.bypass_change_detection().set_input(action, input)
+        {
+            config.set_changed();
             save_config(&config);
             pending_key_bind.0 = None;
         }
@@ -270,6 +272,40 @@ pub fn dispatch_settings_actions(
 mod tests {
     use super::super::types::SettingsField;
     use super::*;
+
+    /// 键盘专属动作忽略鼠标误触，保留等待状态及原键位。
+    #[test]
+    fn keyboard_binding_waits_after_mouse_press() {
+        use crate::game::{state::UiPanelId, ui::core::runtime::UiPanelContext};
+        use crate::shared::config::{ActionKeyName, ConfigInput, ConfigKey};
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<GameConfig>()
+            .init_resource::<ActiveSettingsSlider>()
+            .init_resource::<OpenSettingsDropdown>()
+            .init_resource::<UiNavigation>()
+            .insert_resource(PendingKeyBind(Some(ActionKeyName::Inventory)))
+            .add_systems(Update, settings_menu_actions);
+        app.world_mut()
+            .resource_mut::<UiNavigation>()
+            .open(UiPanelId::Settings, UiPanelContext::SettingsFromPause);
+        let original = app.world().resource::<GameConfig>().key_bindings.inventory;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert_eq!(
+            app.world().resource::<PendingKeyBind>().0,
+            Some(ActionKeyName::Inventory)
+        );
+        let mut config = app.world_mut().resource_mut::<GameConfig>();
+        assert_eq!(config.key_bindings.inventory, original);
+        assert!(config.set_input(ActionKeyName::Inventory, ConfigInput::Key(ConfigKey::KeyX)));
+        assert_eq!(config.key_bindings.inventory, ConfigKey::KeyX);
+        assert!(config.set_input(ActionKeyName::Place, ConfigInput::MouseMiddle));
+        assert_eq!(config.key_bindings.place, ConfigInput::MouseMiddle);
+    }
 
     /// 同一配置源下，提交型滑条仅保留预览，实时型滑条立即影响游戏。
     #[test]

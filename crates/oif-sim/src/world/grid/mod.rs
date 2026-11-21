@@ -420,7 +420,7 @@ impl WorldBlocks {
     pub fn restore_block_settings(&mut self, pos: IVec3, settings: Option<BlockSettings>) {
         match settings {
             Some(settings) => {
-                self.block_settings.insert(pos, settings);
+                self.block_settings.insert(pos, settings.normalized());
             }
             None => {
                 self.block_settings.remove(&pos);

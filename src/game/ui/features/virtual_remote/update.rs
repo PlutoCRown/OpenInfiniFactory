@@ -7,8 +7,8 @@ use bevy::window::PrimaryWindow;
 
 use crate::game::blocks::BlockPresent;
 use crate::game::input::{ActionPulse, GameplayInputState};
-use crate::game::local_player::LocalPlayer;
 use crate::game::state::BuilderMode;
+use crate::game::state::PlacementState;
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::world::grid::WorldBlocks;
 use crate::shared::config::{GameConfig, VirtualControlId, VirtualControlsLayout};
@@ -266,7 +266,7 @@ pub fn on_virtual_press(
     touch: Res<TouchProfile>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     gate: GameplayPlayGate,
-    player: LocalPlayer,
+    placement: Res<PlacementState>,
     windows: Query<&Window, With<PrimaryWindow>>,
     controls: Query<&VirtualRemoteControl>,
     look_zones: Query<(), With<VirtualLookZone>>,
@@ -345,24 +345,19 @@ pub fn on_virtual_press(
 
     if look_zones.get(press.entity).is_ok() {
         press.propagate(false);
-        if player.placement.edit_gesture.is_some() {
+        if placement.edit_gesture.is_some() {
             if let Ok(window) = windows.single() {
                 if pos.x >= window.width() * 0.5 {
                     input.virtual_cancel_edit = true;
                     // 右半取消：同时松开虚拟放置/删除按住
-                    if runtime.place_held {
-                        runtime.place_held = false;
-                        runtime.place_just_released = true;
-                        runtime
-                            .pointers
-                            .retain(|b| b.kind != VirtualPointerKind::Place);
-                    }
-                    if runtime.delete_held {
-                        runtime.delete_held = false;
-                        runtime.delete_just_released = true;
-                        runtime
-                            .pointers
-                            .retain(|b| b.kind != VirtualPointerKind::Delete);
+                    while let Some(binding) = runtime.pointers.iter().find(|binding| {
+                        matches!(
+                            binding.kind,
+                            VirtualPointerKind::Place | VirtualPointerKind::Delete
+                        )
+                    }) {
+                        let id = binding.pointer_id;
+                        end_pointer_binding(&mut runtime, id);
                     }
                     return;
                 }
@@ -611,7 +606,8 @@ pub fn apply_virtual_control_layout(
 pub fn sync_virtual_remote_visibility(
     touch: Res<TouchProfile>,
     gate: GameplayPlayGate,
-    player: LocalPlayer,
+    placement: Res<PlacementState>,
+    builder_mode: Res<BuilderMode>,
     editor_open: Res<VirtualLayoutEditorOpen>,
     solution_state: Res<crate::game::state::SolutionState>,
     world: Res<WorldBlocks>,
@@ -658,13 +654,12 @@ pub fn sync_virtual_remote_visibility(
 
     let show = gate.allows_active_play();
     let sim_active = gate.simulation.is_active();
-    let play_mode = *player.builder_mode == BuilderMode::Play;
+    let play_mode = *builder_mode == BuilderMode::Play;
     let show_config = show
-        && (*player.builder_mode == BuilderMode::Edit
+        && (*builder_mode == BuilderMode::Edit
             || solution_state.entry == crate::game::state::WorldEntryMode::Free)
         && !sim_active
-        && player
-            .placement
+        && placement
             .target
             .and_then(|t| world.system_blocks().get(&t.pos))
             .and_then(|b| b.kind.ui_panel())
@@ -739,6 +734,71 @@ pub fn sync_landscape_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 第二根手指在右半屏取消编辑，同时释放原手指和按钮外观。
+    #[test]
+    fn touch_cancel_releases_held_edit_button() {
+        use crate::game::state::{EditGesture, EditGestureKind, GameMode, SimulationState};
+        use crate::game::ui::UiNavigation;
+        use bevy::camera::NormalizedRenderTarget;
+        use bevy::picking::{
+            backend::HitData,
+            pointer::{Location, PointerId},
+            prelude::Pointer,
+        };
+        let mut app = App::new();
+        app.insert_resource(TouchProfile { enabled: true })
+            .init_resource::<VirtualLayoutEditorOpen>()
+            .init_resource::<UiNavigation>()
+            .insert_resource(State::new(GameMode::Playing))
+            .init_resource::<SimulationState>()
+            .init_resource::<VirtualRemoteRuntime>()
+            .init_resource::<GameplayInputState>()
+            .insert_resource(PlacementState {
+                edit_gesture: Some(EditGesture {
+                    kind: EditGestureKind::Delete,
+                    start: IVec3::ZERO,
+                    canceled: false,
+                    plane_normal: IVec3::Y,
+                }),
+                ..default()
+            })
+            .add_observer(on_virtual_press);
+        let window = Window::default();
+        let position = Vec2::new(window.width() * 0.75, window.height() * 0.5);
+        app.world_mut().spawn((window, PrimaryWindow));
+        let control = app
+            .world_mut()
+            .spawn(VirtualRemoteControl(VirtualControlId::Delete))
+            .id();
+        let look = app.world_mut().spawn(VirtualLookZone).id();
+        for (id, entity) in [(1, control), (2, look)] {
+            app.world_mut().trigger(PointerPress {
+                entity,
+                pointer: Pointer::new(
+                    PointerId::Touch(id),
+                    Location {
+                        target: NormalizedRenderTarget::None {
+                            width: 1280,
+                            height: 720,
+                        },
+                        position,
+                    },
+                ),
+                hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+                button: PointerButton::Primary,
+                count: 1,
+            });
+        }
+        let runtime = app.world().resource::<VirtualRemoteRuntime>();
+        assert!(
+            app.world()
+                .resource::<GameplayInputState>()
+                .virtual_cancel_edit
+        );
+        assert!(runtime.delete_just_released && !runtime.delete_held);
+        assert!(runtime.pointers.is_empty() && runtime.pressed_controls.is_empty());
+    }
 
     /// 静止触控 HUD 的第二帧不再标记控件 Node 为变化。
     #[test]

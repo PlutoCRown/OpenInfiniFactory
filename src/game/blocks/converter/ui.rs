@@ -8,7 +8,7 @@ use crate::game::block_editing::BlockPanelDropdownDeps;
 use crate::game::block_editing::OpenBlockPanelDropdown;
 use crate::game::block_editing::widgets::{
     click_material_slot, hover_tooltip_material, set_hover_tooltip, spawn_material_icon_list,
-    spawn_material_icon_toggle, sync_dropdown_overlay, update_material_icon,
+    spawn_material_icon_toggle, spawn_property_row, sync_dropdown_overlay, update_material_icon,
 };
 use crate::game::block_editing::world_refresh::apply_block_settings_edit;
 use crate::game::blocks::panels::BlockPanelHooks;
@@ -17,10 +17,7 @@ use crate::game::blocks::{MaterialBlockId, material_catalog};
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::components::{
-    PanelOptions, default_button_size, localized_text, spawn_panel as spawn_ui_panel,
-    transparent_node,
-};
+use crate::game::ui::components::{PanelOptions, spawn_panel as spawn_ui_panel};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
 use crate::game::ui::features::block_panels::BlockPanelSystems;
@@ -74,36 +71,13 @@ impl BlockUi for ConverterBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     spawn_ui_panel(
         root,
-        PanelOptions::new(460.0, "converter.title").closable(),
+        PanelOptions::new(Val::Auto, "converter.title").closable(),
         UiPanelBinding(UiPanelId::Converter),
         |panel| {
-            panel
-                .spawn((
-                    transparent_node(Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(default_button_size(40.0)),
-                        display: Display::Flex,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(10.0),
-                        ..default()
-                    }),
-                    ConverterInputRow,
-                ))
-                .with_children(|row| {
-                    row.spawn((
-                        localized_text("panel.input", 16.0, Color::srgb(0.86, 0.88, 0.86)),
-                        Node {
-                            width: Val::Px(110.0),
-                            ..default()
-                        },
-                    ));
-                    spawn_material_icon_toggle(
-                        row,
-                        ConverterInputSlot,
-                        ConverterAction::ToggleInput,
-                    );
-                });
-            spawn_row(panel, "panel.output", |row| {
+            spawn_property_row(panel, "panel.input", ConverterInputRow, |row| {
+                spawn_material_icon_toggle(row, ConverterInputSlot, ConverterAction::ToggleInput);
+            });
+            spawn_property_row(panel, "panel.output", (), |row| {
                 spawn_material_icon_toggle(row, ConverterOutputSlot, ConverterAction::ToggleOutput);
             });
         },
@@ -149,32 +123,6 @@ inventory::submit! {
     }
 }
 
-fn spawn_row(
-    panel: &mut ChildSpawnerCommands,
-    label_key: &'static str,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(default_button_size(40.0)),
-            display: Display::Flex,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(10.0),
-            ..default()
-        }))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
-                Node {
-                    width: Val::Px(110.0),
-                    ..default()
-                },
-            ));
-            controls(row);
-        });
-}
-
 fn on_click(
     mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
@@ -201,7 +149,7 @@ fn on_click(
 
     let mut settings = world.world.converter_settings(pos);
 
-    let changed = match action {
+    match action {
         ConverterAction::ToggleInput => {
             if let Some(material) = click_material_slot(
                 UiPanelId::Converter,
@@ -211,7 +159,6 @@ fn on_click(
             ) {
                 settings.input = material;
                 settings.mode = ConverterMode::SpecificInput;
-                true
             } else {
                 return;
             }
@@ -224,7 +171,6 @@ fn on_click(
                 &mut open_dropdown,
             ) {
                 settings.output = material;
-                true
             } else {
                 return;
             }
@@ -233,19 +179,16 @@ fn on_click(
             settings.input = material;
             settings.mode = ConverterMode::SpecificInput;
             open_dropdown.close();
-            true
         }
         ConverterAction::SetOutput(material) => {
             settings.output = material;
             open_dropdown.close();
-            true
         }
-    };
+    }
 
-    if changed {
-        apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
-            blocks.set_converter_settings(pos, settings);
-        });
+    if apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
+        blocks.set_converter_settings(pos, settings);
+    }) {
         solution_state.dirty = true;
     }
 }

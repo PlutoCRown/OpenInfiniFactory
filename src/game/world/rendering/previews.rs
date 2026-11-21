@@ -45,7 +45,7 @@ mod tests {
     use super::*;
     use crate::game::blocks::BlockKind;
     use crate::game::world::direction::Facing;
-    use crate::game::world::rendering::{FactoryDebugOverlay, ShadowProxyMaterial, spawn_block};
+    use crate::game::world::rendering::{FactoryDebugOverlay, ShadowProxyMaterial};
     use bevy::ecs::system::RunSystemOnce;
     use bevy::light::{NotShadowCaster, NotShadowReceiver};
 
@@ -86,14 +86,19 @@ mod tests {
                     spawn_block_preview(&mut commands, &mut meshes, &assets, &world, pos, data);
                     let placed = pos + IVec3::Z;
                     world.insert(placed, data);
-                    spawn_block(
+                    super::super::spawn::spawn_block_model(
                         &mut commands,
                         &mut meshes,
                         &assets,
                         &world,
                         placed,
                         world.blocks()[&placed],
-                        &mut Default::default(),
+                        super::super::spawn::WorldRenderPhase::Editing.options(
+                            &assets,
+                            &mut Default::default(),
+                            placed,
+                            data,
+                        ),
                     );
                 }
             },

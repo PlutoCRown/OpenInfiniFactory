@@ -23,9 +23,11 @@ const TITLE_CLOSE_ICON: f32 = 16.0;
 
 #[derive(Clone, Copy)]
 pub struct PanelOptions {
-    pub width: f32,
-    /// 固定高度；`None` 时按内容自适应
-    pub height: Option<f32>,
+    pub width: Val,
+    /// 限制面板外框的最大宽度。
+    pub max_width: Val,
+    /// 外框高度，Auto 随内容增长。
+    pub height: Val,
     pub title_key: &'static str,
     pub show_close: bool,
     /// 为 true 时以 Display::None 生成（常驻面板先藏着）
@@ -37,10 +39,11 @@ pub struct PanelOptions {
 }
 
 impl PanelOptions {
-    pub const fn new(width: f32, title_key: &'static str) -> Self {
+    pub const fn new(width: Val, title_key: &'static str) -> Self {
         Self {
             width,
-            height: None,
+            height: Val::Auto,
+            max_width: Val::Percent(100.0),
             title_key,
             show_close: false,
             start_hidden: false,
@@ -49,9 +52,13 @@ impl PanelOptions {
         }
     }
 
-    pub const fn with_height(mut self, height: f32) -> Self {
-        self.height = Some(height);
-        self
+    /// 大表单随父视口布局，保留四周留白和可选阅读宽度。
+    pub const fn viewport(title: &'static str, max_width: Val) -> Self {
+        Self {
+            height: Val::Percent(94.0),
+            max_width,
+            ..Self::new(Val::Percent(96.0), title)
+        }
     }
 
     pub const fn closable(mut self) -> Self {
@@ -104,9 +111,9 @@ pub fn spawn_panel_with_title(
     let close_icon = options.show_close.then(|| ui_icons().close);
     let mut entity = root.spawn((
         panel_window_bundle(
-            Val::Px(options.width),
-            options.height.map(Val::Px).unwrap_or(Val::Auto),
-            Val::Percent(100.0),
+            options.width,
+            options.height,
+            options.max_width,
             options.start_hidden,
             !options.flow,
         ),
@@ -183,19 +190,9 @@ pub fn compact_raised_panel(mut style: Node) -> impl Bundle {
     )
 }
 
-pub fn panel_bundle_auto(max_width_px: f32) -> impl Bundle {
-    panel_window_bundle(Val::Auto, Val::Auto, Val::Px(max_width_px), false, true)
-}
-
-/// 固定宽度、高度随内容（文本输入等需要稳定宽栏时用）
-pub fn panel_bundle(width_px: f32) -> impl Bundle {
-    panel_window_bundle(
-        Val::Px(width_px),
-        Val::Auto,
-        Val::Percent(100.0),
-        false,
-        true,
-    )
+/// 内容决定弹窗宽度，窗口边界限制其最大尺寸。
+pub fn panel_bundle_auto() -> impl Bundle {
+    panel_window_bundle(Val::Auto, Val::Auto, Val::Percent(100.0), false, true)
 }
 
 /// 组合自适应内容的面板，绝对布局使用中心锚点定位。

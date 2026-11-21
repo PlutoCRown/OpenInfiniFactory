@@ -13,8 +13,8 @@ use crate::game::block_editing::OpenBlockPanelDropdown;
 use crate::game::block_editing::widgets::{
     MaterialIconSlotBlocked, click_material_slot, hover_tooltip_material, hover_tooltip_paint,
     hover_tooltip_stamp, set_hover_tooltip, spawn_facing_radio_row, spawn_material_icon_list,
-    spawn_material_icon_toggle, sync_dropdown_overlay, sync_facing_radio_buttons,
-    update_material_icon, update_slot_icon,
+    spawn_material_icon_toggle, spawn_property_row, sync_dropdown_overlay,
+    sync_facing_radio_buttons, update_material_icon, update_slot_icon,
 };
 use crate::game::block_editing::world_refresh::apply_block_settings_edit;
 use crate::game::blocks::panels::BlockPanelHooks;
@@ -28,8 +28,7 @@ use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
 use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{
-    PanelOptions, default_button_size, localized_text, spawn_panel as spawn_ui_panel, text,
-    transparent_node,
+    PanelOptions, localized_text, spawn_panel as spawn_ui_panel, text,
 };
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
@@ -44,12 +43,7 @@ const PAINT_SLOT_BASE: u8 = 5;
 const ATTACHMENT_SLOT_COUNT: u8 = 4;
 
 /// 验收附着槽对应的世界法线（北→东→南→西，与预览一致）
-pub(super) const ATTACHMENT_FACES: [IVec3; 4] = [
-    IVec3::new(0, 0, -1),
-    IVec3::X,
-    IVec3::new(0, 0, 1),
-    IVec3::NEG_X,
-];
+pub(super) const ATTACHMENT_FACES: [IVec3; 4] = GoalSettings::ATTACHMENT_FACES;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoalAction {
@@ -124,14 +118,14 @@ impl BlockUi for GoalBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     spawn_ui_panel(
         root,
-        PanelOptions::new(520.0, "goal.title").closable(),
+        PanelOptions::new(Val::Auto, "goal.title").closable(),
         UiPanelBinding(UiPanelId::Goal),
         |panel| {
             spawn_preview_panel(panel);
-            spawn_row(panel, "panel.acceptor_id", |row| {
+            spawn_property_row(panel, "panel.acceptor_id", (), |row| {
                 row.spawn((text("-", 18.0, Color::WHITE), GoalAcceptorIdText));
             });
-            spawn_row(panel, "panel.material", |row| {
+            spawn_property_row(panel, "panel.material", (), |row| {
                 spawn_material_icon_toggle(row, GoalMaterialSlot, GoalAction::ToggleMaterial);
             });
             spawn_facing_radio_row(panel, GoalFacingRow, GoalAction::SetFacing);
@@ -288,33 +282,6 @@ inventory::submit! {
     }
 }
 
-/// 将验收器设置的标签和值排在同一行。
-fn spawn_row(
-    panel: &mut ChildSpawnerCommands,
-    label_key: &'static str,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(default_button_size(54.0)),
-            display: Display::Flex,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(10.0),
-            ..default()
-        }))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
-                Node {
-                    width: Val::Px(144.0),
-                    ..default()
-                },
-            ));
-            controls(row);
-        });
-}
-
 fn spawn_face_tooltip(root: &mut ChildSpawnerCommands) {
     const MAX_WIDTH: f32 = 252.0;
     root.spawn((
@@ -349,14 +316,6 @@ fn spawn_face_tooltip(root: &mut ChildSpawnerCommands) {
     });
 }
 
-/// 材料该面是否可挂印花/滚刷
-pub(super) fn face_attachable(settings: &GoalSettings, index: u8) -> bool {
-    let Some(face) = ATTACHMENT_FACES.get(index as usize).copied() else {
-        return false;
-    };
-    BlockKind::Material(settings.material).material_face_connectable(settings.facing, face)
-}
-
 /// 相邻格的验收器属于同一验收结构，共用面位于结构内部。
 pub(super) fn face_is_internal(world: &WorldBlocks, pos: IVec3, normal: IVec3) -> bool {
     world
@@ -372,25 +331,8 @@ pub(super) fn attachment_editable(
     settings: &GoalSettings,
     index: u8,
 ) -> bool {
-    face_attachable(settings, index)
+    settings.accepts_attachment(index as usize)
         && !face_is_internal(world, pos, ATTACHMENT_FACES[index as usize])
-}
-
-/// 清掉材料当前朝向下不可附着面上的印花/漆设定
-fn clear_unsupported_attachments(settings: &mut GoalSettings) -> bool {
-    let mut changed = false;
-    for index in 0..ATTACHMENT_SLOT_COUNT {
-        if face_attachable(settings, index) {
-            continue;
-        }
-        if settings.stamps[index as usize].take().is_some() {
-            changed = true;
-        }
-        if settings.paints[index as usize].take().is_some() {
-            changed = true;
-        }
-    }
-    changed
 }
 
 fn on_click(
@@ -419,7 +361,7 @@ fn on_click(
 
     let mut settings = world.world.goal_settings(pos);
 
-    let changed = match action {
+    match action {
         GoalAction::ToggleMaterial => {
             if let Some(material) = click_material_slot(
                 UiPanelId::Goal,
@@ -428,22 +370,16 @@ fn on_click(
                 &mut open_dropdown,
             ) {
                 settings.material = material;
-                clear_unsupported_attachments(&mut settings);
-                true
             } else {
                 return;
             }
         }
         GoalAction::SetMaterial(material) => {
             settings.material = material;
-            clear_unsupported_attachments(&mut settings);
             open_dropdown.close();
-            true
         }
         GoalAction::SetFacing(facing) => {
             settings.facing = facing;
-            clear_unsupported_attachments(&mut settings);
-            true
         }
         GoalAction::ToggleStamp(index) => {
             if !attachment_editable(&world.world, pos, &settings, index) {
@@ -466,7 +402,6 @@ fn on_click(
                 other => other,
             };
             open_dropdown.close();
-            true
         }
         GoalAction::TogglePaint(index) => {
             if !attachment_editable(&world.world, pos, &settings, index) {
@@ -488,14 +423,12 @@ fn on_click(
                 other => other,
             };
             open_dropdown.close();
-            true
         }
-    };
+    }
 
-    if changed {
-        apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
-            blocks.set_goal_settings(pos, settings);
-        });
+    if apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
+        blocks.set_goal_settings(pos, settings);
+    }) {
         solution_state.dirty = true;
     }
 }
@@ -779,14 +712,12 @@ fn update_slot_icons(
     }
 }
 
-/// 不可附着面：打 Blocked 标记并关掉已打开的下拉；顺带清掉无效设定
+/// 不可附着面：打 Blocked 标记并关掉已打开的下拉
 fn sync_attachment_slot_blocked(
     mut commands: Commands,
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
-    mut solution_state: ResMut<SolutionState>,
-    mut edit_history: ResMut<EditHistory>,
-    mut playing: EditableWorldParams,
+    world: Res<WorldBlocks>,
     stamp_slots: Query<(Entity, &GoalStampSlot, Option<&MaterialIconSlotBlocked>)>,
     paint_slots: Query<(Entity, &GoalPaintSlot, Option<&MaterialIconSlotBlocked>)>,
 ) {
@@ -796,16 +727,10 @@ fn sync_attachment_slot_blocked(
     let Some(pos) = ui_navigation.active_block_pos() else {
         return;
     };
-    let mut settings = playing.world.goal_settings(pos);
-    if clear_unsupported_attachments(&mut settings) {
-        apply_block_settings_edit(&mut edit_history, &mut playing, pos, |blocks| {
-            blocks.set_goal_settings(pos, settings);
-        });
-        solution_state.dirty = true;
-    }
+    let settings = world.goal_settings(pos);
 
     for (entity, slot, blocked) in &stamp_slots {
-        let should_block = !attachment_editable(&playing.world, pos, &settings, slot.0);
+        let should_block = !attachment_editable(&world, pos, &settings, slot.0);
         if should_block != blocked.is_some() {
             if should_block {
                 commands.entity(entity).insert(MaterialIconSlotBlocked);
@@ -818,7 +743,7 @@ fn sync_attachment_slot_blocked(
         }
     }
     for (entity, slot, blocked) in &paint_slots {
-        let should_block = !attachment_editable(&playing.world, pos, &settings, slot.0);
+        let should_block = !attachment_editable(&world, pos, &settings, slot.0);
         if should_block != blocked.is_some() {
             if should_block {
                 commands.entity(entity).insert(MaterialIconSlotBlocked);
@@ -886,4 +811,35 @@ fn update_face_tooltip(
             text.0 = label;
         }
     }
+}
+
+/// 打开验收器时槽位随邻面更新，显示系统不写世界资源。
+#[test]
+fn displaying_attachment_slots_preserves_world() {
+    use crate::game::blocks::BlockData;
+    let mut app = App::new();
+    app.init_resource::<WorldBlocks>()
+        .init_resource::<OpenBlockPanelDropdown>()
+        .init_resource::<UiNavigation>()
+        .add_systems(Update, sync_attachment_slot_blocked);
+    let mut world = app.world_mut().resource_mut::<WorldBlocks>();
+    for pos in [IVec3::ZERO, IVec3::NEG_Z] {
+        world.insert(pos, BlockData::new(BlockKind::Goal, Facing::North));
+    }
+    let revision = world.topology_revision();
+    app.world_mut()
+        .resource_mut::<UiNavigation>()
+        .open_block(UiPanelId::Goal, IVec3::ZERO);
+    let slot = app.world_mut().spawn(GoalStampSlot(0)).id();
+    app.world_mut().clear_trackers();
+    app.update();
+    assert!(
+        app.world()
+            .entity(slot)
+            .contains::<MaterialIconSlotBlocked>()
+    );
+    assert_eq!(
+        app.world().resource::<WorldBlocks>().topology_revision(),
+        revision
+    );
 }

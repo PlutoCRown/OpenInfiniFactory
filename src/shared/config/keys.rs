@@ -77,21 +77,6 @@ impl ConfigChord {
         }
     }
 
-    pub fn display_name(self) -> String {
-        let mut parts = Vec::new();
-        if self.primary_modifier {
-            parts.push(primary_modifier_label().to_string());
-        }
-        if self.shift {
-            parts.push("Shift".to_string());
-        }
-        if self.alt {
-            parts.push("Alt".to_string());
-        }
-        parts.push(self.key.name().to_string());
-        parts.join("+")
-    }
-
     pub fn just_triggered(self, keys: &ButtonInput<KeyCode>) -> bool {
         keys.just_pressed(self.key.key_code())
             && self.primary_modifier == primary_modifier_pressed(keys)

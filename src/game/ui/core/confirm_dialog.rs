@@ -6,17 +6,9 @@ use crate::game::ui::components::{
     STATUS_TEXT, auto_width_button, flex_row_auto, panel_bundle_auto, panel_content,
     panel_title_bar, panel_title_label, text,
 };
-use crate::game::ui::core::host::{UiAction, UiActionKind, UiHost};
+use crate::game::ui::core::host::{UiAction, UiActionKind, UiInstanceId};
 use crate::game::ui::core::panel::PanelVisibility;
 use crate::game::ui::core::text_input::primary_click;
-
-type ConfirmHandler = Box<dyn FnOnce(ConfirmResult, &mut World) + Send>;
-
-/// Stored as a [`NonSend`] resource because [`ConfirmHandler`] is not [`Sync`].
-#[derive(Default)]
-pub struct PendingConfirmHandler {
-    pub handler: Option<ConfirmHandler>,
-}
 
 #[derive(Component)]
 pub struct ConfirmTitleText;
@@ -100,9 +92,9 @@ impl ConfirmDialogState {
 }
 
 /// 按需生成确认对话框实体
-pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands) -> Entity {
+pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands, instance: UiInstanceId) -> Entity {
     root.spawn((
-        panel_bundle_auto(560.0),
+        panel_bundle_auto(),
         GlobalZIndex(0),
         PanelVisibility::ConfirmDialog,
         children![
@@ -119,7 +111,8 @@ pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands) -> Entity {
                         Node {
                             width: Val::Auto,
                             max_width: Val::Px(520.0),
-                            min_height: Val::Px(54.0),
+                            min_height: Val::ZERO,
+                            overflow: Overflow::scroll_y(),
                             align_self: AlignSelf::Center,
                             ..default()
                         },
@@ -130,16 +123,19 @@ pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands) -> Entity {
                         children![
                             (
                                 auto_width_button(34.0),
+                                instance,
                                 ConfirmButtonId::Confirm,
                                 children![(text("", 15.0, Color::WHITE), TextLayout::no_wrap())]
                             ),
                             (
                                 auto_width_button(34.0),
+                                instance,
                                 ConfirmButtonId::Extra,
                                 children![(text("", 15.0, Color::WHITE), TextLayout::no_wrap())]
                             ),
                             (
                                 auto_width_button(34.0),
+                                instance,
                                 ConfirmButtonId::Cancel,
                                 children![(text("", 15.0, Color::WHITE), TextLayout::no_wrap())]
                             ),
@@ -154,17 +150,13 @@ pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands) -> Entity {
 
 pub fn emit_confirm_dialog_actions(
     mut click: On<PointerClick>,
-    host: Res<UiHost>,
     mut actions: MessageWriter<UiAction>,
-    buttons: Query<&ConfirmButtonId>,
+    buttons: Query<(&ConfirmButtonId, &UiInstanceId)>,
 ) {
     if !primary_click(&mut click) {
         return;
     }
-    let Ok(button) = buttons.get(click.entity).copied() else {
-        return;
-    };
-    let Some(instance) = host.active_confirm_instance() else {
+    let Ok((&button, &instance)) = buttons.get(click.entity) else {
         return;
     };
     click.propagate(false);

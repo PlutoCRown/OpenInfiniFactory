@@ -1,7 +1,6 @@
 //! 主菜单 / 存档列表按需挂载
 
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 
 use crate::game::session::SessionBusy;
 use crate::game::state::GameMode;
@@ -11,9 +10,7 @@ use crate::game::ui::core::{StartMenuPage, UiMountState, UiNavigation};
 use crate::game::ui::features::save::save_list_title;
 use crate::game::ui::features::save::types::SaveListRenderState;
 use crate::game::ui::features::session_busy::spawn_session_busy_overlay;
-use crate::game::ui::screens::{
-    SaveListSpawnCtx, save_list_panel_size, spawn_main_menu, spawn_save_list,
-};
+use crate::game::ui::screens::{SaveListSpawnCtx, spawn_main_menu, spawn_save_list};
 use crate::shared::save::SaveState;
 
 /// 按当前屏同步挂载主菜单与存档列表
@@ -24,8 +21,6 @@ pub fn sync_start_menu_mounts(
     save_state: Res<SaveState>,
     busy: Res<SessionBusy>,
     root: Option<Res<UiRootEntity>>,
-    ui_scale: Res<UiScale>,
-    windows: Query<&Window, With<PrimaryWindow>>,
     mut mounts: ResMut<UiMountState>,
     mut save_list_render: ResMut<SaveListRenderState>,
     mut commands: Commands,
@@ -114,11 +109,6 @@ pub fn sync_start_menu_mounts(
 
     match (want_save, mounts.save_list) {
         (true, None) => {
-            let (win_w, win_h) = windows
-                .single()
-                .map(|window| (window.width(), window.height()))
-                .unwrap_or((1280.0, 720.0));
-            let (panel_w, panel_h) = save_list_panel_size(win_w, win_h, ui_scale.0);
             // 须在 with_children 延后执行前解析完（延后阶段已离开 UI 命令提交）
             let spawn_ctx = SaveListSpawnCtx {
                 preview_title: locale.t("save.preview").into(),
@@ -142,7 +132,7 @@ pub fn sync_start_menu_mounts(
                         Pickable::IGNORE,
                     ))
                     .with_children(|c| {
-                        spawn_save_list(c, panel_w, panel_h, spawn_ctx);
+                        spawn_save_list(c, spawn_ctx);
                     })
                     .id(),
                 );

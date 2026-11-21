@@ -42,7 +42,7 @@ impl BlockUi for RollerBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     crate::game::ui::components::spawn_panel(
         root,
-        PanelOptions::new(420.0, "roller.title").closable(),
+        PanelOptions::new(Val::Auto, "roller.title").closable(),
         UiPanelBinding(UiPanelId::Roller),
         |panel| {
             spawn_color_select_row(panel, RollerAction::TogglePaint);
@@ -98,7 +98,7 @@ fn on_click(
     };
 
     let mut settings = world.world.roller_settings(pos);
-    let changed = match action {
+    match action {
         RollerAction::TogglePaint => {
             open_dropdown.toggle(UiPanelId::Roller, color_slot_ui::COLOR_SLOT);
             return;
@@ -106,14 +106,12 @@ fn on_click(
         RollerAction::SetPaint(paint) => {
             settings.paint = paint;
             open_dropdown.close();
-            true
         }
-    };
+    }
 
-    if changed {
-        apply_block_settings_edit(edit_history.as_mut(), &mut world, pos, |blocks| {
-            blocks.set_roller_settings(pos, settings);
-        });
+    if apply_block_settings_edit(edit_history.as_mut(), &mut world, pos, |blocks| {
+        blocks.set_roller_settings(pos, settings);
+    }) {
         solution_state.dirty = true;
     }
 }

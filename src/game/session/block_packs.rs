@@ -135,8 +135,9 @@ mod tests {
         ];
         for (category, id, atlas) in test_assets {
             let root = format!("assets/{category}/{id}");
-            let meta =
-                format!(r#"{{"id":"{id}","connected_texture":{{"atlas":"connected.png"}}}}"#);
+            let meta = format!(
+                r#"{{"id":"{id}","connectable":[false,false,false,false,false,false],"connected_texture":{{"atlas":"connected.png"}}}}"#
+            );
             write_ephemeral_save(puzzle, &format!("{root}/meta.json"), meta.as_bytes());
             write_ephemeral_save(puzzle, &format!("{root}/connected.png"), atlas);
             write_ephemeral_save(puzzle, &format!("{root}/texture.png"), atlas);
@@ -157,8 +158,8 @@ mod tests {
         goal.settings = Some(BlockSettings::Goal(GoalSettings {
             material: material_id,
             facing: Facing::North,
-            stamps: [None; 4],
-            paints: [None; 4],
+            stamps: [Some(stamp_catalog().id_by_string("red").unwrap()); 4],
+            paints: [Some(paint_catalog().id_by_string("red").unwrap()); 4],
         }));
         let blocks = SaveBlocksData {
             scene_blocks: vec![SavedBlock::from_block_data(
@@ -185,13 +186,41 @@ mod tests {
         assert!(scene_catalog().id_by_string(scene).is_none());
         assert!(material_catalog().id_by_string(material).is_none());
 
-        let (loaded, changed) = packs.decode(&slot).unwrap();
+        let (mut loaded, changed) = packs.decode(&slot).unwrap();
         assert!(changed);
         assert_eq!(
             loaded.world.blocks()[&IVec3::ZERO].kind,
             BlockKind::Scene(scene_id)
         );
         assert_eq!(loaded.world.goal_settings(IVec3::Y).material, material_id);
+        let cleaned = loaded.world.goal_settings(IVec3::Y);
+        assert_eq!((cleaned.stamps, cleaned.paints), ([None; 4], [None; 4]));
+        let original = GoalSettings {
+            stamps: [Some(stamp_catalog().id_by_string("red").unwrap()); 4],
+            paints: [Some(paint_catalog().id_by_string("red").unwrap()); 4],
+            ..GoalSettings::default()
+        };
+        loaded.world.set_goal_settings(IVec3::Y, original);
+        assert_eq!(loaded.world.goal_settings(IVec3::Y), original);
+        let mut history = crate::game::edit_history::EditHistory::default();
+        assert!(
+            crate::game::edit_history::apply_block_settings_with_history(
+                &mut history,
+                &mut loaded.world,
+                IVec3::Y,
+                |world| world.set_goal_settings(
+                    IVec3::Y,
+                    GoalSettings {
+                        material: material_id,
+                        ..original
+                    }
+                )
+            )
+        );
+        assert_eq!(loaded.world.goal_settings(IVec3::Y), cleaned);
+        history.undo(&mut loaded.world, &mut default()).unwrap();
+        assert_eq!(loaded.world.goal_settings(IVec3::Y), original);
+        assert!(!history.can_undo());
         let registered_atlas = packs
             .materials
             .get(material_id)

@@ -329,8 +329,8 @@ mod tests {
     use crate::game::blocks::{BlockData, fallback_material_id, fallback_scene_id};
     use crate::game::world::direction::Facing;
     use crate::game::world::grid::WorldBlocks;
-    use crate::game::world::rendering::{WorldRenderAssets, spawn_block, spawn_block_preview};
     use crate::game::world::rendering::BlockEntityIndex;
+    use crate::game::world::rendering::{WorldRenderAssets, spawn_block_preview};
     use bevy::ecs::system::RunSystemOnce;
 
     /// 两个同向斜坡剔除贴合的三角侧面，一个反向时保留各自露出的部分。
@@ -416,14 +416,15 @@ mod tests {
                                     data,
                                 );
                             } else {
-                                spawn_block(
+                                super::super::spawn::spawn_block_model(
                                     &mut commands,
                                     &mut meshes,
                                     &assets,
                                     &world,
                                     pos,
                                     data,
-                                    &mut index,
+                                    super::super::spawn::WorldRenderPhase::Editing
+                                        .options(&assets, &mut index, pos, data),
                                 );
                             }
                         }

@@ -84,13 +84,8 @@ pub use scene_chunks::{
 };
 pub use shadow_proxy_material::ShadowProxyMaterial;
 pub use skybox::SkyboxPlugin;
-pub use spawn::{
-    SpawnBlockOpts, SpawnMode, spawn_block, spawn_block_with_animation,
-    spawn_block_with_timed_animation, spawn_pending_generated_block,
-};
-pub(crate) use spawn::{
-    factory_debug_overlay_material, spawn_factory_debug_overlay, spawn_world_block_entity,
-};
+pub use spawn::{SpawnBlockOpts, SpawnMode, spawn_pending_generated_block};
+pub(crate) use spawn::{factory_debug_overlay_material, spawn_factory_debug_overlay};
 pub use world_rebuild::{despawn_world, rebuild_world, rebuild_world_with_runtime_animations};
 
 use crate::game::schedule::GameSet;

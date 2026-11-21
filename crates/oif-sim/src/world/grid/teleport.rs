@@ -52,52 +52,51 @@ impl WorldBlocks {
         None
     }
 
-    pub fn set_teleport_pair(&mut self, pos: IVec3, partner: Option<IVec3>) {
-        let Some(block) = self.system_blocks.get(&pos).copied() else {
-            return;
+    /// 一起更新传送口名称与双向配对，返回实际改动格的原设置以便撤销。
+    pub fn edit_teleport(
+        &mut self,
+        pos: IVec3,
+        settings: TeleportSettings,
+    ) -> Vec<(IVec3, Option<BlockSettings>)> {
+        let mut previous = Vec::new();
+        let is_portal = |p| {
+            self.system_blocks.get(&p).is_some_and(|b| {
+                b.kind
+                    .material_processor()
+                    .is_some_and(|processor| processor.is_teleport())
+            })
         };
-        if !block
-            .kind
-            .material_processor()
-            .is_some_and(|processor| processor.is_teleport())
-        {
-            return;
+        if !is_portal(pos) || settings.pair.is_some_and(|p| p == pos || !is_portal(p)) {
+            return previous;
         }
-
-        if let Some(old) = self.teleport_settings(pos).pair {
-            if partner != Some(old) {
-                let mut old_settings = self.teleport_settings(old);
-                if old_settings.pair == Some(pos) {
-                    old_settings.pair = None;
-                    self.set_teleport_settings(old, old_settings);
+        let old_partner = self.teleport_settings(pos).pair;
+        let new_partner = settings.pair;
+        let displaced = new_partner.and_then(|p| self.teleport_settings(p).pair);
+        let mut write = |world: &mut Self, p, next: TeleportSettings| {
+            if world.teleport_settings(p) != next {
+                previous.push((p, world.block_settings.get(&p).cloned()));
+                world.set_teleport_settings(p, next);
+            }
+        };
+        for (other, expected) in [
+            (old_partner.filter(|p| Some(*p) != new_partner), Some(pos)),
+            (displaced.filter(|p| *p != pos), new_partner),
+        ] {
+            if let Some(p) = other {
+                let mut detached = self.teleport_settings(p);
+                if detached.pair == expected {
+                    detached.pair = None;
+                    write(self, p, detached);
                 }
             }
         }
-
-        if let Some(partner_pos) = partner {
-            let Some(partner_block) = self.system_blocks.get(&partner_pos).copied() else {
-                return;
-            };
-            if !self.teleport_roles_match(pos, partner_pos, partner_block.kind) {
-                return;
-            }
-
-            if let Some(previous) = self.teleport_settings(partner_pos).pair {
-                if previous != pos {
-                    let mut previous_settings = self.teleport_settings(previous);
-                    previous_settings.pair = None;
-                    self.set_teleport_settings(previous, previous_settings);
-                }
-            }
-
-            let mut partner_settings = self.teleport_settings(partner_pos);
-            partner_settings.pair = Some(pos);
-            self.set_teleport_settings(partner_pos, partner_settings);
+        if let Some(p) = new_partner {
+            let mut linked = self.teleport_settings(p);
+            linked.pair = Some(pos);
+            write(self, p, linked);
         }
-
-        let mut settings = self.teleport_settings(pos);
-        settings.pair = partner;
-        self.set_teleport_settings(pos, settings);
+        write(self, pos, settings);
+        previous
     }
 
     pub fn set_teleport_settings(&mut self, pos: IVec3, settings: TeleportSettings) {

@@ -6,8 +6,8 @@ use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 
 use crate::game::ui::components::{
-    STATUS_TEXT, auto_width_button, flex_row_auto, panel_bundle, panel_content, panel_title_bar,
-    panel_title_label, text,
+    STATUS_TEXT, auto_width_button, flex_row_auto, panel_bundle_auto, panel_content,
+    panel_title_bar, panel_title_label, text,
 };
 use crate::game::ui::core::host::{PlayingUiRootEntity, UiHostMountRoot};
 use crate::game::ui::core::{UiMountState, UiNavigation};
@@ -221,7 +221,7 @@ fn reconcile_tutorial_panel(
                 ))
                 .with_children(|container| {
                     container
-                        .spawn((panel_bundle(560.0), TutorialPanel))
+                        .spawn((panel_bundle_auto(), TutorialPanel))
                         .with_children(|panel| {
                             panel.spawn(panel_title_bar()).with_children(|bar| {
                                 bar.spawn((panel_title_label(step.title.clone()), TutorialTitle));
@@ -230,6 +230,10 @@ fn reconcile_tutorial_panel(
                                 content.spawn((
                                     text(step.body.clone(), 16.0, STATUS_TEXT),
                                     TextLayout::justify(Justify::Left),
+                                    Node {
+                                        max_width: Val::Px(520.0),
+                                        ..default()
+                                    },
                                     TutorialBody,
                                 ));
                                 content.spawn((
@@ -255,7 +259,10 @@ fn reconcile_tutorial_panel(
                                         ] {
                                             row.spawn((auto_width_button(36.0), button))
                                                 .with_children(|button| {
-                                                    button.spawn(text(label, 15.0, Color::WHITE));
+                                                    button.spawn((
+                                                        text(label, 15.0, Color::WHITE),
+                                                        TextLayout::no_wrap(),
+                                                    ));
                                                 });
                                         }
                                     });

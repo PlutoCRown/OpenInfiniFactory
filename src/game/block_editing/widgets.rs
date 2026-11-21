@@ -74,6 +74,38 @@ const FACING_RADIO_OPTIONS: [(Facing, &'static str); 4] = [
     (Facing::West, "270"),
 ];
 
+/// 按内容排列属性名与控件，空间不足时整项换行并增加行高。
+pub fn spawn_property_row(
+    panel: &mut ChildSpawnerCommands,
+    label: &'static str,
+    tag: impl Bundle,
+    controls: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    panel
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                min_height: Val::Px(default_button_size(40.0)),
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: Val::Px(4.0),
+                column_gap: Val::Px(10.0),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            tag,
+        ))
+        .with_children(|row| {
+            row.spawn((
+                localized_text(label, 16.0, Color::srgb(0.86, 0.88, 0.86)),
+                Node {
+                    min_width: Val::Px(110.0),
+                    ..default()
+                },
+            ));
+            controls(row);
+        });
+}
+
 /// 生成朝向 radio 行（有向材料时显示）
 pub fn spawn_facing_radio_row<A, T>(
     panel: &mut ChildSpawnerCommands,
@@ -83,56 +115,36 @@ pub fn spawn_facing_radio_row<A, T>(
     A: Component + Copy,
     T: Component + Copy,
 {
-    panel
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(default_button_size(40.0)),
-                display: Display::Flex,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(10.0),
-                ..default()
-            },
-            BackgroundColor(Color::NONE),
-            row_tag,
-        ))
-        .with_children(|row| {
+    spawn_property_row(panel, "panel.rotation", row_tag, |row| {
+        for (facing, label) in FACING_RADIO_OPTIONS {
+            // 不用 HoverButton：选中态由 sync_facing_radio_buttons 每帧刷
             row.spawn((
-                localized_text("panel.rotation", 16.0, Color::srgb(0.86, 0.88, 0.86)),
+                Button,
+                bevy::picking::hover::Hovered::default(),
                 Node {
-                    width: Val::Px(110.0),
+                    width: Val::Auto,
+                    height: Val::Px(default_button_size(32.0)),
+                    flex_shrink: 0.0,
+                    border: UiRect {
+                        left: Val::Px(3.0),
+                        right: Val::Px(3.0),
+                        top: Val::Px(4.0),
+                        bottom: Val::Px(5.0),
+                    },
+                    padding: UiRect::horizontal(Val::Px(10.0)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
                     ..default()
                 },
-            ));
-            for (facing, label) in FACING_RADIO_OPTIONS {
-                // 不用 HoverButton：选中态由 sync_facing_radio_buttons 每帧刷
-                row.spawn((
-                    Button,
-                    bevy::picking::hover::Hovered::default(),
-                    Node {
-                        width: Val::Auto,
-                        height: Val::Px(default_button_size(32.0)),
-                        flex_shrink: 0.0,
-                        border: UiRect {
-                            left: Val::Px(3.0),
-                            right: Val::Px(3.0),
-                            top: Val::Px(4.0),
-                            bottom: Val::Px(5.0),
-                        },
-                        padding: UiRect::horizontal(Val::Px(10.0)),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    raised_border(),
-                    BackgroundColor(BUTTON_BG),
-                    action_for(facing),
-                ))
-                .with_children(|button| {
-                    button.spawn(text(label, 14.0, Color::WHITE));
-                });
-            }
-        });
+                raised_border(),
+                BackgroundColor(BUTTON_BG),
+                action_for(facing),
+            ))
+            .with_children(|button| {
+                button.spawn((text(label, 14.0, Color::WHITE), TextLayout::no_wrap()));
+            });
+        }
+    });
 }
 
 /// 按当前朝向刷新 radio 选中态

@@ -70,14 +70,6 @@ impl WorldPatch {
         let mut positions = HashSet::new();
         for delta in &self.cells {
             positions.insert(delta.pos);
-            if let Some(after) = &delta.after {
-                positions.insert(delta.pos);
-                let _ = after;
-            }
-            if let Some(before) = &delta.before {
-                positions.insert(delta.pos);
-                let _ = before;
-            }
         }
         for delta in &self.settings {
             positions.insert(delta.pos);
@@ -328,17 +320,6 @@ pub fn build_cell_patch(
         welds_remove,
         face_panels,
         settings: Vec::new(),
-    }
-}
-
-pub fn build_settings_patch(
-    pos: IVec3,
-    before: Option<BlockSettings>,
-    after: Option<BlockSettings>,
-) -> WorldPatch {
-    WorldPatch {
-        settings: vec![SettingsDelta { pos, before, after }],
-        ..Default::default()
     }
 }
 

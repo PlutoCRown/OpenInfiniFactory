@@ -105,11 +105,20 @@ pub fn spawn_inventory_panel(
     } else {
         DESKTOP_BACKPACK_COLS
     };
-    let mut options =
-        PanelOptions::new(inventory_panel_width(backpack_cols), "inventory.title").start_hidden();
+    let mut options = PanelOptions::new(
+        Val::Px(
+            inventory_panel_width(backpack_cols)
+                + if entry == WorldEntryMode::Free {
+                    12.0
+                } else {
+                    0.0
+                },
+        ),
+        "inventory.title",
+    )
+    .start_hidden();
     if entry == WorldEntryMode::Free {
         // 页签内容框比通用凹槽稍宽，补足边缘以保留原有槽位列数。
-        options.width += 12.0;
         options = options.flat_content();
     }
     // 触控无 Esc，标题栏需要关钮

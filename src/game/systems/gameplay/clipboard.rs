@@ -2,7 +2,9 @@
 
 use bevy::prelude::*;
 
-use crate::game::block_editing::world_refresh::apply_block_settings_edit;
+use crate::game::block_editing::world_refresh::{
+    apply_block_settings_edit, apply_teleport_pair_edit,
+};
 use crate::game::local_player::ClipboardPlayerMut;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{BuilderMode, CopiedMachine, SolutionState};
@@ -102,18 +104,23 @@ pub fn clipboard_input(
         if std::mem::discriminant(&copied) != std::mem::discriminant(&current) {
             return;
         }
-        apply_block_settings_edit(player.edit_history.as_mut(), &mut world, pos, |blocks| {
-            match copied {
-                BlockSettings::Teleport(TeleportSettings { name, .. }) => {
-                    blocks.set_teleport_pair(pos, None);
-                    let mut settings = blocks.teleport_settings(pos);
-                    settings.name = name;
-                    blocks.set_teleport_settings(pos, settings);
-                }
-                other => blocks.set_block_settings(pos, other),
+        let changed = match copied {
+            BlockSettings::Teleport(TeleportSettings { name, .. }) => apply_teleport_pair_edit(
+                &mut player.edit_history,
+                &mut world,
+                pos,
+                None,
+                Some(name),
+            ),
+            other => {
+                apply_block_settings_edit(&mut player.edit_history, &mut world, pos, |blocks| {
+                    blocks.set_block_settings(pos, other)
+                })
             }
-        });
-        solution_state.dirty = true;
+        };
+        if changed {
+            solution_state.dirty = true;
+        }
     }
 }
 

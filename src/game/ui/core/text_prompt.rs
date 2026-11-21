@@ -9,18 +9,10 @@ use bevy::window::PrimaryWindow;
 
 use crate::game::ui::components::{
     CONTROL_TEXT, auto_width_button, default_button_size, default_font_size, flex_row_auto,
-    input_surface, panel_bundle, panel_content, panel_title_bar, panel_title_label, text,
+    input_surface, panel_bundle_auto, panel_content, panel_title_bar, panel_title_label, text,
 };
-use crate::game::ui::core::host::{UiAction, UiActionKind, UiHost};
+use crate::game::ui::core::host::{UiAction, UiActionKind, UiHost, UiInstanceId};
 use crate::game::ui::core::text_input::primary_click;
-
-type TextPromptHandler = Box<dyn FnOnce(TextPromptResult, &mut World) + Send>;
-
-/// Stored as a [`NonSend`] resource because [`TextPromptHandler`] is not [`Sync`].
-#[derive(Default)]
-pub struct PendingTextPromptHandler {
-    pub handler: Option<TextPromptHandler>,
-}
 
 #[derive(Component, Clone, Copy, Eq, PartialEq)]
 pub enum TextPromptButtonId {
@@ -109,9 +101,9 @@ impl TextPromptState {
 }
 
 /// 按需生成文本输入对话框
-pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
+pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands, instance: UiInstanceId) -> Entity {
     root.spawn((
-        panel_bundle(525.0),
+        panel_bundle_auto(),
         GlobalZIndex(30_000),
         TextPromptRoot,
         children![
@@ -124,7 +116,8 @@ pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
                 children![
                     (
                         input_surface(Node {
-                            width: Val::Percent(100.0),
+                            width: Val::Px(475.0),
+                            max_width: Val::Percent(100.0),
                             min_height: Val::Px(default_button_size(38.0)),
                             padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
                             border: UiRect::all(Val::Px(1.0)),
@@ -159,11 +152,13 @@ pub fn spawn_text_prompt(root: &mut ChildSpawnerCommands) -> Entity {
                         children![
                             (
                                 auto_width_button(34.0),
+                                instance,
                                 TextPromptButtonId::Cancel,
                                 children![(text("", 15.0, Color::WHITE), TextLayout::no_wrap())]
                             ),
                             (
                                 auto_width_button(34.0),
+                                instance,
                                 TextPromptButtonId::Save,
                                 children![(text("", 15.0, Color::WHITE), TextLayout::no_wrap())]
                             ),
@@ -187,18 +182,14 @@ fn input_value(inputs: &Query<&EditableText, With<TextPromptInput>>, fallback: &
 pub fn emit_text_prompt_actions(
     mut click: On<PointerClick>,
     prompt: Res<TextPromptState>,
-    host: Res<UiHost>,
     mut actions: MessageWriter<UiAction>,
-    buttons: Query<&TextPromptButtonId>,
+    buttons: Query<(&TextPromptButtonId, &UiInstanceId)>,
     inputs: Query<&EditableText, With<TextPromptInput>>,
 ) {
     if !primary_click(&mut click) || !prompt.is_open() {
         return;
     }
-    let Ok(button) = buttons.get(click.entity).copied() else {
-        return;
-    };
-    let Some(instance) = host.active_text_prompt_instance() else {
+    let Ok((&button, &instance)) = buttons.get(click.entity) else {
         return;
     };
     click.propagate(false);

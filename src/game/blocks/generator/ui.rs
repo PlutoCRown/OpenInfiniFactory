@@ -11,7 +11,7 @@ use crate::game::block_editing::OpenBlockPanelDropdown;
 use crate::game::block_editing::widgets::{
     click_material_slot, hover_tooltip_material, set_hover_tooltip, spawn_facing_radio_row,
     spawn_labeled_panel_button, spawn_material_icon_list, spawn_material_icon_toggle,
-    sync_dropdown_overlay, sync_facing_radio_buttons, update_material_icon,
+    spawn_property_row, sync_dropdown_overlay, sync_facing_radio_buttons, update_material_icon,
 };
 use crate::game::block_editing::world_refresh::apply_block_settings_edit;
 use crate::game::blocks::panels::BlockPanelHooks;
@@ -19,10 +19,7 @@ use crate::game::blocks::traits::BlockUi;
 use crate::game::blocks::{BlockKind, MaterialBlockId, material_catalog};
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::components::{
-    PanelOptions, default_button_size, localized_text, spawn_panel as spawn_ui_panel, text,
-    transparent_node,
-};
+use crate::game::ui::components::{PanelOptions, spawn_panel as spawn_ui_panel, text};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
 use crate::game::ui::features::block_panels::BlockPanelSystems;
@@ -102,29 +99,29 @@ impl BlockUi for GeneratorBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     spawn_ui_panel(
         root,
-        PanelOptions::new(430.0, "generator.title").closable(),
+        PanelOptions::new(Val::Auto, "generator.title").closable(),
         UiPanelBinding(UiPanelId::Generator),
         |panel| {
-            spawn_row(panel, "panel.mode", |row| {
+            spawn_property_row(panel, "panel.mode", (), |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::ToggleMode);
                 row.spawn((text("", 18.0, Color::WHITE), GeneratorModeText));
             });
-            spawn_tagged_row(panel, "panel.period", GeneratorPeriodRow, |row| {
+            spawn_property_row(panel, "panel.period", GeneratorPeriodRow, |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::PeriodDown);
                 row.spawn((text("", 18.0, Color::WHITE), GeneratorPeriodText));
                 spawn_labeled_panel_button(row, GeneratorAction::PeriodUp);
             });
-            spawn_tagged_row(panel, "panel.offset", GeneratorOffsetRow, |row| {
+            spawn_property_row(panel, "panel.offset", GeneratorOffsetRow, |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::OffsetDown);
                 row.spawn((text("", 18.0, Color::WHITE), GeneratorOffsetText));
                 spawn_labeled_panel_button(row, GeneratorAction::OffsetUp);
             });
-            spawn_tagged_row(panel, "panel.acceptor", GeneratorAcceptorRow, |row| {
+            spawn_property_row(panel, "panel.acceptor", GeneratorAcceptorRow, |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::AcceptorPrev);
                 row.spawn((text("", 18.0, Color::WHITE), GeneratorAcceptorText));
                 spawn_labeled_panel_button(row, GeneratorAction::AcceptorNext);
             });
-            spawn_row(panel, "panel.material", |row| {
+            spawn_property_row(panel, "panel.material", (), |row| {
                 spawn_material_icon_toggle(
                     row,
                     GeneratorMaterialSlot,
@@ -166,62 +163,6 @@ inventory::submit! {
     }
 }
 
-fn spawn_row(
-    panel: &mut ChildSpawnerCommands,
-    label_key: &'static str,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(default_button_size(40.0)),
-            display: Display::Flex,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(10.0),
-            ..default()
-        }))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
-                Node {
-                    width: Val::Px(110.0),
-                    ..default()
-                },
-            ));
-            controls(row);
-        });
-}
-
-fn spawn_tagged_row<T: Component>(
-    panel: &mut ChildSpawnerCommands,
-    label_key: &'static str,
-    tag: T,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn((
-            transparent_node(Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(default_button_size(40.0)),
-                display: Display::Flex,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(10.0),
-                ..default()
-            }),
-            tag,
-        ))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
-                Node {
-                    width: Val::Px(110.0),
-                    ..default()
-                },
-            ));
-            controls(row);
-        });
-}
-
 fn on_click(
     mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
@@ -245,26 +186,6 @@ fn on_click(
     let Some(pos) = ui_navigation.active_block_pos() else {
         return;
     };
-    dispatch_action(
-        action,
-        pos,
-        &mut world,
-        &mut solution_state,
-        &mut open_dropdown,
-        &mut carried,
-        &mut edit_history,
-    );
-}
-
-fn dispatch_action(
-    action: GeneratorAction,
-    pos: IVec3,
-    world: &mut EditableWorldParams,
-    solution_state: &mut SolutionState,
-    open_dropdown: &mut OpenBlockPanelDropdown,
-    carried: &mut CarriedItem,
-    edit_history: &mut EditHistory,
-) {
     let mut settings = world.world.generator_settings(pos);
     let acceptor_anchors: Vec<IVec3> = world
         .world
@@ -273,7 +194,7 @@ fn dispatch_action(
         .filter_map(|structure| structure.positions.first().copied())
         .collect();
 
-    let changed = match action {
+    match action {
         GeneratorAction::ToggleMode => {
             settings.mode = match settings.mode {
                 GeneratorMode::Period { .. } => GeneratorMode::Link {
@@ -284,54 +205,49 @@ fn dispatch_action(
                     offset: 0,
                 },
             };
-            true
         }
         GeneratorAction::PeriodDown => {
             if let GeneratorMode::Period { period, offset } = &mut settings.mode {
                 *period = period.saturating_sub(1).max(1);
                 *offset %= *period;
             }
-            true
         }
         GeneratorAction::PeriodUp => {
             if let GeneratorMode::Period { period, offset } = &mut settings.mode {
                 *period = (*period + 1).min(120);
                 *offset %= *period;
             }
-            true
         }
         GeneratorAction::OffsetDown => {
             if let GeneratorMode::Period { period, offset } = &mut settings.mode {
                 let period = (*period).max(1);
                 *offset = offset.saturating_sub(1) % period;
             }
-            true
         }
         GeneratorAction::OffsetUp => {
             if let GeneratorMode::Period { period, offset } = &mut settings.mode {
                 let period = (*period).max(1);
                 *offset = (*offset + 1) % period;
             }
-            true
         }
         GeneratorAction::AcceptorPrev => {
             if let GeneratorMode::Link { anchor } = &mut settings.mode {
                 *anchor = cycle_anchor(*anchor, &acceptor_anchors, false);
             }
-            true
         }
         GeneratorAction::AcceptorNext => {
             if let GeneratorMode::Link { anchor } = &mut settings.mode {
                 *anchor = cycle_anchor(*anchor, &acceptor_anchors, true);
             }
-            true
         }
         GeneratorAction::ToggleMaterial => {
-            if let Some(material) =
-                click_material_slot(UiPanelId::Generator, MATERIAL_SLOT, carried, open_dropdown)
-            {
+            if let Some(material) = click_material_slot(
+                UiPanelId::Generator,
+                MATERIAL_SLOT,
+                &mut carried,
+                &mut open_dropdown,
+            ) {
                 settings.material = material;
-                true
             } else {
                 return;
             }
@@ -339,18 +255,15 @@ fn dispatch_action(
         GeneratorAction::SetMaterial(material) => {
             settings.material = material;
             open_dropdown.close();
-            true
         }
         GeneratorAction::SetFacing(facing) => {
             settings.facing = facing;
-            true
         }
-    };
+    }
 
-    if changed {
-        apply_block_settings_edit(edit_history, world, pos, |blocks| {
-            blocks.set_generator_settings(pos, settings);
-        });
+    if apply_block_settings_edit(&mut edit_history, &mut world, pos, |blocks| {
+        blocks.set_generator_settings(pos, settings);
+    }) {
         solution_state.dirty = true;
     }
 }

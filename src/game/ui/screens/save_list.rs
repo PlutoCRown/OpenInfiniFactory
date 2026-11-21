@@ -17,8 +17,6 @@ use crate::game::ui::components::{
 };
 use crate::game::ui::core::StartMenuPage;
 
-/// 外框与窗口之间保留窄边距，主体采用参考图的左右嵌套布局。
-const SAVE_LIST_MARGIN: f32 = 12.0;
 /// 列表、封面标题和底部操作区域使用的深灰凹槽底色。
 const LIST_BG: Color = Color::srgb_u8(32, 30, 32);
 /// 分类标题和封面下方控制台使用较浅的灰色。
@@ -35,22 +33,8 @@ pub struct SaveListSpawnCtx {
     pub icons: UiIconAssets,
 }
 
-/// 存档窗口保留固定逻辑边距，尺寸跟随窗口和 UI 缩放。
-pub fn save_list_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> (f32, f32) {
-    let scale = ui_scale.max(0.01);
-    (
-        (window_w / scale - SAVE_LIST_MARGIN * 2.0).max(480.0),
-        (window_h / scale - SAVE_LIST_MARGIN * 2.0).max(320.0),
-    )
-}
-
 /// 组成左侧列表、右侧封面与方案横排网格，各区保留独立层级。
-pub fn spawn_save_list(
-    root: &mut ChildSpawnerCommands,
-    panel_w: f32,
-    panel_h: f32,
-    ctx: SaveListSpawnCtx,
-) {
+pub fn spawn_save_list(root: &mut ChildSpawnerCommands, ctx: SaveListSpawnCtx) {
     let SaveListSpawnCtx {
         title,
         puzzle_heading,
@@ -60,8 +44,7 @@ pub fn spawn_save_list(
     } = ctx;
     spawn_panel_with_title(
         root,
-        PanelOptions::new(panel_w, "save.title.play_solution")
-            .with_height(panel_h)
+        PanelOptions::viewport("save.title.play_solution", Val::Percent(100.0))
             .closable()
             .flat_content(),
         (
@@ -94,17 +77,18 @@ pub fn spawn_save_list(
 fn spawn_puzzle_column(body: &mut ChildSpawnerCommands, heading: String) {
     body.spawn(recessed_surface(
         Node {
-            width: Val::Percent(24.0),
+            width: Val::Percent(32.0),
+            min_width: Val::Px(164.0),
             max_width: Val::Px(360.0),
-            min_width: Val::Px(220.0),
             height: Val::Percent(100.0),
             flex_shrink: 0.0,
             flex_direction: FlexDirection::Column,
-            overflow: Overflow::clip(),
+            overflow: Overflow::scroll_y(),
             ..default()
         },
         LIST_BG,
     ))
+    .insert(ScrollArea)
     .with_children(|column| {
         column.spawn((
             section_heading(heading),
@@ -117,7 +101,7 @@ fn spawn_puzzle_column(body: &mut ChildSpawnerCommands, heading: String) {
                 Node {
                     width: Val::Percent(100.0),
                     flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
+                    min_height: Val::Px(42.0),
                     overflow: Overflow::scroll_y(),
                     ..default()
                 },
@@ -154,18 +138,8 @@ fn spawn_puzzle_column(body: &mut ChildSpawnerCommands, heading: String) {
                 ..default()
             })
             .with_children(|actions| {
-                spawn_text_action(
-                    actions,
-                    SaveListAction::NewPuzzle,
-                    Val::Auto,
-                    ButtonKind::Standard,
-                );
-                spawn_text_action(
-                    actions,
-                    SaveListAction::NewFree,
-                    Val::Auto,
-                    ButtonKind::Standard,
-                );
+                spawn_text_action(actions, SaveListAction::NewPuzzle, ButtonKind::Standard);
+                spawn_text_action(actions, SaveListAction::NewFree, ButtonKind::Standard);
             });
     });
 }
@@ -184,11 +158,12 @@ fn spawn_right_column(
             min_width: Val::Px(0.0),
             height: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            overflow: Overflow::clip(),
+            overflow: Overflow::scroll_y(),
             ..default()
         },
         SECTION_BG,
     ))
+    .insert(ScrollArea)
     .with_children(|detail| {
         spawn_preview_header(detail, preview_title, icons);
         detail
@@ -279,6 +254,8 @@ fn spawn_preview_header(detail: &mut ChildSpawnerCommands, title: String, icons:
             Node {
                 width: Val::Percent(100.0),
                 min_height: Val::Px(48.0),
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: Val::Px(6.0),
                 padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
                 column_gap: Val::Px(8.0),
                 align_items: AlignItems::Center,
@@ -288,34 +265,45 @@ fn spawn_preview_header(detail: &mut ChildSpawnerCommands, title: String, icons:
             BackgroundColor(LIST_BG),
         ))
         .with_children(|header| {
-            header.spawn((
-                text(title, 14.0, HEADING_COLOR),
-                TextLayout::no_wrap(),
-                SaveListPreviewTitle,
-                Node {
+            header
+                .spawn(Node {
                     flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_width: Val::Px(0.0),
+                    flex_basis: Val::Px(120.0),
+                    min_width: Val::ZERO,
                     overflow: Overflow::clip(),
                     ..default()
-                },
-            ));
-            spawn_text_action(
-                header,
-                SaveListAction::EditSelectedPuzzle,
-                Val::Auto,
-                ButtonKind::Standard,
-            );
-            spawn_icon_action(
-                header,
-                SaveListAction::RenameSelectedPuzzle,
-                icons.edit.clone(),
-            );
-            spawn_icon_action(
-                header,
-                SaveListAction::DeleteSelectedPuzzle,
-                icons.delete.clone(),
-            );
+                })
+                .with_child((
+                    text(title, 14.0, HEADING_COLOR),
+                    TextLayout::no_wrap(),
+                    SaveListPreviewTitle,
+                ));
+            header
+                .spawn(Node {
+                    column_gap: Val::Px(8.0),
+                    row_gap: Val::Px(4.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    max_width: Val::Percent(100.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|actions| {
+                    spawn_text_action(
+                        actions,
+                        SaveListAction::EditSelectedPuzzle,
+                        ButtonKind::Standard,
+                    );
+                    spawn_icon_action(
+                        actions,
+                        SaveListAction::RenameSelectedPuzzle,
+                        icons.edit.clone(),
+                    );
+                    spawn_icon_action(
+                        actions,
+                        SaveListAction::DeleteSelectedPuzzle,
+                        icons.delete.clone(),
+                    );
+                });
         });
 }
 
@@ -327,7 +315,7 @@ fn spawn_solution_strip(detail: &mut ChildSpawnerCommands, heading: String, icon
                 width: Val::Percent(100.0),
                 height: Val::Px(270.0),
                 max_height: Val::Vh(40.0),
-                min_height: Val::ZERO,
+                min_height: Val::Px(170.0),
                 flex_shrink: 1.0,
                 overflow: Overflow::clip(),
                 padding: UiRect::all(Val::Px(12.0)),
@@ -424,53 +412,33 @@ fn spawn_footer(panel: &mut ChildSpawnerCommands) {
     panel
         .spawn(Node {
             width: Val::Percent(100.0),
-            height: Val::Px(40.0),
+            min_height: Val::Px(40.0),
+            flex_wrap: FlexWrap::Wrap,
+            row_gap: Val::Px(6.0),
             flex_shrink: 0.0,
             column_gap: Val::Px(12.0),
             align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
             ..default()
         })
         .with_children(|footer| {
-            spawn_text_action(
-                footer,
-                SaveListAction::Back,
-                Val::Px(120.0),
-                ButtonKind::Standard,
-            );
-            footer.spawn((
-                Node {
-                    flex_grow: 1.0,
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
-            spawn_text_action(
-                footer,
-                SaveListAction::StartGame,
-                Val::Px(300.0),
-                ButtonKind::Positive,
-            );
+            spawn_text_action(footer, SaveListAction::Back, ButtonKind::Standard);
+            spawn_text_action(footer, SaveListAction::StartGame, ButtonKind::Positive);
         });
 }
 
 /// 操作按钮由公共状态样式管理；宽度未指定时按文案自适应。
-fn spawn_text_action(
-    parent: &mut ChildSpawnerCommands,
-    action: SaveListAction,
-    width: Val,
-    kind: ButtonKind,
-) {
+fn spawn_text_action(parent: &mut ChildSpawnerCommands, action: SaveListAction, kind: ButtonKind) {
     let elastic = matches!(action, SaveListAction::NewPuzzle | SaveListAction::NewFree);
     parent
         .spawn((
             text_button(
                 Node {
-                    width,
                     height: Val::Px(default_button_size(30.0)),
                     flex_grow: if elastic { 1.0 } else { 0.0 },
-                    flex_basis: if elastic { Val::Px(0.0) } else { Val::Auto },
+                    flex_basis: if elastic { Val::Px(145.0) } else { Val::Auto },
+                    max_width: Val::Percent(100.0),
                     flex_shrink: 0.0,
-                    min_width: Val::Px(if elastic { 130.0 } else { 0.0 }),
                     ..default()
                 },
                 raised_border(),
@@ -480,7 +448,10 @@ fn spawn_text_action(
             action,
         ))
         .with_children(|button| {
-            button.spawn(text("", if elastic { 12.0 } else { 13.0 }, Color::BLACK));
+            button.spawn((
+                text("", if elastic { 12.0 } else { 13.0 }, Color::BLACK),
+                TextLayout::no_wrap(),
+            ));
         });
 }
 

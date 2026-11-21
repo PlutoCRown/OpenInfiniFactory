@@ -1,3 +1,4 @@
+use crate::game::blocks::BlockData;
 use crate::game::simulation::motion::{BlockMotion, BlockMotionKind, PusherMotion};
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::grid_to_world;
@@ -84,12 +85,8 @@ impl From<BlockMotion> for BlockAnimation {
 
 #[derive(Component)]
 pub struct AnimatedBlock {
-    from_translation: Vec3,
-    to_translation: Vec3,
-    from_rotation: Quat,
-    to_rotation: Quat,
-    from_scale: Vec3,
-    to_scale: Vec3,
+    from: Transform,
+    to: Transform,
     kind: BlockAnimationKind,
     elapsed: f32,
     timing: AnimationTiming,
@@ -247,22 +244,50 @@ impl AnimatedPusher {
     }
 }
 
+/// 按模型和平台约定计算指定格子的静态姿态，也是运动的端点。
+pub(crate) fn block_pose(
+    data: BlockData,
+    pos: IVec3,
+    facing: Facing,
+    connected_material: bool,
+) -> Transform {
+    let rotates = connected_material
+        || data.kind.is_directional()
+        || data
+            .kind
+            .material_props()
+            .is_some_and(|props| props.is_stamp);
+    let mut pose = Transform::from_translation(grid_to_world(pos));
+    if rotates {
+        pose.rotation = Quat::from_rotation_y(facing.yaw());
+    }
+    #[cfg(target_os = "android")]
+    if data.kind.is_system_block() {
+        pose.scale *= crate::game::world::rendering::depth_bias::SYSTEM_SHELL_SCALE;
+    }
+    pose
+}
+
+/// 方块动画持有两端姿态，供生成、复用和逐帧更新取样。
 impl AnimatedBlock {
-    pub fn new(animation: BlockAnimation, timing: AnimationTiming) -> Self {
+    /// 建立带已有进度和模型朝向的动画。
+    pub(crate) fn new(
+        animation: BlockAnimation,
+        timing: AnimationTiming,
+        pose: impl Fn(IVec3, Facing) -> Transform,
+    ) -> Self {
+        let mut from = pose(animation.from_pos, animation.from_facing);
+        let to = pose(animation.to_pos, animation.to_facing);
+        if matches!(animation.kind, BlockAnimationKind::SpawnScale) {
+            from.scale = Vec3::ZERO;
+        }
         let timing = AnimationTiming {
             duration: animation.duration.unwrap_or(timing.duration),
             easing: timing.easing,
         };
         Self {
-            from_translation: grid_to_world(animation.from_pos),
-            to_translation: grid_to_world(animation.to_pos),
-            from_rotation: Quat::from_rotation_y(animation.from_facing.yaw()),
-            to_rotation: Quat::from_rotation_y(animation.to_facing.yaw()),
-            from_scale: match animation.kind {
-                BlockAnimationKind::Move | BlockAnimationKind::Rotate { .. } => Vec3::ONE,
-                BlockAnimationKind::SpawnScale => Vec3::ZERO,
-            },
-            to_scale: Vec3::ONE,
+            from,
+            to,
             kind: animation.kind,
             elapsed: animation.progress.unwrap_or(0.0).clamp(0.0, 1.0) * timing.duration,
             timing,
@@ -280,10 +305,10 @@ impl AnimatedBlock {
         }
         match (self.kind, other.kind) {
             (BlockAnimationKind::Move, BlockAnimationKind::Move) => {
-                self.to_translation - self.from_translation
-                    == other.to_translation - other.from_translation
-                    && self.from_rotation == self.to_rotation
-                    && other.from_rotation == other.to_rotation
+                self.to.translation - self.from.translation
+                    == other.to.translation - other.from.translation
+                    && self.from.rotation == self.to.rotation
+                    && other.from.rotation == other.to.rotation
             }
             (
                 BlockAnimationKind::Rotate {
@@ -299,13 +324,30 @@ impl AnimatedBlock {
         }
     }
 
-    // 动画起始 Transform，用于复用实体时对齐到 from
-    pub fn start_transform(&self) -> Transform {
+    /// 在指定时刻计算缓动插值的进度。
+    fn fraction(&self, elapsed: f32) -> f32 {
+        let t = (elapsed / self.timing.duration.max(f32::EPSILON)).clamp(0.0, 1.0);
+        match self.timing.easing {
+            AnimationEasing::Linear => t,
+            AnimationEasing::SmoothStep => t * t * (3.0 - 2.0 * t),
+        }
+    }
+
+    /// 取样当前姿态，到达终点时使用精确格子坐标。
+    pub(crate) fn transform(&self) -> Transform {
+        let t = self.fraction(self.elapsed);
+        if self.elapsed >= self.timing.duration {
+            return self.to;
+        }
         Transform {
-            translation: self.from_translation,
-            rotation: self.from_rotation,
-            scale: self.from_scale,
-            ..Default::default()
+            translation: match self.kind {
+                BlockAnimationKind::Rotate { pivot, clockwise } => {
+                    rotate_world_pos_y(self.from.translation, pivot, clockwise, t)
+                }
+                _ => self.from.translation.lerp(self.to.translation, t),
+            },
+            rotation: self.from.rotation.slerp(self.to.rotation, t),
+            scale: self.from.scale.lerp(self.to.scale, t),
         }
     }
 
@@ -314,20 +356,14 @@ impl AnimatedBlock {
         if !matches!(self.kind, BlockAnimationKind::Move) {
             return None;
         }
-        let duration = self.timing.duration.max(f32::EPSILON);
-        let ease = |elapsed: f32| {
-            let t = (elapsed / duration).clamp(0.0, 1.0);
-            match self.timing.easing {
-                AnimationEasing::Linear => t,
-                AnimationEasing::SmoothStep => t * t * (3.0 - 2.0 * t),
-            }
-        };
         let from = self
-            .from_translation
-            .lerp(self.to_translation, ease(self.elapsed));
-        let to = self
-            .from_translation
-            .lerp(self.to_translation, ease(self.elapsed + delta_seconds));
+            .from
+            .translation
+            .lerp(self.to.translation, self.fraction(self.elapsed));
+        let to = self.from.translation.lerp(
+            self.to.translation,
+            self.fraction(self.elapsed + delta_seconds),
+        );
         Some(to - from)
     }
 }
@@ -444,26 +480,8 @@ pub fn animate_blocks(
 ) {
     for (entity, mut transform, mut animation) in &mut blocks {
         animation.elapsed += time.delta_secs();
-        let t = (animation.elapsed / animation.timing.duration.max(f32::EPSILON)).clamp(0.0, 1.0);
-        let eased = match animation.timing.easing {
-            AnimationEasing::Linear => t,
-            AnimationEasing::SmoothStep => t * t * (3.0 - 2.0 * t),
-        };
-        transform.translation = match animation.kind {
-            BlockAnimationKind::Rotate { pivot, clockwise } => {
-                rotate_world_pos_y(animation.from_translation, pivot, clockwise, eased)
-            }
-            _ => animation
-                .from_translation
-                .lerp(animation.to_translation, eased),
-        };
-        transform.rotation = animation.from_rotation.slerp(animation.to_rotation, eased);
-        transform.scale = animation.from_scale.lerp(animation.to_scale, eased);
-
-        if t >= 1.0 {
-            transform.translation = animation.to_translation;
-            transform.rotation = animation.to_rotation;
-            transform.scale = animation.to_scale;
+        *transform = animation.transform();
+        if animation.elapsed >= animation.timing.duration {
             commands.entity(entity).remove::<AnimatedBlock>();
         }
     }
@@ -656,4 +674,61 @@ pub fn rotate_world_pos_y(from: Vec3, pivot: IVec3, clockwise: bool, t: f32) -> 
     } * t;
     let rotation = Quat::from_rotation_y(angle);
     pivot + rotation.mul_vec3(rel)
+}
+
+/// 从半途创建或逐帧走到同一进度，都应得到同一条运动轨迹。
+#[test]
+fn block_pose_matches_resumed_motion_at_each_phase() {
+    use crate::game::blocks::BlockKind;
+    let data = BlockData::new(BlockKind::Conveyor, Facing::North);
+    let timing = AnimationTiming::edit();
+    for kind in [
+        BlockAnimationKind::Move,
+        BlockAnimationKind::Rotate {
+            pivot: IVec3::ZERO,
+            clockwise: true,
+        },
+        BlockAnimationKind::SpawnScale,
+    ] {
+        let motion = BlockAnimation {
+            block_id: data.id,
+            from_pos: IVec3::X,
+            to_pos: IVec3::Z,
+            from_facing: Facing::North,
+            to_facing: Facing::East,
+            kind,
+            duration: None,
+            progress: None,
+        };
+        let model_pose = |pos, facing| block_pose(data, pos, facing, false);
+        let mut running = AnimatedBlock::new(motion, timing, model_pose);
+        for progress in [0., 0.5, 1.] {
+            let resumed = AnimatedBlock::new(
+                BlockAnimation {
+                    progress: Some(progress),
+                    ..motion
+                },
+                timing,
+                model_pose,
+            );
+            running.elapsed = timing.duration * progress;
+            let pose = resumed.transform();
+            assert_eq!(pose, running.transform());
+            let expected = match kind {
+                BlockAnimationKind::Rotate { pivot, clockwise } => {
+                    rotate_world_pos_y(grid_to_world(IVec3::X), pivot, clockwise, progress)
+                }
+                _ => grid_to_world(IVec3::X).lerp(grid_to_world(IVec3::Z), progress),
+            };
+            assert!(pose.translation.abs_diff_eq(expected, 1e-5));
+            assert_eq!(
+                pose.scale,
+                if matches!(kind, BlockAnimationKind::SpawnScale) {
+                    Vec3::splat(progress)
+                } else {
+                    Vec3::ONE
+                }
+            );
+        }
+    }
 }

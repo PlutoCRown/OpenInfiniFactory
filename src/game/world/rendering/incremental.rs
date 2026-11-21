@@ -5,13 +5,13 @@ use crate::game::blocks::BlockPresent;
 use crate::game::blocks::{BlockData, BlockKind};
 use crate::game::simulation::core::PresentationPhase;
 use crate::game::world::animation::{
-    AnimatedBlock, AnimationTiming, BlockAnimation, PusherAnimation,
+    AnimatedBlock, AnimationTiming, BlockAnimation, PusherAnimation, block_pose,
 };
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::rendering::{
     BlockEntity, BlockEntityLayer, PortalFlashQueue, WorldRenderAssets, signal_neighbor_offsets,
     spawn_acceptance_sparks, spawn_break_debris, spawn_laser_beams, spawn_weld_bursts,
-    spawn_weld_sparks, spawn_world_block_entity, sync_scene_chunks_for_positions,
+    spawn_weld_sparks, sync_scene_chunks_for_positions,
 };
 use oif_sim::simulation::core::TurnOutput;
 
@@ -19,6 +19,7 @@ use crate::game::world::rendering::connected_texture::queue_material_tiles;
 
 use super::entity_index::BlockEntityIndex;
 use super::scene_render::SceneRenderMut;
+use super::spawn::{SpawnBlockOpts, WorldRenderPhase, spawn_block_model};
 
 pub fn block_data_at(world: &WorldBlocks, pos: IVec3) -> Option<BlockData> {
     world
@@ -141,34 +142,6 @@ fn despawn_scene_at(commands: &mut Commands, index: &mut BlockEntityIndex, pos: 
     if let Some(entity) = index.remove_scene(pos) {
         commands.entity(entity).despawn();
     }
-}
-
-fn spawn_and_index(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    index: &mut BlockEntityIndex,
-    world: &WorldBlocks,
-    assets: &WorldRenderAssets,
-    pos: IVec3,
-    data: BlockData,
-    animation: Option<BlockAnimation>,
-    pusher_animation: Option<PusherAnimation>,
-    timing: AnimationTiming,
-    powered_wire: bool,
-) {
-    spawn_world_block_entity(
-        commands,
-        meshes,
-        index,
-        assets,
-        world,
-        pos,
-        data,
-        animation,
-        pusher_animation,
-        timing,
-        powered_wire,
-    );
 }
 
 // 无连接件的工厂/材料实例可原地保留，避免对向移动时未动方块被刷新闪烁
@@ -412,17 +385,16 @@ fn collect_scene_mesh_dirty(
 }
 
 /// 刷新指定格的实体（场景 chunk 由调用方按 collect_scene_mesh_dirty 同步）
-pub fn refresh_positions(
+fn refresh_positions(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     index: &mut BlockEntityIndex,
     world: &WorldBlocks,
     assets: &WorldRenderAssets,
-    powered_wires: &HashSet<IVec3>,
+    phase: WorldRenderPhase,
     positions: &HashSet<IVec3>,
     skip: &HashSet<IVec3>,
     pusher_animations: &HashMap<IVec3, PusherAnimation>,
-    timing: AnimationTiming,
     edit_animations: &HashMap<IVec3, BlockAnimation>,
 ) {
     for &pos in positions {
@@ -445,29 +417,35 @@ pub fn refresh_positions(
                     pusher_anim.is_some_and(|anim| anim.from_extension != anim.to_extension);
                 if !(same_instance && can_preserve_animatable(data) && !pusher_anim_dirty) {
                     despawn_animatable_at(commands, index, pos);
-                    spawn_and_index(
+                    spawn_block_model(
                         commands,
                         meshes,
-                        index,
-                        world,
                         assets,
+                        world,
                         pos,
                         data,
-                        edit_animations
-                            .get(&pos)
-                            .copied()
-                            .filter(|a| a.block_id == data.id),
-                        pusher_anim,
-                        timing,
-                        powered_wires.contains(&pos),
+                        SpawnBlockOpts {
+                            animation: edit_animations
+                                .get(&pos)
+                                .copied()
+                                .filter(|a| a.block_id == data.id),
+                            pusher_animation: pusher_anim,
+                            ..phase.options(assets, index, pos, data)
+                        },
                     );
                 }
             }
             Some(data) => {
                 despawn_animatable_at(commands, index, pos);
                 despawn_scene_at(commands, index, pos);
-                spawn_and_index(
-                    commands, meshes, index, world, assets, pos, data, None, None, timing, false,
+                spawn_block_model(
+                    commands,
+                    meshes,
+                    assets,
+                    world,
+                    pos,
+                    data,
+                    phase.options(assets, index, pos, data),
                 );
             }
             None => {
@@ -480,21 +458,20 @@ pub fn refresh_positions(
         match world.system_blocks().get(&pos).copied() {
             Some(data) => {
                 if index.get_system(pos).is_none() {
-                    spawn_and_index(
+                    spawn_block_model(
                         commands,
                         meshes,
-                        index,
-                        world,
                         assets,
+                        world,
                         pos,
                         data,
-                        edit_animations
-                            .get(&pos)
-                            .copied()
-                            .filter(|a| a.block_id == data.id),
-                        None,
-                        timing,
-                        false,
+                        SpawnBlockOpts {
+                            animation: edit_animations
+                                .get(&pos)
+                                .copied()
+                                .filter(|a| a.block_id == data.id),
+                            ..phase.options(assets, index, pos, data)
+                        },
                     );
                 }
             }
@@ -505,16 +482,15 @@ pub fn refresh_positions(
     }
 }
 
-pub fn apply_structure_animations(
+fn apply_structure_animations(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     index: &mut BlockEntityIndex,
     world: &WorldBlocks,
     assets: &WorldRenderAssets,
-    powered_wires: &HashSet<IVec3>,
+    phase: WorldRenderPhase,
     animations: &HashMap<IVec3, BlockAnimation>,
     pusher_animations: &HashMap<IVec3, PusherAnimation>,
-    timing: AnimationTiming,
     paint_changed_ids: &HashSet<crate::game::blocks::BlockId>,
     // 本回合已传到出口的源口 → 方块 id（仍要播进入源口的移动动画）
     teleported_from: &HashMap<IVec3, crate::game::blocks::BlockId>,
@@ -599,8 +575,12 @@ pub fn apply_structure_animations(
                 BlockEntityLayer::Animatable,
                 entity,
             );
-            let animated = AnimatedBlock::new(animation, timing);
-            let start = animated.start_transform();
+            let connected_material =
+                data.kind.is_material() && assets.connected_texture(data.kind).is_some();
+            let animated = AnimatedBlock::new(animation, phase.timing(), |pos, facing| {
+                block_pose(data, pos, facing, connected_material)
+            });
+            let start = animated.transform();
             // try_insert：若同队列里已被销毁，只跳过，不 panic
             commands.entity(entity).try_insert((
                 BlockEntity {
@@ -633,18 +613,18 @@ pub fn apply_structure_animations(
                 index.unbind_animatable_pos(pos);
             }
         }
-        spawn_and_index(
+        spawn_block_model(
             commands,
             meshes,
-            index,
-            world,
             assets,
+            world,
             pos,
             data,
-            Some(animation),
-            pusher_anim,
-            timing,
-            powered_wires.contains(&pos),
+            SpawnBlockOpts {
+                animation: Some(animation),
+                pusher_animation: pusher_anim,
+                ..phase.options(assets, index, pos, data)
+            },
         );
     }
     handled
@@ -695,11 +675,10 @@ pub(crate) fn refresh_animated_edit(
         index,
         world,
         assets,
-        &HashSet::new(),
+        WorldRenderPhase::Editing,
         &refresh,
         &HashSet::new(),
         &HashMap::new(),
-        AnimationTiming::edit(),
         animations,
     );
     if assets.has_connected_materials() {
@@ -735,7 +714,10 @@ pub fn apply_turn_output(
     let mut mark = render_start;
     let elapsed_ms = |from: bevy::platform::time::Instant| from.elapsed().as_secs_f64() * 1000.0;
 
-    let timing = AnimationTiming::simulation(animation_duration);
+    let phase = WorldRenderPhase::Simulating {
+        timing: AnimationTiming::simulation(animation_duration),
+        powered_wires: &output.powered_wires,
+    };
     // DTO → 放映动画：时长只在放映时按当前倍速填写
     let animations: HashMap<_, BlockAnimation> = output
         .animations
@@ -771,10 +753,9 @@ pub fn apply_turn_output(
         index,
         after,
         assets,
-        &output.powered_wires,
+        phase,
         &animations,
         &pusher_animations,
-        timing,
         &paint_changed_ids,
         &teleported_from,
     );
@@ -861,11 +842,10 @@ pub fn apply_turn_output(
         index,
         after,
         assets,
-        &output.powered_wires,
+        phase,
         &refresh,
         &skip,
         &pusher_animations,
-        timing,
         &HashMap::new(),
     );
     stats.render_refresh_ms = elapsed_ms(mark);
@@ -887,26 +867,31 @@ pub fn apply_turn_output(
         if deferred_exit_ids.contains(&data.id) {
             continue;
         }
-        spawn_and_index(
+        spawn_block_model(
             commands,
             meshes,
-            index,
-            after,
             assets,
+            after,
             pos,
             *data,
-            None,
-            pusher_animations.get(&pos).copied(),
-            timing,
-            output.powered_wires.contains(&pos),
+            SpawnBlockOpts {
+                pusher_animation: pusher_animations.get(&pos).copied(),
+                ..phase.options(assets, index, pos, *data)
+            },
         );
     }
     for (&pos, data) in after.system_blocks() {
         if index.get_system(pos).is_some() {
             continue;
         }
-        spawn_and_index(
-            commands, meshes, index, after, assets, pos, *data, None, None, timing, false,
+        spawn_block_model(
+            commands,
+            meshes,
+            assets,
+            after,
+            pos,
+            *data,
+            phase.options(assets, index, pos, *data),
         );
     }
     stats.render_fill_ms = elapsed_ms(mark);

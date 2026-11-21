@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use bevy::prelude::IVec3;
+use bevy::prelude::{DetectChangesMut, IVec3};
 
 use crate::game::edit_history::{
     EditHistory, apply_block_settings_with_history, apply_teleport_pair_with_history,
@@ -8,10 +8,7 @@ use crate::game::edit_history::{
 use crate::game::session::EditableWorldParams;
 use crate::game::world::grid::WorldBlocks;
 
-pub fn refresh_world_after_edit(world: &mut EditableWorldParams, pos: IVec3) {
-    refresh_world_after_edit_many(world, HashSet::from([pos]));
-}
-
+/// 清除旧运动状态并重建实际发生变化的格子。
 pub fn refresh_world_after_edit_many(world: &mut EditableWorldParams, changed: HashSet<IVec3>) {
     world.movement_history.clear();
     world.pusher_state.clear();
@@ -24,9 +21,18 @@ pub fn apply_block_settings_edit(
     world: &mut EditableWorldParams,
     pos: IVec3,
     apply: impl FnOnce(&mut WorldBlocks),
-) {
-    apply_block_settings_with_history(history, &mut world.world, pos, apply);
-    refresh_world_after_edit(world, pos);
+) -> bool {
+    let changed = apply_block_settings_with_history(
+        history,
+        world.world.bypass_change_detection(),
+        pos,
+        apply,
+    );
+    if changed {
+        world.world.set_changed();
+        refresh_world_after_edit_many(world, HashSet::from([pos]));
+    }
+    changed
 }
 
 /// 写入传送门配对、记入历史，并刷新相关格渲染
@@ -35,17 +41,19 @@ pub fn apply_teleport_pair_edit(
     world: &mut EditableWorldParams,
     pos: IVec3,
     partner: Option<IVec3>,
-) {
-    let mut changed = HashSet::from([pos]);
-    if let Some(old) = world.world.teleport_settings(pos).pair {
-        changed.insert(old);
+    name: Option<String>,
+) -> bool {
+    let changed = apply_teleport_pair_with_history(
+        history,
+        world.world.bypass_change_detection(),
+        pos,
+        partner,
+        name,
+    );
+    if changed.is_empty() {
+        return false;
     }
-    if let Some(new) = partner {
-        changed.insert(new);
-        if let Some(previous) = world.world.teleport_settings(new).pair {
-            changed.insert(previous);
-        }
-    }
-    apply_teleport_pair_with_history(history, &mut world.world, pos, partner);
+    world.world.set_changed();
     refresh_world_after_edit_many(world, changed);
+    true
 }

@@ -112,10 +112,3 @@ pub fn input_from_buttons(
     }
     key_from_input(keys).map(ConfigInput::Key)
 }
-
-fn key_from_input_code(key_code: KeyCode) -> Option<ConfigKey> {
-    CONFIG_KEYS
-        .iter()
-        .copied()
-        .find(|key| key.key_code() == key_code)
-}

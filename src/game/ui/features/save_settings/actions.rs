@@ -3,14 +3,12 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui_widgets::ValueChange;
 
+use super::view::{MAX_LIGHT_INTENSITY, SaveSettingsLightSlider, SaveSettingsNumberField};
 use crate::game::player::controller::{FlyCamera, capture_player_save};
 use crate::game::state::SolutionState;
 use crate::game::ui::core::host::{UiAction, UiInstanceId};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
-use crate::game::ui::screens::{
-    MAX_LIGHT_INTENSITY, SaveSettingsLightSlider, SaveSettingsNumberField,
-};
 use crate::game::ui::types::{HOTBAR_SLOTS, InventoryItems};
 use crate::shared::i18n::I18n;
 use crate::shared::save::{

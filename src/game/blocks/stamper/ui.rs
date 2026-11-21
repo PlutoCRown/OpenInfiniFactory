@@ -42,7 +42,7 @@ impl BlockUi for StamperBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     crate::game::ui::components::spawn_panel(
         root,
-        PanelOptions::new(420.0, "stamper.title").closable(),
+        PanelOptions::new(Val::Auto, "stamper.title").closable(),
         UiPanelBinding(UiPanelId::Stamper),
         |panel| {
             spawn_color_select_row(panel, StamperAction::ToggleStamp);
@@ -98,7 +98,7 @@ fn on_click(
     };
 
     let mut settings = world.world.stamper_settings(pos);
-    let changed = match action {
+    match action {
         StamperAction::ToggleStamp => {
             open_dropdown.toggle(UiPanelId::Stamper, color_slot_ui::COLOR_SLOT);
             return;
@@ -106,14 +106,12 @@ fn on_click(
         StamperAction::SetStamp(stamp) => {
             settings.stamp = stamp;
             open_dropdown.close();
-            true
         }
-    };
+    }
 
-    if changed {
-        apply_block_settings_edit(edit_history.as_mut(), &mut world, pos, |blocks| {
-            blocks.set_stamper_settings(pos, settings);
-        });
+    if apply_block_settings_edit(edit_history.as_mut(), &mut world, pos, |blocks| {
+        blocks.set_stamper_settings(pos, settings);
+    }) {
         solution_state.dirty = true;
     }
 }

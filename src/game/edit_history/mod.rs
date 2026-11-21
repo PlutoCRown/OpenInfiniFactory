@@ -4,20 +4,18 @@ mod patch;
 pub use input::edit_history_input;
 pub use patch::{
     FacePanelDelta, WorldPatch, build_cell_patch, build_relocate_patch, build_rotation_patch,
-    build_settings_patch, capture_cell, capture_welds_for_ids, weld_diff,
+    capture_cell, capture_welds_for_ids, weld_diff,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use bevy::prelude::*;
 
 use crate::game::state::{SelectionSnapshot, SelectionState};
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::{BlockSettings, WorldBlocks};
+use crate::game::world::grid::WorldBlocks;
 
-use patch::CellSnapshot;
-
-use patch::SettingsDelta;
+use patch::{CellSnapshot, SettingsDelta};
 
 const MAX_UNDO: usize = 128;
 
@@ -87,24 +85,7 @@ impl EditHistory {
                 _ => return,
             }
         }
-        self.undo.push(EditCommand { patch, selection });
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-    }
-
-    /// 仅记录设置变更
-    pub fn record_settings(
-        &mut self,
-        pos: IVec3,
-        before: Option<BlockSettings>,
-        after: Option<BlockSettings>,
-    ) {
-        if before == after {
-            return;
-        }
-        self.record(build_settings_patch(pos, before, after));
+        self.push_command(EditCommand { patch, selection });
     }
 
     /// 旋转前准备：必要时冲刷其它格的待合并旋转
@@ -145,7 +126,10 @@ impl EditHistory {
         if let Some(patch) =
             build_rotation_patch(pending.pos, pending.original, pending.current_facing)
         {
-            self.push_without_flush(patch);
+            self.push_command(EditCommand {
+                patch,
+                selection: None,
+            });
         }
     }
 
@@ -153,42 +137,35 @@ impl EditHistory {
         &mut self,
         world: &mut WorldBlocks,
         selection: &mut SelectionState,
-    ) -> Option<WorldPatch> {
+    ) -> Option<&WorldPatch> {
         self.flush_pending_rotation();
         let command = self.undo.pop()?;
-        let patch = command.patch.clone();
-        patch.apply_inverse(world);
+        command.patch.apply_inverse(world);
         if let Some((before, _)) = &command.selection {
             before.apply_to(selection);
         }
         self.redo.push(command);
-        Some(patch)
+        self.redo.last().map(|command| &command.patch)
     }
 
     pub fn redo(
         &mut self,
         world: &mut WorldBlocks,
         selection: &mut SelectionState,
-    ) -> Option<WorldPatch> {
+    ) -> Option<&WorldPatch> {
         self.flush_pending_rotation();
         let command = self.redo.pop()?;
-        let patch = command.patch.clone();
-        patch.apply_forward(world);
+        command.patch.apply_forward(world);
         if let Some((_, after)) = &command.selection {
             after.apply_to(selection);
         }
         self.undo.push(command);
-        Some(patch)
+        self.undo.last().map(|command| &command.patch)
     }
 
-    fn push_without_flush(&mut self, patch: WorldPatch) {
-        if patch.is_empty() {
-            return;
-        }
-        self.undo.push(EditCommand {
-            patch,
-            selection: None,
-        });
+    /// 追加已确认有变化的命令，限制历史长度并丢弃重做分支。
+    fn push_command(&mut self, command: EditCommand) {
+        self.undo.push(command);
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
@@ -202,11 +179,18 @@ pub fn apply_block_settings_with_history(
     world: &mut WorldBlocks,
     pos: IVec3,
     apply: impl FnOnce(&mut WorldBlocks),
-) {
+) -> bool {
     let before = world.block_settings().get(&pos).cloned();
     apply(world);
     let after = world.block_settings().get(&pos).cloned();
-    history.record_settings(pos, before, after);
+    if before == after {
+        return false;
+    }
+    history.record(WorldPatch {
+        settings: vec![SettingsDelta { pos, before, after }],
+        ..default()
+    });
+    true
 }
 
 /// 传送门配对可能改动多个格子的设置
@@ -215,37 +199,71 @@ pub fn apply_teleport_pair_with_history(
     world: &mut WorldBlocks,
     pos: IVec3,
     partner: Option<IVec3>,
-) {
-    let old_pair = world.teleport_settings(pos).pair;
-    let mut affected = HashSet::from([pos]);
-    if let Some(old) = old_pair {
-        affected.insert(old);
+    name: Option<String>,
+) -> HashSet<IVec3> {
+    let mut next = world.teleport_settings(pos);
+    next.pair = partner;
+    if let Some(name) = name {
+        next.name = name;
     }
-    if let Some(new) = partner {
-        affected.insert(new);
-        if let Some(previous) = world.teleport_settings(new).pair {
-            affected.insert(previous);
-        }
-    }
-    let before: HashMap<IVec3, Option<BlockSettings>> = affected
-        .iter()
-        .map(|p| (*p, world.block_settings().get(p).cloned()))
-        .collect();
-    world.set_teleport_pair(pos, partner);
-    let settings: Vec<SettingsDelta> = before
+    let settings: Vec<_> = world
+        .edit_teleport(pos, next)
         .into_iter()
-        .map(|(p, b)| SettingsDelta {
-            pos: p,
-            before: b,
-            after: world.block_settings().get(&p).cloned(),
+        .map(|(pos, before)| SettingsDelta {
+            pos,
+            before,
+            after: world.block_settings().get(&pos).cloned(),
         })
-        .filter(|delta| delta.before != delta.after)
         .collect();
+    let changed = settings.iter().map(|delta| delta.pos).collect();
     if settings.is_empty() {
-        return;
+        return changed;
     }
     history.record(WorldPatch {
         settings,
         ..Default::default()
     });
+    changed
+}
+
+/// 选区操作保留自己的撤销记录，传送门只报告实际改动的端点。
+#[test]
+fn selection_and_teleport_history_report_world_changes() {
+    use crate::game::blocks::{BlockData, BlockKind};
+    let mut history = EditHistory::default();
+    let mut world = WorldBlocks::default();
+    let mut selection = SelectionState {
+        first_corner: Some(IVec3::X),
+        ..default()
+    };
+    history.record_with_selection(
+        default(),
+        default(),
+        SelectionSnapshot::from_state(&selection),
+    );
+    assert!(history.undo(&mut world, &mut selection).unwrap().is_empty());
+    assert!(!selection.is_active());
+    assert!(history.redo(&mut world, &mut selection).unwrap().is_empty());
+    assert_eq!(selection.first_corner, Some(IVec3::X));
+    let [a, b, c, d] = [IVec3::ZERO, IVec3::X, IVec3::Y, IVec3::Z];
+    for pos in [a, b, c, d] {
+        world.insert(pos, BlockData::new(BlockKind::Teleport, Facing::North));
+    }
+    for (p, q) in [(a, b), (c, d)] {
+        apply_teleport_pair_with_history(&mut history, &mut world, p, Some(q), None);
+    }
+    assert_eq!(
+        apply_teleport_pair_with_history(&mut history, &mut world, a, Some(c), None),
+        HashSet::from([a, b, c, d])
+    );
+    assert!(
+        apply_teleport_pair_with_history(&mut history, &mut world, a, Some(c), None).is_empty()
+    );
+    history.undo(&mut world, &mut selection);
+    assert_eq!(world.teleport_partner(a), Some(b));
+    assert_eq!(world.teleport_partner(c), Some(d));
+    history.redo(&mut world, &mut selection);
+    assert_eq!(world.teleport_partner(a), Some(c));
+    assert_eq!(world.teleport_partner(b), None);
+    assert_eq!(world.teleport_partner(d), None);
 }

@@ -1,6 +1,5 @@
 //! 虚拟遥感布局编辑界面
 
-use bevy::ecs::system::SystemState;
 use bevy::picking::pointer::PointerButton;
 use bevy::picking::prelude::{PointerDrag, PointerPress, PointerRelease};
 use bevy::prelude::*;
@@ -9,11 +8,9 @@ use bevy::window::PrimaryWindow;
 use crate::game::ui::components::{
     BUTTON_BORDER_X, auto_width_button, localized_text, raised_border, ui_logical_bounds,
 };
-use crate::game::ui::core::confirm_dialog::{
-    ConfirmDialogState, ConfirmExtraButton, ConfirmProps, ConfirmResult, PendingConfirmHandler,
-};
-use crate::game::ui::core::host::{PlayingUiRootEntity, UiHost, UiRootEntity};
-use crate::game::ui::core::text_prompt::TextPromptState;
+use crate::game::ui::core::confirm_dialog::{ConfirmExtraButton, ConfirmProps, ConfirmResult};
+use crate::game::ui::core::host::{PlayingUiRootEntity, UiRootEntity};
+
 use crate::shared::config::{
     GameConfig, VirtualControlAnchor, VirtualControlId, VirtualControlsLayout, save_config,
 };
@@ -414,43 +411,6 @@ fn save_draft_to_config(world: &mut World) {
     save_config(&config);
 }
 
-fn open_layout_confirm(
-    world: &mut World,
-    props: ConfirmProps,
-    on_complete: impl FnOnce(ConfirmResult, &mut World) + Send + 'static,
-) {
-    let root = world
-        .get_resource::<PlayingUiRootEntity>()
-        .map(|root| root.0)
-        .or_else(|| world.get_resource::<UiRootEntity>().map(|root| root.0));
-    let mut state = SystemState::<(
-        ResMut<UiHost>,
-        ResMut<crate::game::ui::core::UiNavigation>,
-        ResMut<ConfirmDialogState>,
-        ResMut<TextPromptState>,
-        NonSendMut<PendingConfirmHandler>,
-        Commands,
-    )>::new(world);
-    {
-        let Ok((mut host, mut navigation, mut dialog, mut prompt, mut pending, mut commands)) =
-            state.get_mut(world)
-        else {
-            return;
-        };
-        host.open_confirm_then(
-            &mut commands,
-            root,
-            &mut navigation,
-            props,
-            &mut dialog,
-            &mut prompt,
-            &mut pending,
-            on_complete,
-        );
-    }
-    state.apply(world);
-}
-
 fn scale_to_percent(scale: f32) -> f32 {
     ((scale - SCALE_MIN) / (SCALE_MAX - SCALE_MIN) * 100.0).clamp(0.0, 100.0)
 }
@@ -494,15 +454,17 @@ pub fn on_editor_control_press(
                     tag: EXTRA_DISCARD,
                 }),
             };
-            open_layout_confirm(world, props, |result, world| match result {
-                ConfirmResult::Confirmed => {
-                    save_draft_to_config(world);
-                    exit_virtual_layout_editor(world);
+            crate::game::ui::ui.open_confirm_then(&mut world.commands(), props, |result, world| {
+                match result {
+                    ConfirmResult::Confirmed => {
+                        save_draft_to_config(world);
+                        exit_virtual_layout_editor(world);
+                    }
+                    ConfirmResult::Extra(EXTRA_DISCARD) => {
+                        exit_virtual_layout_editor(world);
+                    }
+                    _ => {}
                 }
-                ConfirmResult::Extra(EXTRA_DISCARD) => {
-                    exit_virtual_layout_editor(world);
-                }
-                _ => {}
             });
         });
         return;
@@ -525,7 +487,7 @@ pub fn on_editor_control_press(
                 cancel_text: i18n.t("button.cancel").to_owned(),
                 extra: None,
             };
-            open_layout_confirm(world, props, |result, world| {
+            crate::game::ui::ui.open_confirm_then(&mut world.commands(), props, |result, world| {
                 if !matches!(result, ConfirmResult::Confirmed) {
                     return;
                 }

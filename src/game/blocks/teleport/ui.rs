@@ -7,7 +7,9 @@ use super::prompt::open_teleport_rename_prompt;
 
 use crate::game::block_editing::BlockPanelDropdownDeps;
 use crate::game::block_editing::OpenBlockPanelDropdown;
-use crate::game::block_editing::widgets::{spawn_text_dropdown_toggle, sync_dropdown_overlay};
+use crate::game::block_editing::widgets::{
+    spawn_property_row, spawn_text_dropdown_toggle, sync_dropdown_overlay,
+};
 use crate::game::block_editing::world_refresh::apply_teleport_pair_edit;
 use crate::game::blocks::panels::BlockPanelHooks;
 use crate::game::blocks::traits::BlockUi;
@@ -16,9 +18,8 @@ use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
 use crate::game::ui::access::ui_icons;
 use crate::game::ui::components::{
-    BUTTON_BG, PanelOptions, button_border, default_button_size, default_font_size, localized_text,
-    menu_button, raised_border, spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text,
-    transparent_node,
+    BUTTON_BG, PanelOptions, button_border, default_button_size, default_font_size, menu_button,
+    raised_border, spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text,
 };
 use crate::game::ui::core::DropdownSurface;
 use crate::game::ui::core::runtime::UiNavigation;
@@ -28,9 +29,6 @@ use crate::game::ui::types::{UiActionLabel, UiPanelBinding};
 use crate::game::world::grid::WorldBlocks;
 
 const PAIR_SLOT: u8 = 0;
-
-#[derive(Resource, Default)]
-struct PendingTeleportRename(Option<IVec3>);
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeleportAction {
@@ -66,14 +64,14 @@ impl BlockUi for TeleportBlock {
 pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
     spawn_ui_panel(
         root,
-        PanelOptions::new(460.0, "teleport.title").closable(),
+        PanelOptions::new(Val::Auto, "teleport.title").closable(),
         UiPanelBinding(UiPanelId::Teleport),
         |panel| {
-            spawn_row(panel, "panel.name", |row| {
+            spawn_property_row(panel, "panel.name", (), |row| {
                 row.spawn((text("", 18.0, Color::WHITE), TeleportNameText));
                 spawn_rename_icon_button(row);
             });
-            spawn_row(panel, "panel.pair", |row| {
+            spawn_property_row(panel, "panel.pair", (), |row| {
                 spawn_text_dropdown_toggle(row, TeleportAction::TogglePair, TeleportPairLabel);
             });
         },
@@ -111,18 +109,12 @@ pub fn spawn_overlays(root: &mut ChildSpawnerCommands) {
 }
 
 pub fn register(app: &mut App) {
-    app.init_resource::<PendingTeleportRename>()
-        .add_observer(on_click)
-        .add_systems(
-            Update,
-            (
-                update_panel,
-                update_dropdowns,
-                process_teleport_rename_prompt,
-            )
-                .chain()
-                .in_set(BlockPanelSystems),
-        );
+    app.add_observer(on_click).add_systems(
+        Update,
+        (update_panel, update_dropdowns)
+            .chain()
+            .in_set(BlockPanelSystems),
+    );
 }
 
 inventory::submit! {
@@ -132,56 +124,6 @@ inventory::submit! {
         spawn_overlays: spawn_overlays,
         register: register,
     }
-}
-
-pub fn dispatch_teleport_action(
-    action: TeleportAction,
-    pos: IVec3,
-    _ui_navigation: &UiNavigation,
-    world: &mut EditableWorldParams,
-    solution_state: &mut SolutionState,
-    open_dropdown: &mut OpenBlockPanelDropdown,
-    edit_history: &mut EditHistory,
-) {
-    match action {
-        TeleportAction::StartRename => {
-            debug_assert!(false, "rename is handled via text prompt");
-        }
-        TeleportAction::TogglePair => {
-            open_dropdown.toggle(UiPanelId::Teleport, PAIR_SLOT);
-        }
-        TeleportAction::SetPair(pair) => {
-            apply_teleport_pair_edit(edit_history, world, pos, pair);
-            open_dropdown.close();
-            solution_state.dirty = true;
-        }
-    }
-}
-
-fn spawn_row(
-    panel: &mut ChildSpawnerCommands,
-    label_key: &'static str,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(default_button_size(40.0)),
-            display: Display::Flex,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(10.0),
-            ..default()
-        }))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
-                Node {
-                    width: Val::Px(110.0),
-                    ..default()
-                },
-            ));
-            controls(row);
-        });
 }
 
 /// 名字后的编辑图标按钮
@@ -214,7 +156,7 @@ fn on_click(
     mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
-    mut pending_rename: ResMut<PendingTeleportRename>,
+    locale: Res<crate::shared::i18n::I18n>,
     mut solution_state: ResMut<SolutionState>,
     mut edit_history: ResMut<EditHistory>,
     mut world: EditableWorldParams,
@@ -233,39 +175,19 @@ fn on_click(
     let Some(pos) = ui_navigation.active_block_pos() else {
         return;
     };
-    if action == TeleportAction::StartRename {
-        pending_rename.0 = Some(pos);
-        return;
+    match action {
+        TeleportAction::StartRename => {
+            let name = world.world.teleport_settings(pos).name;
+            open_teleport_rename_prompt(&locale, &mut world.commands, pos, name);
+        }
+        TeleportAction::TogglePair => open_dropdown.toggle(UiPanelId::Teleport, PAIR_SLOT),
+        TeleportAction::SetPair(partner) => {
+            if apply_teleport_pair_edit(&mut edit_history, &mut world, pos, partner, None) {
+                solution_state.dirty = true;
+            }
+            open_dropdown.close();
+        }
     }
-    dispatch_teleport_action(
-        action,
-        pos,
-        &ui_navigation,
-        &mut world,
-        &mut solution_state,
-        &mut open_dropdown,
-        &mut edit_history,
-    );
-}
-
-fn process_teleport_rename_prompt(
-    mut commands: Commands,
-    locale: Res<crate::shared::i18n::I18n>,
-    mut pending_rename: ResMut<PendingTeleportRename>,
-    world: Res<WorldBlocks>,
-) {
-    let Some(pos) = pending_rename.0.take() else {
-        return;
-    };
-    if !world.system_blocks().contains_key(&pos) {
-        return;
-    }
-    open_teleport_rename_prompt(
-        &locale,
-        &mut commands,
-        pos,
-        world.teleport_settings(pos).name,
-    );
 }
 
 fn update_panel(
@@ -433,7 +355,9 @@ mod tests {
         for pos in [IVec3::ZERO, IVec3::X] {
             world.insert(pos, BlockData::new(BlockKind::Teleport, Facing::North));
         }
-        world.set_teleport_pair(IVec3::ZERO, Some(IVec3::X));
+        let mut settings = world.teleport_settings(IVec3::ZERO);
+        settings.pair = Some(IVec3::X);
+        world.edit_teleport(IVec3::ZERO, settings);
         let name = world.teleport_settings(IVec3::X).name;
         let mut app = App::new();
         app.insert_resource(world)

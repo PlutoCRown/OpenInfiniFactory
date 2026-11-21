@@ -148,8 +148,6 @@ impl Command for UiRequest {
                 let touch_enabled = world
                     .resource::<crate::shared::touch_profile::TouchProfile>()
                     .enabled;
-                let (panel_w, panel_h) =
-                    panel_size(world, crate::game::ui::screens::settings_panel_size);
                 let mut state = SystemState::<(UiHostCommands, Commands)>::new(world);
                 let (mut host, mut commands) = state.get_mut(world).expect("settings host params");
                 host.mount_panel(
@@ -157,7 +155,6 @@ impl Command for UiRequest {
                     root,
                     PanelMount {
                         panel: UiPanelId::Settings,
-                        instance: None,
                         replaces: |panel| panel.is_settings(),
                     },
                     |navigation| navigation.open(UiPanelId::Settings, context),
@@ -166,8 +163,6 @@ impl Command for UiRequest {
                             &locale,
                             parent,
                             &settings,
-                            panel_w,
-                            panel_h,
                             touch_enabled,
                         )
                     },
@@ -184,7 +179,6 @@ impl Command for UiRequest {
                     root,
                     PanelMount {
                         panel,
-                        instance: None,
                         replaces: |panel| !panel.is_settings(),
                     },
                     |navigation| navigation.open_block(panel, pos),
@@ -219,22 +213,6 @@ impl Command for UiRequest {
             }
         }
     }
-}
-
-/// 根据当前窗口和 UI 缩放解析面板尺寸。
-pub(crate) fn panel_size(
-    world: &mut World,
-    resolve: fn(f32, f32, f32) -> (f32, f32),
-) -> (f32, f32) {
-    use bevy::window::PrimaryWindow;
-    let scale = world.resource::<UiScale>().0.max(0.01);
-    let (width, height) = world
-        .query_filtered::<&Window, With<PrimaryWindow>>()
-        .iter(world)
-        .next()
-        .map(|window| (window.width(), window.height()))
-        .unwrap_or((1280.0, 720.0));
-    resolve(width, height, scale)
 }
 
 /// UI 挂载与模态请求入口。

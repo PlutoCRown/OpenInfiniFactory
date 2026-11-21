@@ -452,35 +452,39 @@ mod tests {
                       world: Res<WorldBlocks>,
                       assets: Res<WorldRenderAssets>,
                       mut index: ResMut<BlockEntityIndex>| {
-                    let left_entity = super::super::spawn_block_with_animation(
+                    let left_data = world.blocks()[&left];
+                    let left_entity = super::super::spawn::spawn_block_model(
                         &mut commands,
                         &mut meshes,
                         &assets,
                         &world,
                         left,
-                        world.blocks()[&left],
-                        None,
-                        &mut index,
+                        left_data,
+                        super::super::spawn::WorldRenderPhase::Editing
+                            .options(&assets, &mut index, left, left_data),
                     );
                     let right_data = world.blocks()[&right];
-                    let right_entity = super::super::spawn_block_with_animation(
+                    let right_entity = super::super::spawn::spawn_block_model(
                         &mut commands,
                         &mut meshes,
                         &assets,
                         &world,
                         right,
                         right_data,
-                        Some(BlockAnimation {
-                            block_id: right_data.id,
-                            from_pos: right + IVec3::X,
-                            to_pos: right,
-                            from_facing: Facing::North,
-                            to_facing: Facing::North,
-                            kind: BlockAnimationKind::Move,
-                            duration: None,
-                            progress: None,
-                        }),
-                        &mut index,
+                        super::super::SpawnBlockOpts {
+                            animation: Some(BlockAnimation {
+                                block_id: right_data.id,
+                                from_pos: right + IVec3::X,
+                                to_pos: right,
+                                from_facing: Facing::North,
+                                to_facing: Facing::North,
+                                kind: BlockAnimationKind::Move,
+                                duration: None,
+                                progress: None,
+                            }),
+                            ..super::super::spawn::WorldRenderPhase::Editing
+                                .options(&assets, &mut index, right, right_data)
+                        },
                     );
                     queue_material_tiles(&mut commands, [right]);
                     (left_entity, right_entity)
@@ -502,12 +506,12 @@ mod tests {
 
         // 同一个结构的两块材料一起平移时，保持拼在一起。
         for (pos, entity) in [(left, left_entity), (right, right_entity)] {
-            let id = app.world().resource::<WorldBlocks>().blocks()[&pos].id;
+            let data = app.world().resource::<WorldBlocks>().blocks()[&pos];
             app.world_mut()
                 .entity_mut(entity)
                 .insert(AnimatedBlock::new(
                     BlockAnimation {
-                        block_id: id,
+                        block_id: data.id,
                         from_pos: pos - IVec3::Z,
                         to_pos: pos,
                         from_facing: Facing::North,
@@ -517,6 +521,9 @@ mod tests {
                         progress: None,
                     },
                     AnimationTiming::edit(),
+                    |pos, facing| {
+                        crate::game::world::animation::block_pose(data, pos, facing, true)
+                    },
                 ));
         }
         app.world_mut()

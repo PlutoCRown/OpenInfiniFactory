@@ -3,9 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::components::BlockEntity;
 use super::scene_chunks::{SceneChunkMeshes, clear_scene_chunks, rebuild_all_scene_chunks};
-use super::spawn::{
-    SpawnBlockOpts, SpawnMode, block_render_material, spawn_block, spawn_block_model,
-};
+use super::spawn::{SpawnBlockOpts, WorldRenderPhase, spawn_block_model};
 use crate::game::world::animation::{AnimationTiming, BlockAnimation, PusherAnimation};
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::render_assets::WorldRenderAssets;
@@ -21,14 +19,21 @@ pub fn rebuild_world(
     scene_chunks: &mut SceneChunkMeshes,
 ) {
     index.clear();
-    for (pos, data) in world.blocks() {
-        if data.kind.is_scene() {
-            continue;
-        }
-        spawn_block(commands, meshes, assets, world, *pos, *data, index);
-    }
-    for (pos, data) in world.system_blocks() {
-        spawn_block(commands, meshes, assets, world, *pos, *data, index);
+    for (&pos, &data) in world
+        .blocks()
+        .iter()
+        .filter(|(_, data)| !data.kind.is_scene())
+        .chain(world.system_blocks())
+    {
+        spawn_block_model(
+            commands,
+            meshes,
+            assets,
+            world,
+            pos,
+            data,
+            WorldRenderPhase::Editing.options(assets, index, pos, data),
+        );
     }
     rebuild_all_scene_chunks(commands, meshes, world, assets, scene_chunks);
 }
@@ -62,47 +67,34 @@ pub fn rebuild_world_with_runtime_animations(
     scene_chunks: &mut SceneChunkMeshes,
 ) {
     index.clear();
-    for (pos, data) in world.blocks() {
-        if data.kind.is_scene() {
-            continue;
-        }
-        let material = block_render_material(assets, *data, powered_wires.contains(pos));
+    let phase = WorldRenderPhase::Simulating {
+        powered_wires,
+        timing,
+    };
+    for (&pos, &data) in world
+        .blocks()
+        .iter()
+        .filter(|(_, data)| !data.kind.is_scene())
+        .chain(world.system_blocks())
+    {
         spawn_block_model(
             commands,
             meshes,
             assets,
             world,
-            *pos,
-            *data,
+            pos,
+            data,
             SpawnBlockOpts {
-                material,
-                animation: animations.get(pos).copied(),
-                pusher_animation: pusher_animations.get(pos).copied(),
-                timing,
-                mode: SpawnMode::World {
-                    index,
-                    show_generator_preview: false,
+                animation: animations
+                    .get(&pos)
+                    .copied()
+                    .filter(|a| a.block_id == data.id),
+                pusher_animation: if data.kind.is_system_layer() {
+                    None
+                } else {
+                    pusher_animations.get(&pos).copied()
                 },
-            },
-        );
-    }
-    for (pos, data) in world.system_blocks() {
-        spawn_block_model(
-            commands,
-            meshes,
-            assets,
-            world,
-            *pos,
-            *data,
-            SpawnBlockOpts {
-                material: assets.block_material(data.kind),
-                animation: animations.get(pos).copied(),
-                pusher_animation: None,
-                timing,
-                mode: SpawnMode::World {
-                    index,
-                    show_generator_preview: false,
-                },
+                ..phase.options(assets, index, pos, data)
             },
         );
     }

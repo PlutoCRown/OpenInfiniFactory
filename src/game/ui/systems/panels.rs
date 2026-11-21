@@ -452,7 +452,7 @@ fn panel_layer_z(layer: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::ui::components::{panel_bundle, panel_title_bar, panel_title_label};
+    use crate::game::ui::components::{panel_bundle_auto, panel_title_bar, panel_title_label};
     use crate::game::ui::core::UiPanelContext;
     use crate::shared::i18n::{I18n, Language};
     use bevy::asset::{AssetApp, AssetPlugin};
@@ -574,11 +574,12 @@ mod tests {
         let panel = app
             .world_mut()
             .spawn((
-                panel_bundle(200.0),
+                panel_bundle_auto(),
                 UiPanelBinding(UiPanelId::Settings),
                 ChildOf(host),
             ))
             .id();
+        app.world_mut().get_mut::<Node>(panel).unwrap().width = Val::Px(200.0);
         if flow {
             app.world_mut().entity_mut(panel).insert(PanelFlowLayout);
         }
@@ -655,6 +656,168 @@ mod tests {
                 assert!(
                     (bounds(&app, host).center() - bounds(&app, panel).center()).length() < 1.1
                 );
+            }
+        }
+    }
+
+    /// 用同一台正交相机改变布局视口，等文字度量和变换传播完成。
+    fn resize_viewport(app: &mut App, width: u32, height: u32, scale: f32) {
+        let size = UVec2::new(width, height);
+        let world = app.world_mut();
+        let (mut camera, mut target) = world
+            .query::<(&mut Camera, &mut RenderTarget)>()
+            .single_mut(world)
+            .unwrap();
+        camera.computed.target_info.as_mut().unwrap().physical_size = size;
+        camera.viewport.as_mut().unwrap().physical_size = size;
+        *target = RenderTarget::None { size };
+        world.resource_mut::<UiScale>().0 = scale;
+        for _ in 0..4 {
+            app.update();
+        }
+    }
+
+    /// 中英文长按钮在宽屏同排，调整同一窗口和 UI 比例后整颗按钮换行。
+    #[test]
+    fn modal_buttons_fit_after_resize_and_scale() {
+        use crate::game::ui::core::confirm_dialog::*;
+        let (mut app, host, _, _, _) = panel_test_app(1.0, false);
+        let root = app.world().get::<ChildOf>(host).unwrap().parent();
+        app.world_mut().entity_mut(host).despawn();
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/fonts/MiSansVF.ttf"
+        ))
+        .unwrap();
+        let font = app
+            .world_mut()
+            .resource_mut::<Assets<Font>>()
+            .add(Font::from_bytes(bytes));
+        app.insert_resource(crate::game::ui::systems::UiFont(font))
+            .init_resource::<ConfirmDialogState>()
+            .add_message::<crate::game::ui::core::host::UiAction>()
+            .add_observer(emit_confirm_dialog_actions)
+            .add_systems(
+                Update,
+                (update_confirm_dialog_ui, crate::game::ui::apply_ui_font),
+            );
+        app.world_mut()
+            .resource_mut::<UiNavigation>()
+            .open_modal(crate::game::ui::core::UiModal::Confirm);
+        {
+            let _scope = crate::game::ui::access::enter_ui_world(app.world());
+            app.world_mut()
+                .commands()
+                .entity(root)
+                .with_children(|root| {
+                    spawn_confirm_dialog(root, crate::game::ui::core::host::UiInstanceId::SETTINGS);
+                });
+            app.world_mut().flush();
+        }
+        for labels in [
+            [
+                "Save the current solution",
+                "Leave without saving",
+                "Return to the game",
+            ],
+            [
+                "保存当前关卡的方案",
+                "放弃本次修改并退出",
+                "返回游戏继续编辑",
+            ],
+        ] {
+            app.world_mut()
+                .resource_mut::<ConfirmDialogState>()
+                .reset_for_open(ConfirmProps {
+                    title: "OpenInfiniFactory".into(),
+                    message: "…".into(),
+                    confirm_text: labels[0].into(),
+                    cancel_text: labels[1].into(),
+                    extra: Some(ConfirmExtraButton {
+                        text: labels[2].into(),
+                        tag: 1,
+                    }),
+                });
+            for (width, height, scale, same_row) in [
+                (1440, 900, 1.0, true),
+                (680, 390, 1.5, false),
+                (1440, 900, 1.0, true),
+            ] {
+                resize_viewport(&mut app, width, height, scale);
+                let world = app.world_mut();
+                let bounds: Vec<_> = world
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ConfirmButtonId>>()
+                    .iter(world)
+                    .map(|(n, t)| ui_logical_bounds(n, t))
+                    .collect();
+                let (node, transform) = world
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<PanelVisibility>>()
+                    .single(world)
+                    .unwrap();
+                let panel = ui_logical_bounds(node, transform);
+                for button in &bounds {
+                    assert!(
+                        panel.contains(button.min) && panel.contains(button.max),
+                        "{panel:?} {button:?}"
+                    );
+                }
+                assert_eq!(bounds.len(), 3);
+                let capacity = width as f32 / scale;
+                for (i, b) in bounds.iter().enumerate() {
+                    assert!(
+                        b.width() > 40.
+                            && b.height() > 20.
+                            && b.min.x >= -1.
+                            && b.max.x <= capacity + 1.,
+                        "{labels:?} {capacity} {bounds:?}"
+                    );
+                    for other in &bounds[i + 1..] {
+                        assert!(b.intersect(*other).is_empty());
+                    }
+                }
+                assert_eq!(
+                    bounds
+                        .iter()
+                        .all(|b| (b.min.y - bounds[0].min.y).abs() < 1.),
+                    same_row,
+                    "{labels:?} {capacity} {bounds:?}"
+                );
+                let hits: Vec<_> = world
+                    .query::<(&ConfirmButtonId, &UiGlobalTransform)>()
+                    .iter(world)
+                    .map(|(id, t)| (*id, t.translation.trunc()))
+                    .collect();
+                for (expected, position) in hits {
+                    for action in [
+                        PointerAction::Move { delta: Vec2::ZERO },
+                        PointerAction::Press(PointerButton::Primary),
+                        PointerAction::Release(PointerButton::Primary),
+                    ] {
+                        app.world_mut().write_message(PointerInput::new(
+                            PointerId::Mouse,
+                            Location {
+                                target: NormalizedRenderTarget::None { width, height },
+                                position,
+                            },
+                            action,
+                        ));
+                        app.update();
+                    }
+                    let actions: Vec<_> = app
+                        .world_mut()
+                        .resource_mut::<Messages<crate::game::ui::core::host::UiAction>>()
+                        .drain()
+                        .collect();
+                    assert_eq!(
+                        actions.len(),
+                        1,
+                        "{width} {height} {position:?} {expected:?}"
+                    );
+                    assert_eq!(
+                        actions[0].kind,
+                        crate::game::ui::core::host::UiActionKind::ConfirmDialog(expected)
+                    );
+                }
             }
         }
     }

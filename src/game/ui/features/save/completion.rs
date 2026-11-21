@@ -112,7 +112,7 @@ pub(super) fn check_level_completion(
             BackgroundColor(Color::NONE),
         ))
         .with_child((
-            panel_bundle_auto(560.0),
+            panel_bundle_auto(),
             CompletionDialog {
                 slot: slot.clone(),
                 epoch: simulation.epoch().clone(),
@@ -204,6 +204,10 @@ pub(super) fn sync_dialog(
                 panel.spawn(panel_content()).with_children(|content| {
                     content.spawn((
                         text(message, 15.0, STATUS_TEXT),
+                        Node {
+                            max_width: Val::Px(520.0),
+                            ..default()
+                        },
                         TextLayout::justify(Justify::Center),
                     ));
                     content

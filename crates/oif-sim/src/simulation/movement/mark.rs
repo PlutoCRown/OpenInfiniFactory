@@ -472,6 +472,7 @@ fn mark_pusher_movement(
         PusherAnimationKind::Retract
     };
 
+    let actor = PusherActor { id, pos, animation };
     let head = pos + source;
     let structure_id = ctx.structures.id_at(pos)?;
     let lazy_anchored = ctx
@@ -482,7 +483,11 @@ fn mark_pusher_movement(
     // 体已 held：不可再发动其它 deform；仅当某动作组已成功时挂共轴动画
     if ctx.structures.held_blocks.contains(&id) || ctx.motion_held.contains(&pos) {
         if desired_extended {
-            for forward in [true, false] {
+            for (side, movement, claim) in [
+                (DeformSide::Front, offset, HeadClaim::Reserve),
+                (DeformSide::Rear, -offset, HeadClaim::Skip),
+            ] {
+                let forward = matches!(side, DeformSide::Front);
                 let Some((_, indices)) =
                     ctx.structures.deform_action_groups(ctx.world, pos, forward)
                 else {
@@ -492,16 +497,7 @@ fn mark_pusher_movement(
                     .iter()
                     .any(|idx| ctx.succeeded_deform.contains(&(structure_id, *idx)))
                 {
-                    return try_deform_action(
-                        ctx,
-                        pos,
-                        id,
-                        structure_id,
-                        forward,
-                        if forward { offset } else { -offset },
-                        animation,
-                        forward,
-                    );
+                    return try_deform_action(ctx, actor, structure_id, side, movement, claim);
                 }
             }
         }
@@ -519,15 +515,20 @@ fn mark_pusher_movement(
                     structure_id,
                     HashSet::from([pos]),
                     IVec3::ZERO,
-                    PusherActor { id, pos, animation },
+                    actor,
                     MovementMark::Push,
                 )
                 .with_source(id, pos),
             );
         }
-        if let Some(movement) =
-            try_deform_action(ctx, pos, id, structure_id, true, offset, animation, true)
-        {
+        if let Some(movement) = try_deform_action(
+            ctx,
+            actor,
+            structure_id,
+            DeformSide::Front,
+            offset,
+            HeadClaim::Reserve,
+        ) {
             return Some(movement);
         }
         // 正推无实体格且头前是外结构：整坨外推
@@ -586,7 +587,7 @@ fn mark_pusher_movement(
                                 ctx.structures.hold_nodes(node_ids);
                             }
                             if let StructureMove::Translate { actors, .. } = &mut movement {
-                                actors.push(PusherActor { id, pos, animation });
+                                actors.push(actor);
                             }
                             return Some(movement.with_source(id, pos));
                         }
@@ -599,7 +600,14 @@ fn mark_pusher_movement(
         }
         if PUSHER_REVERSE_ENABLED {
             // 正推失败后反推自身；仍走 Extend：到位后进入伸出并停住（避免每回合再退）
-            return try_deform_action(ctx, pos, id, structure_id, false, -offset, animation, false);
+            return try_deform_action(
+                ctx,
+                actor,
+                structure_id,
+                DeformSide::Rear,
+                -offset,
+                HeadClaim::Skip,
+            );
         }
         return None;
     }
@@ -607,9 +615,14 @@ fn mark_pusher_movement(
     // 收回：先释放头占格，粘头则拉回正推节点集
     ctx.claimed_heads.remove(&head);
     if bound_front {
-        if let Some(movement) =
-            try_deform_action(ctx, pos, id, structure_id, true, -offset, animation, false)
-        {
+        if let Some(movement) = try_deform_action(
+            ctx,
+            actor,
+            structure_id,
+            DeformSide::Front,
+            -offset,
+            HeadClaim::Skip,
+        ) {
             return Some(movement);
         }
     }
@@ -618,24 +631,37 @@ fn mark_pusher_movement(
             structure_id,
             HashSet::from([pos]),
             IVec3::ZERO,
-            PusherActor { id, pos, animation },
+            actor,
             MovementMark::Push,
         )
         .with_source(id, pos),
     )
 }
 
+/// 推杆变形时参与平移的结构侧。
+enum DeformSide {
+    Front,
+    Rear,
+}
+
+/// 当前动作是否要求独占杆头格。
+enum HeadClaim {
+    Reserve,
+    Skip,
+}
+
 /// 一次 deform：按节点数升序试候选；共轴已成功则只挂动画；节点撞 held 则试下一条
 fn try_deform_action(
     ctx: &mut SimMovementMarkCtx<'_>,
-    pos: IVec3,
-    id: BlockId,
+    actor: PusherActor,
     structure_id: StructureId,
-    forward: bool,
+    side: DeformSide,
     move_offset: IVec3,
-    animation: PusherAnimationKind,
-    claim_head: bool,
+    head: HeadClaim,
 ) -> Option<StructureMove> {
+    let PusherActor { pos, id, .. } = actor;
+    let forward = matches!(side, DeformSide::Front);
+    let claim_head = matches!(head, HeadClaim::Reserve);
     let group_indices: Vec<u32> = {
         let (_, indices) = ctx
             .structures
@@ -676,7 +702,7 @@ fn try_deform_action(
                     structure_id,
                     HashSet::from([pos]),
                     IVec3::ZERO,
-                    PusherActor { id, pos, animation },
+                    actor,
                     MovementMark::Push,
                 )
                 .with_source(id, pos),
@@ -766,7 +792,7 @@ fn try_deform_action(
                     structure_id,
                     HashSet::from([pos]),
                     IVec3::ZERO,
-                    PusherActor { id, pos, animation },
+                    actor,
                     MovementMark::Push,
                 )
                 .with_source(id, pos),
@@ -826,7 +852,7 @@ fn try_deform_action(
                 structure_id,
                 expanded,
                 move_offset,
-                PusherActor { id, pos, animation },
+                actor,
                 MovementMark::Push,
             )
             .with_source(id, pos),

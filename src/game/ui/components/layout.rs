@@ -29,17 +29,7 @@ pub fn window_to_ui(position: Vec2, ui_scale: &UiScale) -> Vec2 {
     position / ui_scale.0.max(0.01)
 }
 
-pub fn flex_row(height: f32, column_gap: f32) -> impl Bundle {
-    transparent_node(Node {
-        width: Val::Percent(100.0),
-        height: Val::Px(default_button_size(height)),
-        display: Display::Flex,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(column_gap),
-        ..default()
-    })
-}
-
+/// 按内容排布操作按钮，只有空间不足时才整体换行。
 pub fn flex_row_auto(min_height: f32, column_gap: f32) -> impl Bundle {
     transparent_node(Node {
         width: Val::Auto,
@@ -48,6 +38,7 @@ pub fn flex_row_auto(min_height: f32, column_gap: f32) -> impl Bundle {
         display: Display::Flex,
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::Wrap,
+        flex_shrink: 0.0,
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
         align_self: AlignSelf::Center,

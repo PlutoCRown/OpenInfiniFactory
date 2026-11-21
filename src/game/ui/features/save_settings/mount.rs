@@ -1,8 +1,7 @@
 //! 读取关卡设置草稿，挂载对应的面板。
 use super::SaveSettingsUiState;
 use crate::game::state::UiPanelId;
-use crate::game::ui::access::panel_size;
-use crate::game::ui::core::host::{PanelMount, UiHostCommands, UiInstanceId};
+use crate::game::ui::core::host::{PanelMount, UiHostCommands};
 use crate::game::ui::core::runtime::UiPanelContext;
 use crate::shared::save::read_save_settings;
 use bevy::{ecs::system::SystemState, prelude::*};
@@ -23,7 +22,6 @@ pub(crate) fn mount_save_settings(world: &mut World, root: Option<Entity>) {
     );
     let edit_mode = world.resource::<crate::game::state::SolutionState>().entry
         == crate::game::state::WorldEntryMode::EditPuzzle;
-    let (panel_w, panel_h) = panel_size(world, crate::game::ui::screens::save_settings_panel_size);
     {
         let mut state = world.resource_mut::<SaveSettingsUiState>();
         *state = SaveSettingsUiState {
@@ -35,12 +33,7 @@ pub(crate) fn mount_save_settings(world: &mut World, root: Option<Entity>) {
         };
     }
     let locale = world.resource::<crate::shared::i18n::I18n>().clone();
-    let view = crate::game::ui::screens::SaveSettingsSpawnCtx {
-        data,
-        edit_mode,
-        panel_w,
-        panel_h,
-    };
+    let view = super::view::SaveSettingsSpawnCtx { data, edit_mode };
     let mut state = SystemState::<(UiHostCommands, Commands)>::new(world);
     let (mut host, mut commands) = state.get_mut(world).expect("save settings host params");
     host.mount_panel(
@@ -48,11 +41,10 @@ pub(crate) fn mount_save_settings(world: &mut World, root: Option<Entity>) {
         root,
         PanelMount {
             panel: UiPanelId::Settings,
-            instance: Some(UiInstanceId::SAVE_SETTINGS),
             replaces: |panel| panel.is_settings(),
         },
         |navigation| navigation.open(UiPanelId::Settings, UiPanelContext::SaveSettingsFromPause),
-        |parent| crate::game::ui::screens::spawn_save_settings_panel(parent, &view, &locale),
+        |parent| super::view::spawn_save_settings_panel(parent, &view, &locale),
     );
     state.apply(world);
 }

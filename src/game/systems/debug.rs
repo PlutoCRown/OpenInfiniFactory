@@ -11,7 +11,7 @@ use crate::game::ui::core::host::PlayingUiRootEntity;
 use crate::game::ui::{PendingKeyBind, TextPromptState};
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::BlockEntity;
-use crate::shared::config::{ActionKeyName, GameConfig};
+use crate::shared::config::GameConfig;
 
 const DEBUG_PANEL_WIDTH: f32 = 430.0;
 const DEBUG_FONT_SIZE: f32 = 16.0;
@@ -85,7 +85,7 @@ pub fn toggle_debug(
         return;
     }
 
-    if keys.just_pressed(config.key(ActionKeyName::Debug).key_code()) {
+    if keys.just_pressed(config.key_bindings.debug.key_code()) {
         debug.enabled = !debug.enabled;
     }
 }
@@ -106,7 +106,7 @@ pub fn toggle_factory_activity_debug(
         return;
     }
 
-    if keys.just_pressed(config.key(ActionKeyName::DebugStructure).key_code()) {
+    if keys.just_pressed(config.key_bindings.debug_structure.key_code()) {
         debug.factory_activity = !debug.factory_activity;
     }
 }

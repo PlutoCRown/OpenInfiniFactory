@@ -1,13 +1,14 @@
 use bevy::ecs::system::SystemParam;
+use bevy::platform::cell::SyncCell;
 use bevy::prelude::*;
 
 use crate::game::state::UiPanelId;
 use crate::game::ui::core::confirm_dialog::{
-    ConfirmDialogState, ConfirmProps, ConfirmResult, PendingConfirmHandler, spawn_confirm_dialog,
+    ConfirmDialogState, ConfirmProps, ConfirmResult, spawn_confirm_dialog,
 };
 use crate::game::ui::core::runtime::{UiModal, UiNavigation};
 use crate::game::ui::core::text_prompt::{
-    PendingTextPromptHandler, TextPromptProps, TextPromptResult, TextPromptState, spawn_text_prompt,
+    TextPromptProps, TextPromptResult, TextPromptState, spawn_text_prompt,
 };
 #[derive(Resource, Clone, Copy)]
 pub struct UiRootEntity(pub Entity);
@@ -18,7 +19,8 @@ pub struct PlayingUiRootEntity(pub Entity);
 #[derive(Component)]
 pub struct UiHostMountRoot;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+/// 标记动作来自哪个面板或弹窗实例。
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct UiInstanceId(u64);
 
 impl UiInstanceId {
@@ -28,12 +30,6 @@ impl UiInstanceId {
     pub const SAVE_SETTINGS: Self = Self(u64::MAX - 3);
     pub const INVENTORY: Self = Self(u64::MAX - 4);
     pub const PAUSE_MENU: Self = Self(u64::MAX - 5);
-}
-
-#[derive(Clone)]
-pub enum ViewSpec {
-    Confirm(ConfirmProps),
-    TextPrompt(TextPromptProps),
 }
 
 #[derive(Clone, Debug, Eq, Message, PartialEq)]
@@ -49,31 +45,36 @@ pub enum UiActionKind {
     TextPromptCancel,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum MountedView {
-    Confirm {
-        entity: Option<Entity>,
-    },
-    TextPrompt {
-        entity: Option<Entity>,
-    },
-    Panel {
-        panel: UiPanelId,
-        entity: Option<Entity>,
-    },
+/// 已挂载面板的身份和实体。
+struct MountedPanel {
+    panel: UiPanelId,
+    entity: Option<Entity>,
+}
+
+/// 模态框实例独占的一次性完成回调。
+enum ModalHandler {
+    Confirm(SyncCell<Box<dyn FnOnce(ConfirmResult, &mut World) + Send>>),
+    TextPrompt(SyncCell<Box<dyn FnOnce(TextPromptResult, &mut World) + Send>>),
+}
+
+/// 一次挂载对应一个实例，替换时连同回调一起释放。
+struct MountedModal {
+    id: UiInstanceId,
+    entity: Option<Entity>,
+    handler: ModalHandler,
 }
 
 /// 面板挂载策略由功能层提供，宿主只保存实例和实体。
 pub struct PanelMount {
     pub panel: UiPanelId,
-    pub instance: Option<UiInstanceId>,
     pub replaces: fn(UiPanelId) -> bool,
 }
 
 #[derive(Resource, Default)]
 pub struct UiHost {
     next_instance: u64,
-    stack: Vec<(UiInstanceId, MountedView)>,
+    panels: Vec<MountedPanel>,
+    modal: Option<MountedModal>,
 }
 
 #[derive(SystemParam)]
@@ -82,8 +83,6 @@ pub(crate) struct UiHostCommands<'w> {
     pub navigation: ResMut<'w, UiNavigation>,
     pub confirm_dialog: ResMut<'w, ConfirmDialogState>,
     pub text_prompt: ResMut<'w, TextPromptState>,
-    pub confirm_pending: NonSendMut<'w, PendingConfirmHandler>,
-    pub text_prompt_pending: NonSendMut<'w, PendingTextPromptHandler>,
     pub playing_ui_root: Option<Res<'w, PlayingUiRootEntity>>,
     pub ui_root: Option<Res<'w, UiRootEntity>>,
 }
@@ -97,7 +96,7 @@ impl UiHostCommands<'_> {
         mount: PanelMount,
         navigate: impl FnOnce(&mut UiNavigation),
         build: impl FnOnce(&mut ChildSpawnerCommands),
-    ) -> UiInstanceId {
+    ) {
         self.host
             .mount_panel(commands, root, &mut self.navigation, mount, navigate, build)
     }
@@ -120,16 +119,15 @@ impl UiHostCommands<'_> {
         props: ConfirmProps,
         on_complete: impl FnOnce(ConfirmResult, &mut World) + Send + 'static,
     ) -> UiInstanceId {
-        let root = self.active_root();
-        self.host.open_confirm_then(
+        *self.text_prompt = Default::default();
+        self.confirm_dialog.reset_for_open(props);
+        self.navigation.open_modal(UiModal::Confirm);
+        let parent = self.active_root();
+        self.host.replace_modal(
             commands,
-            root,
-            &mut self.navigation,
-            props,
-            &mut self.confirm_dialog,
-            &mut self.text_prompt,
-            &mut self.confirm_pending,
-            on_complete,
+            parent,
+            spawn_confirm_dialog,
+            ModalHandler::Confirm(SyncCell::new(Box::new(on_complete))),
         )
     }
 
@@ -139,16 +137,15 @@ impl UiHostCommands<'_> {
         props: TextPromptProps,
         on_complete: impl FnOnce(TextPromptResult, &mut World) + Send + 'static,
     ) -> UiInstanceId {
-        let root = self.active_root();
-        self.host.open_text_prompt_then(
+        *self.confirm_dialog = Default::default();
+        self.text_prompt.reset_for_open(props);
+        self.navigation.open_modal(UiModal::TextPrompt);
+        let parent = self.active_root();
+        self.host.replace_modal(
             commands,
-            root,
-            &mut self.navigation,
-            props,
-            &mut self.confirm_dialog,
-            &mut self.text_prompt,
-            &mut self.text_prompt_pending,
-            on_complete,
+            parent,
+            spawn_text_prompt,
+            ModalHandler::TextPrompt(SyncCell::new(Box::new(on_complete))),
         )
     }
 }
@@ -163,20 +160,16 @@ impl UiHost {
         mount: PanelMount,
         navigate: impl FnOnce(&mut UiNavigation),
         build: impl FnOnce(&mut ChildSpawnerCommands),
-    ) -> UiInstanceId {
+    ) {
         let replaced: Vec<_> = self
-            .stack
+            .panels
             .iter()
-            .filter_map(|(_, view)| match view {
-                MountedView::Panel { panel, .. } if (mount.replaces)(*panel) => Some(*panel),
-                _ => None,
-            })
+            .filter_map(|view| (mount.replaces)(view.panel).then_some(view.panel))
             .collect();
         for panel in replaced {
             self.unmount_panel(panel, navigation, Some(commands));
         }
         navigate(navigation);
-        let id = mount.instance.unwrap_or_else(|| self.next_id());
         let entity = root.map(|root| {
             let container = commands
                 .spawn((
@@ -195,90 +188,44 @@ impl UiHost {
             commands.entity(root).add_child(container);
             container
         });
-        self.stack.push((
-            id,
-            MountedView::Panel {
-                panel: mount.panel,
-                entity,
-            },
-        ));
-        id
+        self.panels.push(MountedPanel {
+            panel: mount.panel,
+            entity,
+        });
     }
 
-    pub fn active_confirm_instance(&self) -> Option<UiInstanceId> {
-        self.stack.iter().rev().find_map(|(instance, view)| {
-            matches!(view, MountedView::Confirm { .. }).then_some(*instance)
-        })
-    }
-
+    /// 返回当前文本框身份，供输入事件标记来源。
     pub fn active_text_prompt_instance(&self) -> Option<UiInstanceId> {
-        self.stack.iter().rev().find_map(|(instance, view)| {
-            matches!(view, MountedView::TextPrompt { .. }).then_some(*instance)
-        })
+        self.modal
+            .as_ref()
+            .filter(|m| matches!(m.handler, ModalHandler::TextPrompt(_)))
+            .map(|m| m.id)
     }
 
-    pub fn has_instance(&self, id: UiInstanceId) -> bool {
-        matches!(
-            id,
-            UiInstanceId::START_MENU
-                | UiInstanceId::SAVE_LIST
-                | UiInstanceId::INVENTORY
-                | UiInstanceId::PAUSE_MENU
-        ) || self.stack.iter().any(|(instance, _)| *instance == id)
-    }
-
-    pub fn mount(
+    /// 销毁前一个模态实例，挂载新实体并保存它的回调。
+    fn replace_modal(
         &mut self,
         commands: &mut Commands,
         root: Option<Entity>,
-        navigation: &mut UiNavigation,
-        spec: ViewSpec,
-        confirm_dialog: &mut ConfirmDialogState,
-        text_prompt: &mut TextPromptState,
+        spawn: fn(&mut ChildSpawnerCommands, UiInstanceId) -> Entity,
+        handler: ModalHandler,
     ) -> UiInstanceId {
-        self.despawn_modals(commands);
+        if let Some(entity) = self.modal.take().and_then(|old| old.entity) {
+            commands.entity(entity).try_despawn();
+        }
         let id = self.next_id();
-        match spec {
-            ViewSpec::Confirm(props) => {
-                navigation.open_modal(UiModal::Confirm);
-                confirm_dialog.reset_for_open(props);
-                let entity = spawn_modal_child(commands, root, spawn_confirm_dialog);
-                self.push_modal(id, MountedView::Confirm { entity });
-            }
-            ViewSpec::TextPrompt(props) => {
-                navigation.open_modal(UiModal::TextPrompt);
-                text_prompt.reset_for_open(props);
-                let entity = spawn_modal_child(commands, root, spawn_text_prompt);
-                self.push_modal(id, MountedView::TextPrompt { entity });
-            }
+        let mut entity = None;
+        if let Some(root) = root {
+            commands
+                .entity(root)
+                .with_children(|parent| entity = Some(spawn(parent, id)));
         }
+        self.modal = Some(MountedModal {
+            id,
+            entity,
+            handler,
+        });
         id
-    }
-
-    pub fn unmount(
-        &mut self,
-        id: UiInstanceId,
-        runtime: &mut UiNavigation,
-        commands: Option<&mut Commands>,
-    ) {
-        let Some(index) = self.stack.iter().position(|(instance, _)| *instance == id) else {
-            return;
-        };
-        let (_, view) = self.stack.remove(index);
-        match view {
-            MountedView::Panel { panel, entity } => {
-                runtime.close_panel(panel);
-                if let (Some(commands), Some(entity)) = (commands, entity) {
-                    commands.entity(entity).despawn();
-                }
-            }
-            MountedView::Confirm { entity } | MountedView::TextPrompt { entity } => {
-                runtime.close_modal();
-                if let (Some(commands), Some(entity)) = (commands, entity) {
-                    commands.entity(entity).despawn();
-                }
-            }
-        }
     }
 
     pub fn unmount_panel(
@@ -288,15 +235,16 @@ impl UiHost {
         commands: Option<&mut Commands>,
     ) {
         if let Some(index) = self
-            .stack
+            .panels
             .iter()
-            .position(|(_, view)| matches!(view, MountedView::Panel { panel: mounted, .. } if *mounted == panel))
+            .position(|mounted| mounted.panel == panel)
         {
-            let (id, _) = self.stack[index];
-            self.unmount(id, runtime, commands);
-        } else {
-            runtime.close_panel(panel);
+            let mounted = self.panels.remove(index);
+            if let (Some(commands), Some(entity)) = (commands, mounted.entity) {
+                commands.entity(entity).despawn();
+            }
         }
+        runtime.close_panel(panel);
     }
 
     /// 卸掉所有已挂载面板（退出 Playing 时用，可不传 commands）
@@ -305,79 +253,12 @@ impl UiHost {
         runtime: &mut UiNavigation,
         mut commands: Option<&mut Commands>,
     ) {
-        let panels: Vec<UiPanelId> = self
-            .stack
-            .iter()
-            .filter_map(|(_, view)| match view {
-                MountedView::Panel { panel, .. } => Some(*panel),
-                _ => None,
-            })
-            .collect();
-        for panel in panels {
-            self.unmount_panel(panel, runtime, commands.as_deref_mut());
+        for mounted in self.panels.drain(..) {
+            if let (Some(commands), Some(entity)) = (commands.as_deref_mut(), mounted.entity) {
+                commands.entity(entity).despawn();
+            }
         }
         runtime.close_all_panels();
-    }
-
-    /// 按需挂载方块属性面板（含下拉 overlay）
-
-    pub fn dispatch_completions(
-        &mut self,
-        navigation: &mut UiNavigation,
-        confirm_dialog: &mut ConfirmDialogState,
-        confirm_pending: &mut PendingConfirmHandler,
-        text_prompt: &mut TextPromptState,
-        text_prompt_pending: &mut PendingTextPromptHandler,
-        commands: &mut Commands,
-    ) {
-        self.complete_confirm(navigation, confirm_dialog, confirm_pending, commands);
-        self.complete_text_prompt(navigation, text_prompt, text_prompt_pending, commands);
-    }
-
-    pub fn open_confirm_then(
-        &mut self,
-        commands: &mut Commands,
-        root: Option<Entity>,
-        navigation: &mut UiNavigation,
-        props: ConfirmProps,
-        confirm_dialog: &mut ConfirmDialogState,
-        text_prompt: &mut TextPromptState,
-        pending: &mut PendingConfirmHandler,
-        on_complete: impl FnOnce(ConfirmResult, &mut World) + Send + 'static,
-    ) -> UiInstanceId {
-        let id = self.mount(
-            commands,
-            root,
-            navigation,
-            ViewSpec::Confirm(props),
-            confirm_dialog,
-            text_prompt,
-        );
-        pending.handler = Some(Box::new(on_complete));
-        id
-    }
-
-    pub fn open_text_prompt_then(
-        &mut self,
-        commands: &mut Commands,
-        root: Option<Entity>,
-        navigation: &mut UiNavigation,
-        props: TextPromptProps,
-        confirm_dialog: &mut ConfirmDialogState,
-        text_prompt: &mut TextPromptState,
-        pending: &mut PendingTextPromptHandler,
-        on_complete: impl FnOnce(TextPromptResult, &mut World) + Send + 'static,
-    ) -> UiInstanceId {
-        let id = self.mount(
-            commands,
-            root,
-            navigation,
-            ViewSpec::TextPrompt(props),
-            confirm_dialog,
-            text_prompt,
-        );
-        pending.handler = Some(Box::new(on_complete));
-        id
     }
 
     fn next_id(&mut self) -> UiInstanceId {
@@ -385,131 +266,50 @@ impl UiHost {
         self.next_instance = self.next_instance.wrapping_add(1);
         id
     }
-
-    fn push_modal(&mut self, id: UiInstanceId, view: MountedView) {
-        self.stack.retain(|(_, mounted)| {
-            !matches!(
-                mounted,
-                MountedView::Confirm { .. } | MountedView::TextPrompt { .. }
-            )
-        });
-        self.stack.push((id, view));
-    }
-
-    fn despawn_modals(&mut self, commands: &mut Commands) {
-        let entities: Vec<Entity> = self
-            .stack
-            .iter()
-            .filter_map(|(_, view)| match view {
-                MountedView::Confirm { entity } | MountedView::TextPrompt { entity } => *entity,
-                _ => None,
-            })
-            .collect();
-        self.stack.retain(|(_, mounted)| {
-            !matches!(
-                mounted,
-                MountedView::Confirm { .. } | MountedView::TextPrompt { .. }
-            )
-        });
-        for entity in entities {
-            commands.entity(entity).despawn();
-        }
-    }
-
-    fn complete_confirm(
-        &mut self,
-        navigation: &mut UiNavigation,
-        confirm_dialog: &mut ConfirmDialogState,
-        pending: &mut PendingConfirmHandler,
-        commands: &mut Commands,
-    ) {
-        if pending.handler.is_none() {
-            return;
-        }
-        let Some(result) = confirm_dialog.take_result() else {
-            return;
-        };
-        let entity = self.stack.iter().find_map(|(_, view)| match view {
-            MountedView::Confirm { entity } => *entity,
-            _ => None,
-        });
-        self.stack
-            .retain(|(_, view)| !matches!(view, MountedView::Confirm { .. }));
-        navigation.close_modal();
-        if let Some(entity) = entity {
-            commands.entity(entity).despawn();
-        }
-        let Some(handler) = pending.handler.take() else {
-            return;
-        };
-        commands.queue(move |world: &mut World| {
-            handler(result, world);
-        });
-    }
-
-    fn complete_text_prompt(
-        &mut self,
-        navigation: &mut UiNavigation,
-        text_prompt: &mut TextPromptState,
-        pending: &mut PendingTextPromptHandler,
-        commands: &mut Commands,
-    ) {
-        if pending.handler.is_none() {
-            return;
-        }
-        let Some(result) = text_prompt.take_result() else {
-            return;
-        };
-        let entity = self.stack.iter().find_map(|(_, view)| match view {
-            MountedView::TextPrompt { entity } => *entity,
-            _ => None,
-        });
-        self.stack
-            .retain(|(_, view)| !matches!(view, MountedView::TextPrompt { .. }));
-        navigation.close_modal();
-        if let Some(entity) = entity {
-            commands.entity(entity).despawn();
-        }
-        let Some(handler) = pending.handler.take() else {
-            return;
-        };
-        commands.queue(move |world: &mut World| {
-            handler(result, world);
-        });
-    }
 }
 
-fn spawn_modal_child(
-    commands: &mut Commands,
-    root: Option<Entity>,
-    spawn: fn(&mut ChildSpawnerCommands) -> Entity,
-) -> Option<Entity> {
-    root.map(|root| {
-        let mut entity = None;
-        commands.entity(root).with_children(|root| {
-            entity = Some(spawn(root));
-        });
-        entity.unwrap_or(root)
-    })
-}
-
+/// 只派发当前模态框的结果，并在退出或替换导航后清理旧状态。
 pub fn dispatch_ui_host_completions(
     mut host: ResMut<UiHost>,
     mut navigation: ResMut<UiNavigation>,
-    mut confirm_dialog: ResMut<ConfirmDialogState>,
-    mut confirm_pending: NonSendMut<PendingConfirmHandler>,
-    mut text_prompt: ResMut<TextPromptState>,
-    mut text_prompt_pending: NonSendMut<PendingTextPromptHandler>,
+    mut confirm: ResMut<ConfirmDialogState>,
+    mut prompt: ResMut<TextPromptState>,
     mut commands: Commands,
 ) {
-    host.dispatch_completions(
-        &mut navigation,
-        &mut confirm_dialog,
-        &mut confirm_pending,
-        &mut text_prompt,
-        &mut text_prompt_pending,
-        &mut commands,
-    );
+    let Some(active) = host.modal.as_ref() else {
+        return;
+    };
+    let (page, open) = match active.handler {
+        ModalHandler::Confirm(_) => (UiModal::Confirm, confirm.is_open()),
+        ModalHandler::TextPrompt(_) => (UiModal::TextPrompt, prompt.is_open()),
+    };
+    let current = navigation.modal() == Some(page);
+    if current && open {
+        return;
+    }
+    let active = host.modal.take().unwrap();
+    if let Some(entity) = active.entity {
+        commands.entity(entity).try_despawn();
+    }
+    if current {
+        navigation.close_modal();
+        match active.handler {
+            ModalHandler::Confirm(handler) => {
+                if let Some(result) = confirm.take_result() {
+                    commands
+                        .queue(move |world: &mut World| SyncCell::to_inner(handler)(result, world));
+                }
+            }
+            ModalHandler::TextPrompt(handler) => {
+                if let Some(result) = prompt.take_result() {
+                    commands
+                        .queue(move |world: &mut World| SyncCell::to_inner(handler)(result, world));
+                }
+            }
+        }
+    }
+    *confirm = Default::default();
+    *prompt = Default::default();
 }
 
 pub fn dispatch_ui_action(
@@ -519,7 +319,7 @@ pub fn dispatch_ui_action(
     mut text_prompt: ResMut<TextPromptState>,
 ) {
     for action in actions.read() {
-        if !host.has_instance(action.instance) {
+        if host.modal.as_ref().map(|m| m.id) != Some(action.instance) {
             continue;
         }
         match &action.kind {
@@ -530,5 +330,97 @@ pub fn dispatch_ui_action(
             }
             UiActionKind::TextPromptCancel => text_prompt.cancel(),
         }
+    }
+}
+
+/// 确认框与文本框替换后，旧消息失效且当前回调最多执行一次。
+#[test]
+fn replaced_modal_ignores_queued_actions() {
+    use super::confirm_dialog::ConfirmButtonId;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    for last_confirm in [true, false] {
+        let mut app = App::new();
+        app.init_resource::<UiHost>()
+            .init_resource::<UiNavigation>()
+            .init_resource::<ConfirmDialogState>()
+            .init_resource::<TextPromptState>()
+            .add_message::<UiAction>()
+            .add_systems(
+                Update,
+                (dispatch_ui_action, dispatch_ui_host_completions).chain(),
+            );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut ids = Vec::new();
+        for (i, is_confirm) in [!last_confirm, last_confirm].into_iter().enumerate() {
+            let calls = calls.clone();
+            let access = crate::game::ui::ui;
+            let mut commands = app.world_mut().commands();
+            if is_confirm {
+                access.open_confirm_then(
+                    &mut commands,
+                    ConfirmProps {
+                        title: default(),
+                        message: default(),
+                        confirm_text: default(),
+                        cancel_text: default(),
+                        extra: None,
+                    },
+                    move |_, _| {
+                        assert_eq!(i, 1);
+                        calls.fetch_add(1, Ordering::Relaxed);
+                    },
+                );
+            } else {
+                access.open_text_prompt_then(
+                    &mut commands,
+                    TextPromptProps {
+                        title: default(),
+                        default_value: default(),
+                        save_text: default(),
+                        cancel_text: default(),
+                        max_characters: None,
+                    },
+                    move |_, _| {
+                        assert_eq!(i, 1);
+                        calls.fetch_add(1, Ordering::Relaxed);
+                    },
+                );
+            }
+            app.world_mut().flush();
+            ids.push(app.world().resource::<UiHost>().modal.as_ref().unwrap().id);
+        }
+        assert_eq!(
+            app.world().resource::<ConfirmDialogState>().is_open(),
+            last_confirm
+        );
+        assert_eq!(
+            app.world().resource::<TextPromptState>().is_open(),
+            !last_confirm
+        );
+        let action = |confirm| {
+            if confirm {
+                UiActionKind::ConfirmDialog(ConfirmButtonId::Cancel)
+            } else {
+                UiActionKind::TextPromptCancel
+            }
+        };
+        app.world_mut().write_message(UiAction {
+            instance: ids[0],
+            kind: action(!last_confirm),
+        });
+        app.update();
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        for _ in 0..2 {
+            app.world_mut().write_message(UiAction {
+                instance: ids[1],
+                kind: action(last_confirm),
+            });
+        }
+        app.update();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(app.world().resource::<UiNavigation>().modal().is_none());
     }
 }

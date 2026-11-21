@@ -21,11 +21,10 @@ use crate::game::blocks::{
 };
 use crate::game::simulation::structure_state::StructureState;
 use crate::game::world::animation::{
-    AnimatedBlock, AnimationEasing, AnimationTiming, BlockAnimation, BlockAnimationKind,
-    PusherAnimation, rotate_world_pos_y,
+    AnimatedBlock, AnimationTiming, BlockAnimation, PusherAnimation, block_pose,
 };
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::{MaterialFace, WorldBlocks, grid_to_world};
+use crate::game::world::grid::{GoalSettings, MaterialFace, WorldBlocks};
 use crate::game::world::render_assets::{FactoryVisual, WorldRenderAssets};
 use crate::game::world::rendering::BlockEntityIndex;
 
@@ -56,30 +55,48 @@ pub struct SpawnBlockOpts<'a> {
     pub mode: SpawnMode<'a>,
 }
 
-/// 按通电状态选择方块渲染材质
-pub(crate) fn block_render_material(
-    assets: &WorldRenderAssets,
-    data: BlockData,
-    powered_wire: bool,
-) -> Handle<StandardMaterial> {
-    if powered_wire && data.kind == BlockKind::Wire {
-        assets.active_wire_material.clone()
-    } else {
-        assets.block_material(data.kind)
-    }
+/// 世界当前的显示阶段，统一决定电线材质、编辑预览和动画时序。
+#[derive(Clone, Copy)]
+pub(super) enum WorldRenderPhase<'a> {
+    Editing,
+    Simulating {
+        timing: AnimationTiming,
+        powered_wires: &'a std::collections::HashSet<IVec3>,
+    },
 }
 
-/// 按朝向得到方块渲染旋转（印花与告示牌同：前向为局部 -Z，+Z 朝宿主）
-fn render_rotation(data: BlockData, facing: crate::game::world::direction::Facing) -> Quat {
-    if data.kind.is_directional()
-        || data
-            .kind
-            .material_props()
-            .is_some_and(|props| props.is_stamp)
-    {
-        Quat::from_rotation_y(facing.yaw())
-    } else {
-        Quat::IDENTITY
+impl WorldRenderPhase<'_> {
+    /// 按当前阶段取编辑或模拟的动画时序。
+    pub(super) fn timing(self) -> AnimationTiming {
+        match self {
+            Self::Editing => AnimationTiming::edit(),
+            Self::Simulating { timing, .. } => timing,
+        }
+    }
+
+    /// 为正式世界实体选择材质与索引，具体运动由实际发生运动的调用者提供。
+    pub(super) fn options<'i>(
+        self,
+        assets: &WorldRenderAssets,
+        index: &'i mut BlockEntityIndex,
+        pos: IVec3,
+        data: BlockData,
+    ) -> SpawnBlockOpts<'i> {
+        let powered = matches!(self, Self::Simulating { powered_wires, .. } if data.kind == BlockKind::Wire && powered_wires.contains(&pos));
+        SpawnBlockOpts {
+            material: if powered {
+                assets.active_wire_material.clone()
+            } else {
+                assets.block_material(data.kind)
+            },
+            timing: self.timing(),
+            animation: None,
+            pusher_animation: None,
+            mode: SpawnMode::World {
+                index,
+                show_generator_preview: matches!(self, Self::Editing),
+            },
+        }
     }
 }
 
@@ -127,14 +144,6 @@ pub(crate) fn spawn_factory_debug_overlay(
         Pickable::IGNORE,
     ));
 }
-
-/// 验收预览用：4 个水平面槽位（北→东→南→西）
-const GOAL_PREVIEW_FACES: [IVec3; 4] = [
-    IVec3::new(0, 0, -1),
-    IVec3::X,
-    IVec3::new(0, 0, 1),
-    IVec3::NEG_X,
-];
 
 /// 在生成器/目标上挂所选材料的小预览块
 fn spawn_selected_material_preview(
@@ -194,7 +203,7 @@ pub(crate) fn spawn_goal_attachment_previews(
     paints: [Option<crate::game::blocks::PaintMaterialId>; 4],
     icon_layer: Option<&RenderLayers>,
 ) {
-    for (index, face) in GOAL_PREVIEW_FACES.iter().enumerate() {
+    for (index, face) in GoalSettings::ATTACHMENT_FACES.iter().enumerate() {
         if let Some(paint) = paints[index] {
             let mut child = parent.spawn((
                 Mesh3d(assets.face_mark_mesh(*face)),
@@ -237,77 +246,6 @@ pub(crate) fn spawn_goal_attachment_previews(
     }
 }
 
-/// 无动画生成世界方块实体
-pub fn spawn_block(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    assets: &WorldRenderAssets,
-    world: &WorldBlocks,
-    pos: IVec3,
-    data: BlockData,
-    index: &mut BlockEntityIndex,
-) {
-    spawn_block_with_animation(commands, meshes, assets, world, pos, data, None, index);
-}
-
-/// 以编辑时序生成可带动画的方块
-pub fn spawn_block_with_animation(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    assets: &WorldRenderAssets,
-    world: &WorldBlocks,
-    pos: IVec3,
-    data: BlockData,
-    animation: Option<BlockAnimation>,
-    index: &mut BlockEntityIndex,
-) -> Entity {
-    spawn_block_with_timed_animation(
-        commands,
-        meshes,
-        assets,
-        world,
-        pos,
-        data,
-        animation,
-        AnimationTiming::edit(),
-        false,
-        index,
-    )
-}
-
-/// 以指定时序/通电状态生成方块
-pub fn spawn_block_with_timed_animation(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    assets: &WorldRenderAssets,
-    world: &WorldBlocks,
-    pos: IVec3,
-    data: BlockData,
-    animation: Option<BlockAnimation>,
-    timing: AnimationTiming,
-    powered_wire: bool,
-    index: &mut BlockEntityIndex,
-) -> Entity {
-    spawn_block_model(
-        commands,
-        meshes,
-        assets,
-        world,
-        pos,
-        data,
-        SpawnBlockOpts {
-            material: block_render_material(assets, data, powered_wire),
-            animation,
-            pusher_animation: None,
-            timing,
-            mode: SpawnMode::World {
-                index,
-                show_generator_preview: true,
-            },
-        },
-    )
-}
-
 /// 生成待落地的半透明生成预览方块
 pub fn spawn_pending_generated_block(
     commands: &mut Commands,
@@ -340,40 +278,6 @@ pub fn spawn_pending_generated_block(
         block: data,
         ready_turn,
     });
-}
-
-/// 增量场景用：生成完整世界方块实体
-pub(crate) fn spawn_world_block_entity(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    index: &mut BlockEntityIndex,
-    assets: &WorldRenderAssets,
-    world: &WorldBlocks,
-    pos: IVec3,
-    data: BlockData,
-    animation: Option<BlockAnimation>,
-    pusher_animation: Option<PusherAnimation>,
-    timing: AnimationTiming,
-    powered_wire: bool,
-) -> Entity {
-    spawn_block_model(
-        commands,
-        meshes,
-        assets,
-        world,
-        pos,
-        data,
-        SpawnBlockOpts {
-            material: block_render_material(assets, data, powered_wire),
-            animation,
-            pusher_animation,
-            timing,
-            mode: SpawnMode::World {
-                index,
-                show_generator_preview: true,
-            },
-        },
-    )
 }
 
 /// 核心：按数据生成方块模型、连接器与子部件
@@ -409,13 +313,6 @@ pub(crate) fn spawn_block_model(
 
     let with_block_entity = index.is_some();
     let connected = assets.connected_texture(data.kind);
-    let rotation = |facing: Facing| {
-        if connected.is_some() && data.kind.is_material() {
-            Quat::from_rotation_y(facing.yaw())
-        } else {
-            render_rotation(data, facing)
-        }
-    };
     let connected_material = connected.filter(|_| with_block_entity && data.kind.is_material());
     let tiles = connected_material.map(|texture| {
         if animation.is_some() {
@@ -427,38 +324,7 @@ pub(crate) fn spawn_block_model(
         }
     });
 
-    // 变换：动画插值 / 朝向 / 图标偏移 / 材料壳缩放
-    let mut transform = Transform::from_translation(grid_to_world(pos));
-    if let Some(animation) = animation {
-        let progress = animation.progress.unwrap_or(0.0).clamp(0.0, 1.0);
-        let eased = match timing.easing {
-            AnimationEasing::Linear => progress,
-            AnimationEasing::SmoothStep => progress * progress * (3.0 - 2.0 * progress),
-        };
-        transform.translation = match animation.kind {
-            BlockAnimationKind::Rotate { pivot, clockwise } => {
-                rotate_world_pos_y(grid_to_world(animation.from_pos), pivot, clockwise, eased)
-            }
-            _ => grid_to_world(animation.from_pos).lerp(grid_to_world(animation.to_pos), eased),
-        };
-        transform.rotation =
-            rotation(animation.from_facing).slerp(rotation(animation.to_facing), eased);
-        transform.scale = match animation.kind {
-            BlockAnimationKind::Move | BlockAnimationKind::Rotate { .. } => Vec3::ONE,
-            BlockAnimationKind::SpawnScale => Vec3::splat(eased),
-        };
-    } else {
-        transform.rotation = rotation(data.facing);
-    }
-    #[cfg(target_os = "android")]
-    if data.kind.is_system_block() {
-        // 移动端不依赖大 depth_bias，把系统壳轻微放大以避免与同格材料共面。
-        transform.scale *= super::depth_bias::SYSTEM_SHELL_SCALE;
-    }
-    if let Some((origin, _)) = icon_render {
-        transform.translation += origin;
-    }
-
+    let connected_material_pose = connected.is_some() && data.kind.is_material();
     let is_preview = edit_preview.is_some();
     let has_factory_visual = assets.factory_visual(data.kind).is_some();
     // 游玩态验收器：半透明目标材料 + 扫光；编辑/图标/放置预览仍用绿壳
@@ -467,13 +333,30 @@ pub(crate) fn spawn_block_model(
         && !is_preview
         && icon_render.is_none();
     let goal_settings = use_goal_ghost.then(|| world.goal_settings(pos));
-    if let Some(settings) = goal_settings {
-        let mat_kind = BlockKind::material_block_kind(settings.material);
-        transform.rotation =
-            render_rotation(BlockData::new(mat_kind, settings.facing), settings.facing);
-    }
     let goal_material_kind =
         goal_settings.map(|settings| BlockKind::material_block_kind(settings.material));
+    let ghost_rotation = goal_settings.map(|settings| {
+        let material = BlockData::new(
+            BlockKind::material_block_kind(settings.material),
+            settings.facing,
+        );
+        block_pose(material, pos, settings.facing, false).rotation
+    });
+    let model_pose = |pos, facing| {
+        let mut pose = block_pose(data, pos, facing, connected_material_pose);
+        if let Some(rotation) = ghost_rotation {
+            pose.rotation = rotation;
+        }
+        if let Some((origin, _)) = icon_render {
+            pose.translation += origin;
+        }
+        pose
+    };
+    let animated = animation.map(|motion| AnimatedBlock::new(motion, timing, model_pose));
+    let transform = animated
+        .as_ref()
+        .map(AnimatedBlock::transform)
+        .unwrap_or_else(|| model_pose(pos, data.facing));
 
     // 根实体：验收器幽灵 / 零件壳 / 平台 / 场景或默认立方体
     let children_only = data.kind == BlockKind::Wire
@@ -577,8 +460,8 @@ pub(crate) fn spawn_block_model(
         entity.insert(edit_preview);
     }
 
-    if let Some(animation) = animation.filter(|_| !pending_generated_preview) {
-        entity.insert(AnimatedBlock::new(animation, timing));
+    if let Some(animated) = animated.filter(|_| !pending_generated_preview) {
+        entity.insert(animated);
     }
 
     // 子节点：模型零件 → 焊接电弧 → 电线臂/灯板 → 材料漆 → 验收器附件 → 生成器预览 → 调试罩
@@ -816,7 +699,7 @@ pub(crate) fn spawn_block_model(
                     child.insert((icon_layer.clone(), BlockIconRenderEntity));
                 }
             }
-            let stamps = GOAL_PREVIEW_FACES.map(|normal| {
+            let stamps = GoalSettings::ATTACHMENT_FACES.map(|normal| {
                 world
                     .material_stamps()
                     .get(&MaterialFace::new(data.id, normal))
@@ -831,8 +714,7 @@ pub(crate) fn spawn_block_model(
             );
         }
 
-        if use_goal_ghost {
-            let settings = world.goal_settings(pos);
+        if let Some(settings) = goal_settings {
             spawn_goal_attachment_previews(
                 parent,
                 assets,
@@ -887,4 +769,67 @@ pub(crate) fn spawn_block_model(
         entity.insert(NotShadowCaster);
     }
     entity.id()
+}
+
+/// 编辑与模拟都登记实体，通电材质及生成器小预览由当前显示阶段决定。
+#[test]
+fn world_phase_controls_wire_material_and_generator_preview() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut meshes = Assets::default();
+    let assets = WorldRenderAssets::new(
+        &mut meshes,
+        &mut default(),
+        &mut default(),
+        &mut default(),
+        &default(),
+        &default(),
+        &default(),
+        &default(),
+    );
+    let mut ecs = World::new();
+    ecs.insert_resource(meshes);
+    ecs.insert_resource(assets);
+    ecs.run_system_once(
+        |mut commands: Commands,
+         mut meshes: ResMut<Assets<Mesh>>,
+         assets: Res<WorldRenderAssets>| {
+            let mut world = WorldBlocks::default();
+            let mut index = BlockEntityIndex::default();
+            let powered = std::collections::HashSet::from([IVec3::X]);
+            let sim = WorldRenderPhase::Simulating {
+                timing: AnimationTiming::simulation(0.5),
+                powered_wires: &powered,
+            };
+            let wire = BlockData::new(BlockKind::Wire, Facing::North);
+            assert_eq!(
+                sim.options(&assets, &mut index, IVec3::X, wire).material,
+                assets.active_wire_material
+            );
+            assert_ne!(
+                sim.options(&assets, &mut index, IVec3::ZERO, wire).material,
+                assets.active_wire_material
+            );
+            for (phase, pos) in [(WorldRenderPhase::Editing, IVec3::ZERO), (sim, IVec3::X)] {
+                world.insert(pos, BlockData::new(BlockKind::Generator, Facing::North));
+                let data = world.system_blocks()[&pos];
+                let entity = spawn_block_model(
+                    &mut commands,
+                    &mut meshes,
+                    &assets,
+                    &world,
+                    pos,
+                    data,
+                    phase.options(&assets, &mut index, pos, data),
+                );
+                assert_eq!(index.get_system(pos), Some(entity));
+            }
+        },
+    )
+    .unwrap();
+    let preview = ecs
+        .query_filtered::<&ChildOf, With<GeneratorConfigMaterialPreview>>()
+        .single(&ecs)
+        .unwrap()
+        .parent();
+    assert_eq!(ecs.get::<BlockEntity>(preview).unwrap().pos, IVec3::ZERO);
 }

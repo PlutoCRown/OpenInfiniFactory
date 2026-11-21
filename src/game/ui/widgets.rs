@@ -5,9 +5,8 @@ use bevy::ui_widgets::Button;
 use crate::game::blocks::BlockPresent;
 
 use super::components::{
-    BUTTON_BG, default_button_size, default_font_size, full_width_button, localized_text,
-    menu_button, raised_border, recessed_surface, slider_bundle, slider_fill, slider_knob,
-    tab_button, text_button,
+    BUTTON_BG, default_button_size, default_font_size, localized_text, menu_button, raised_border,
+    recessed_surface, slider_bundle, slider_fill, slider_knob, tab_button, text_button,
 };
 use super::types::{
     AreaKind, DropdownSurface, InventoryItem, InventorySlot, KeyBindingButton, SettingsAction,
@@ -83,7 +82,24 @@ pub(super) fn spawn_localized_settings_button(
     let is_binding = matches!(action, SettingsAction::Bind(_));
     let is_debug_http = matches!(action, SettingsAction::StartDebugHttp);
     let key = action.label_key();
-    let mut button = parent.spawn((full_width_button(36.0), action));
+    let width = if is_binding || matches!(action, SettingsAction::OpenVirtualLayout) {
+        Val::Percent(100.0)
+    } else {
+        Val::Auto
+    };
+    let mut button = parent.spawn((
+        text_button(
+            Node {
+                width,
+                height: Val::Px(default_button_size(36.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            raised_border(),
+            BUTTON_BG,
+        ),
+        action,
+    ));
     if let SettingsAction::Bind(action) = action {
         button.insert(KeyBindingButton(action));
     }
@@ -99,7 +115,10 @@ pub(super) fn spawn_localized_settings_button(
                 SettingsText(SettingsTextKind::DebugHttp),
             ));
         } else {
-            button.spawn(localized_text(key, 14.0, Color::WHITE));
+            button.spawn((
+                localized_text(key, 14.0, Color::WHITE),
+                TextLayout::no_wrap(),
+            ));
         }
     });
 }
@@ -188,9 +207,8 @@ pub(super) fn spawn_settings_dropdown(
                 .spawn((
                     text_button(
                         Node {
-                            width: Val::Auto,
+                            width: Val::Percent(100.0),
                             max_width: Val::Px(SETTINGS_DROPDOWN_MAX_WIDTH),
-                            min_width: Val::Px(SETTINGS_DROPDOWN_MAX_WIDTH),
                             height: Val::Px(default_button_size(36.0)),
                             flex_shrink: 0.0,
                             ..default()
@@ -239,7 +257,8 @@ pub(super) fn spawn_settings_radio_group(
     parent
         .spawn(plain_node(Node {
             width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
+            flex_wrap: FlexWrap::Wrap,
+            row_gap: Val::Px(4.0),
             display: Display::Flex,
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(6.0),
@@ -262,7 +281,7 @@ pub(super) fn spawn_settings_radio_group(
                     action,
                 ))
                 .with_children(|button| {
-                    button.spawn(label_text(label, 14.0, Color::WHITE));
+                    button.spawn((label_text(label, 14.0, Color::WHITE), TextLayout::no_wrap()));
                 });
             }
         });

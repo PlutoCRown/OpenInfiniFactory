@@ -22,12 +22,10 @@ pub use systems::{
 pub use types::*;
 
 use crate::game::ui::core::confirm_dialog::{
-    PendingConfirmHandler, emit_confirm_dialog_actions, update_confirm_dialog_ui,
+    emit_confirm_dialog_actions, update_confirm_dialog_ui,
 };
 use crate::game::ui::core::host::UiAction;
-use crate::game::ui::core::text_prompt::{
-    PendingTextPromptHandler, emit_text_prompt_actions, update_text_prompt_ui,
-};
+use crate::game::ui::core::text_prompt::{emit_text_prompt_actions, update_text_prompt_ui};
 use components::{
     button_pressed, horizontal_scroll, scroll_dragged, update_button_styles, update_input_surfaces,
 };
@@ -46,8 +44,6 @@ impl Plugin for GameUiPlugin {
             .insert_resource(crate::game::ui::core::host::UiHost::default())
             .insert_resource(crate::game::ui::core::text_prompt::TextPromptState::default())
             .insert_resource(crate::game::ui::core::confirm_dialog::ConfirmDialogState::default())
-            .insert_non_send(PendingConfirmHandler::default())
-            .insert_non_send(PendingTextPromptHandler::default())
             .insert_resource(CarriedItem::default())
             .insert_resource(FreeInventoryTab::default())
             .insert_resource(PanelDragState::default())

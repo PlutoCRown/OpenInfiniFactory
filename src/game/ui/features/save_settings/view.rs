@@ -35,8 +35,6 @@ pub(crate) const SKY_PRESETS: [(SkyPreset, &str); 4] = [
 pub struct SaveSettingsSpawnCtx {
     pub data: SaveSettingsData,
     pub edit_mode: bool,
-    pub panel_w: f32,
-    pub panel_h: f32,
 }
 
 /// 天空盒预览图片，保持水平十字贴图的 4:3 比例。
@@ -86,15 +84,6 @@ pub struct SaveSettingsLightSlider;
 #[derive(Component)]
 pub struct SaveSettingsSliderPart(pub bool);
 
-/// 按可用视口限制面板大小，宽屏下保留适合阅读的行宽。
-pub fn save_settings_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> (f32, f32) {
-    let scale = ui_scale.max(0.01);
-    (
-        (window_w / scale - 32.0).clamp(1.0, 1000.0),
-        (window_h / scale - 48.0).max(1.0),
-    )
-}
-
 /// 构建可滚动的分区表单，底部总保存按钮保持可见。
 pub fn spawn_save_settings_panel(
     root: &mut ChildSpawnerCommands,
@@ -103,9 +92,7 @@ pub fn spawn_save_settings_panel(
 ) {
     spawn_panel(
         root,
-        PanelOptions::new(view.panel_w, "save_settings.title")
-            .with_height(view.panel_h)
-            .closable(),
+        PanelOptions::viewport("save_settings.title", Val::Px(1000.0)).closable(),
         (
             UiPanelBinding(UiPanelId::Settings),
             TabGroup {

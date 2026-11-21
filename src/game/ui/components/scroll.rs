@@ -82,9 +82,10 @@ pub fn scroll_dragged(
             }
             if position.0 != next {
                 position.0 = next;
+                event.propagate(false);
+                return;
             }
-            event.propagate(false);
-            return;
+            // 内层已到边界时，继续尝试外层滚动区域。
         }
         let Ok(parent) = parents.get(entity) else {
             return;

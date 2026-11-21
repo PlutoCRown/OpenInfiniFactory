@@ -88,6 +88,38 @@ pub struct GoalSettings {
     pub paints: [Option<PaintMaterialId>; 4],
 }
 
+/// 验收材料的侧面顺序和可附着规则，供存档写入和界面共用。
+impl GoalSettings {
+    /// 四个附件槽按北、东、南、西排列。
+    pub const ATTACHMENT_FACES: [IVec3; 4] = [IVec3::NEG_Z, IVec3::X, IVec3::Z, IVec3::NEG_X];
+
+    /// 判断材料当前朝向能否承载指定面的印花或漆面。
+    pub fn accepts_attachment(&self, index: usize) -> bool {
+        Self::ATTACHMENT_FACES.get(index).is_some_and(|face| {
+            crate::blocks::BlockKind::Material(self.material)
+                .material_face_connectable(self.facing, *face)
+        })
+    }
+}
+
+/// 写入世界之前统一清理材料无法承载的附件。
+impl BlockSettings {
+    /// 保留合法附件，邻格遮挡只影响界面可编辑性。
+    pub(super) fn normalized(mut self) -> Self {
+        if let Self::Goal(goal) = &mut self {
+            for index in 0..GoalSettings::ATTACHMENT_FACES.len() {
+                if (goal.stamps[index].is_some() || goal.paints[index].is_some())
+                    && !goal.accepts_attachment(index)
+                {
+                    goal.stamps[index] = None;
+                    goal.paints[index] = None;
+                }
+            }
+        }
+        self
+    }
+}
+
 /// 印花机设置：选用的印花材料
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StamperSettings {
@@ -223,6 +255,7 @@ impl WorldBlocks {
         if !settings.matches_kind(&default_settings) {
             return;
         }
+        let settings = settings.normalized();
         if self.block_settings.get(&pos) != Some(&settings) {
             self.block_settings.insert(pos, settings);
             self.topology_revision = self.topology_revision.wrapping_add(1);

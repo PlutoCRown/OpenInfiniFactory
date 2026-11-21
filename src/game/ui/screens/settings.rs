@@ -9,8 +9,9 @@ use crate::shared::config::{
 use crate::shared::platform::StoragePlatform;
 
 use super::super::components::{
-    PANEL_INSET_BG, PanelOptions, default_button_size, flex_row, localized_text, recessed_surface,
-    scroll_container, scroll_content, spawn_panel, tab_bar, tab_content, transparent_node,
+    PANEL_INSET_BG, PanelOptions, default_button_size, flex_row_auto, localized_text,
+    recessed_surface, scroll_container, scroll_content, spawn_panel, tab_bar, tab_content,
+    transparent_node,
 };
 use super::super::types::{
     AUDIO_SETTINGS, GAMEPLAY_SETTINGS, GRAPHICS_SETTINGS, SettingsAction, SettingsControl,
@@ -24,31 +25,16 @@ use super::super::widgets::{
 };
 use crate::game::state::UiPanelId;
 
-/// 相对窗口逻辑像素的外边距（与存档列表一致）
-pub const SETTINGS_MARGIN: f32 = 48.0;
-
-/// 按窗口逻辑尺寸算出设置弹窗宽高（仅初始化用；不超过可用区域）
-pub fn settings_panel_size(window_w: f32, window_h: f32, ui_scale: f32) -> (f32, f32) {
-    let scale = ui_scale.max(0.01);
-    (
-        (window_w / scale - SETTINGS_MARGIN * 2.0).max(1.0),
-        (window_h / scale - SETTINGS_MARGIN * 2.0).max(1.0),
-    )
-}
-
 /// 设置窗口由连续页签、灰色内容框和内部凹槽组成。
 pub fn spawn_settings_panel(
     locale: &I18n,
     root: &mut ChildSpawnerCommands,
     settings: &GameConfig,
-    panel_w: f32,
-    panel_h: f32,
     touch_enabled: bool,
 ) {
     spawn_panel(
         root,
-        PanelOptions::new(panel_w, "settings.title")
-            .with_height(panel_h)
+        PanelOptions::viewport("settings.title", Val::Percent(100.0))
             .closable()
             .flat_content(),
         UiPanelBinding(UiPanelId::Settings),
@@ -191,14 +177,10 @@ fn spawn_settings_slider_row(
         });
 }
 
-fn settings_row_height() -> f32 {
-    default_button_size(40.0)
-}
-
 fn settings_row_node() -> impl Bundle {
     transparent_node(Node {
         width: Val::Percent(100.0),
-        height: Val::Px(settings_row_height()),
+        min_height: Val::Px(default_button_size(40.0)),
         display: Display::Flex,
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::Center,
@@ -214,7 +196,7 @@ fn settings_control_cell() -> Node {
         flex_grow: 1.0,
         flex_shrink: 1.0,
         min_width: Val::Px(0.0),
-        height: Val::Percent(100.0),
+        min_height: Val::Px(default_button_size(40.0)),
         display: Display::Flex,
         align_items: AlignItems::Center,
         justify_content: JustifyContent::FlexStart,
@@ -224,9 +206,9 @@ fn settings_control_cell() -> Node {
 
 fn settings_label_cell() -> Node {
     Node {
-        width: Val::Px(220.0),
-        min_width: Val::Px(220.0),
-        height: Val::Percent(100.0),
+        width: Val::Percent(37.0),
+        max_width: Val::Px(220.0),
+        min_height: Val::Px(default_button_size(40.0)),
         flex_shrink: 0.0,
         display: Display::Flex,
         align_items: AlignItems::Center,
@@ -393,7 +375,7 @@ fn spawn_key_group(
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(12.0),
             flex_grow: 1.0,
-            flex_basis: Val::Px(0.0),
+            flex_basis: Val::Px(175.0),
             ..default()
         }))
         .with_children(|group| {
@@ -405,7 +387,7 @@ fn spawn_key_group(
 }
 
 fn spawn_settings_footer(panel: &mut ChildSpawnerCommands) {
-    panel.spawn(flex_row(42.0, 8.0)).with_children(|row| {
+    panel.spawn(flex_row_auto(42.0, 8.0)).with_children(|row| {
         let mut actions = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
         actions.push(SettingsAction::StartDebugHttp);
@@ -424,6 +406,8 @@ fn key_bindings_columns_bundle() -> impl Bundle {
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::FlexStart,
+        flex_wrap: FlexWrap::Wrap,
+        row_gap: Val::Px(12.0),
         column_gap: Val::Px(14.0),
         flex_shrink: 0.0,
         ..default()

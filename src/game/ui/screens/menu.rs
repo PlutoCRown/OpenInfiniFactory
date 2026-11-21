@@ -43,7 +43,7 @@ pub fn spawn_main_menu(root: &mut ChildSpawnerCommands) {
                     menu,
                     PanelOptions {
                         flow: true,
-                        ..PanelOptions::new(420.0, "main.title").flat_content()
+                        ..PanelOptions::new(Val::Px(420.0), "main.title").flat_content()
                     },
                     PanelVisibility::StartMenuPage(StartMenuPage::Main),
                     spawn_start_menu_buttons,
@@ -55,7 +55,7 @@ pub fn spawn_main_menu(root: &mut ChildSpawnerCommands) {
 pub fn spawn_pause_panel(root: &mut ChildSpawnerCommands) {
     spawn_panel(
         root,
-        PanelOptions::new(420.0, "state.paused"),
+        PanelOptions::new(Val::Px(420.0), "state.paused"),
         PanelVisibility::PauseMenu,
         spawn_pause_menu_buttons,
     );
