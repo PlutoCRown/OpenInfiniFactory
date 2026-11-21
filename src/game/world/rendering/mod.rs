@@ -104,7 +104,7 @@ impl Plugin for WorldRenderingPlugin {
             .init_resource::<material_blocks::StampMaterialRegistry>()
             .init_resource::<material_blocks::PaintMaterialRegistry>()
             .insert_resource(ClearColor(crate::game::cameras::MENU_CLEAR))
-            .insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 })
+            .init_resource::<bevy::light::DirectionalLightShadowMap>()
             .add_plugins((
                 frame_ready::SceneReadinessPlugin,
                 edit_bounds::EditBoundsPlugin,
@@ -141,6 +141,8 @@ impl Plugin for WorldRenderingPlugin {
                     sync_window_mode_settings,
                     sync_vsync_settings,
                     crate::game::cameras::sync_gameplay_view_image_size,
+                    directional_shadows::sync_shadow_resolution
+                        .run_if(resource_changed::<crate::shared::config::GameConfig>),
                     lighting::sync_puzzle_lighting,
                     crate::game::cameras::sync_gameplay_render_rate,
                 )

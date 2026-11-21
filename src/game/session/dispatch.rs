@@ -30,20 +30,16 @@ pub fn save_current_world(commands: &mut Commands) {
 /// 调试入口退出世界后返回主菜单。
 pub fn exit_to_main_menu(commands: &mut Commands, save_first: bool) {
     commands.write_message(ExitToMenu {
-        open_level_list: false,
+        open_save_list: false,
         save_first,
         invalidate_solutions: false,
     });
 }
 
-/// 暂停菜单确认退出后，待存档流程结束再返回关卡列表。
-pub fn exit_to_level_list_in_world(
-    world: &mut World,
-    save_first: bool,
-    invalidate_solutions: bool,
-) {
+/// 暂停菜单确认退出后，待存档流程结束再返回当前存档所属列表。
+pub fn exit_to_save_list_in_world(world: &mut World, save_first: bool, invalidate_solutions: bool) {
     world.write_message(ExitToMenu {
-        open_level_list: true,
+        open_save_list: true,
         save_first,
         invalidate_solutions,
     });
@@ -60,10 +56,10 @@ pub fn save_current_world_in_world(world: &mut World) {
 }
 
 /// 将另存为操作和保存成功后的去向一并交给会话处理。
-pub fn save_world_as_new_puzzle_in_world(world: &mut World, name: String, return_to_levels: bool) {
+pub fn save_world_as_new_puzzle_in_world(world: &mut World, name: String, return_to_list: bool) {
     world.write_message(SaveWorldAsNewPuzzle {
         name,
-        return_to_levels,
+        return_to_list,
     });
 }
 

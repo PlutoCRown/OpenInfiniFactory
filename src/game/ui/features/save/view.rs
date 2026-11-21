@@ -1,13 +1,42 @@
 use bevy::prelude::*;
+use std::collections::HashMap;
 
 use crate::game::ui::access::i18n;
-use crate::shared::save::{SaveCollection, SaveKind, SaveState};
+use crate::shared::save::{SaveCollection, SaveEntry, SaveKind, SaveState};
 
 use super::types::SaveListAction;
 
 /// 存档列表按钮使用当前集合及选择状态生成视图。
 pub struct SaveListViewCtx<'a> {
-    pub save_state: &'a SaveState,
+    save_state: &'a SaveState,
+    puzzles: HashMap<&'a str, &'a SaveEntry>,
+    solutions: HashMap<&'a str, &'a SaveEntry>,
+    pub(super) selected_kind: Option<SaveKind>,
+}
+
+impl<'a> SaveListViewCtx<'a> {
+    /// 本轮刷新只索引一次条目，按钮共用借用并在绘制结束后释放。
+    pub fn new(save_state: &'a SaveState) -> Self {
+        let puzzles: HashMap<_, _> = save_state
+            .top_level_worlds()
+            .map(|entry| (entry.slot.puzzle.as_str(), entry))
+            .collect();
+        let solutions = save_state
+            .selected_puzzle_solutions()
+            .filter_map(|entry| Some((entry.slot.solution.as_deref()?, entry)))
+            .collect();
+        let selected_kind = save_state
+            .selected_puzzle
+            .as_deref()
+            .and_then(|key| puzzles.get(key))
+            .map(|entry| entry.kind);
+        Self {
+            save_state,
+            puzzles,
+            solutions,
+            selected_kind,
+        }
+    }
 }
 
 /// 按钮视图统一描述标签、选择状态、权限和显隐。
@@ -26,20 +55,52 @@ pub struct ActionButtonView {
 impl SaveListAction {
     /// 根据存档集合和当前选择生成按钮外观及操作权限。
     pub fn button_view(&self, ctx: &SaveListViewCtx<'_>) -> ActionButtonView {
-        let free_selected = selected_is_free(ctx.save_state);
+        let entry = match self {
+            Self::SelectPuzzle(id) | Self::ToggleFavorite(id) => {
+                ctx.puzzles.get(id.as_str()).copied()
+            }
+            Self::SelectSolution(id) => ctx.solutions.get(id.as_str()).copied(),
+            _ => None,
+        };
         ActionButtonView {
-            label: self.button_label(ctx),
-            kind: self.button_kind(ctx),
-            meta: self.button_meta(ctx),
-            favorite: self.button_favorite(ctx),
-            enabled: self.is_enabled(ctx.save_state),
+            label: self.button_label(entry),
+            kind: self.button_kind(entry, ctx.save_state.collection),
+            meta: if matches!(self, Self::SelectPuzzle(_) | Self::SelectSolution(_)) {
+                entry.and_then(Self::button_meta)
+            } else {
+                None
+            },
+            favorite: matches!(self, Self::SelectPuzzle(_)) && entry.is_some_and(|e| e.favorite),
+            enabled: self.enabled_for(ctx.save_state, ctx.selected_kind, entry.is_some()),
             selected: self.button_selected(ctx),
-            display: self.button_display(free_selected, ctx.save_state.collection),
+            display: self.button_display(
+                ctx.selected_kind == Some(SaveKind::Free),
+                ctx.save_state.collection,
+            ),
         }
     }
 
     /// 是否可点（不碰 i18n，observer 里也能用）
     pub fn is_enabled(&self, save_state: &SaveState) -> bool {
+        let row_exists = match self {
+            Self::SelectPuzzle(id) | Self::ToggleFavorite(id) => save_state
+                .top_level_worlds()
+                .any(|entry| entry.slot.puzzle == *id),
+            Self::SelectSolution(id) => save_state
+                .selected_puzzle_solutions()
+                .any(|entry| entry.slot.solution.as_deref() == Some(id)),
+            _ => false,
+        };
+        self.enabled_for(save_state, selected_top_level_kind(save_state), row_exists)
+    }
+
+    /// 让点击校验与按钮外观共用同一组权限规则。
+    fn enabled_for(
+        &self,
+        save_state: &SaveState,
+        selected_kind: Option<SaveKind>,
+        row_exists: bool,
+    ) -> bool {
         if !save_state.collection.allows_puzzle_editing()
             && matches!(
                 self,
@@ -53,30 +114,19 @@ impl SaveListAction {
             return false;
         }
         match self {
-            Self::SelectPuzzle(storage) => save_state
-                .top_level_worlds()
-                .any(|entry| entry.slot.puzzle == *storage),
-            Self::SelectSolution(storage) => save_state
-                .selected_puzzle_solutions()
-                .iter()
-                .any(|entry| entry.slot.solution.as_deref() == Some(storage.as_str())),
+            Self::SelectPuzzle(_) | Self::SelectSolution(_) | Self::ToggleFavorite(_) => row_exists,
             Self::NewPuzzle | Self::NewFree | Self::Back => true,
-            Self::NewSolution => selected_top_level_kind(save_state) == Some(SaveKind::Puzzle),
-            Self::ToggleFavorite(storage) => save_state
-                .top_level_worlds()
-                .any(|entry| entry.slot.puzzle == *storage),
-            Self::EditSelectedPuzzle => {
-                selected_top_level_kind(save_state) == Some(SaveKind::Puzzle)
-            }
+            Self::NewSolution => selected_kind == Some(SaveKind::Puzzle),
+            Self::EditSelectedPuzzle => selected_kind == Some(SaveKind::Puzzle),
             Self::RenameSelectedPuzzle | Self::DeleteSelectedPuzzle => {
                 save_state.selected_puzzle.is_some()
-                    && selected_top_level_kind(save_state)
+                    && selected_kind
                         .is_some_and(|kind| matches!(kind, SaveKind::Puzzle | SaveKind::Free))
             }
             Self::RenameSelectedSolution | Self::DeleteSelectedSolution => {
-                !selected_is_free(save_state) && save_state.selected_solution.is_some()
+                selected_kind != Some(SaveKind::Free) && save_state.selected_solution.is_some()
             }
-            Self::StartGame => match selected_top_level_kind(save_state) {
+            Self::StartGame => match selected_kind {
                 Some(SaveKind::Free) => save_state.selected_puzzle.is_some(),
                 Some(SaveKind::Puzzle) => save_state.selected_solution.is_some(),
                 _ => false,
@@ -85,15 +135,11 @@ impl SaveListAction {
     }
 
     /// 返回当前动作或存档对应的显示名称。
-    fn button_label(&self, ctx: &SaveListViewCtx<'_>) -> String {
-        let save_state = ctx.save_state;
+    fn button_label(&self, entry: Option<&SaveEntry>) -> String {
         match self {
-            Self::SelectPuzzle(storage) => save_state
-                .top_level_worlds()
-                .find(|entry| entry.slot.puzzle == *storage)
-                .map(|entry| entry.name.clone())
-                .unwrap_or_else(|| storage.to_string()),
-            Self::SelectSolution(storage) => solution_display_name(save_state, storage),
+            Self::SelectPuzzle(id) | Self::SelectSolution(id) => {
+                entry.map(|e| &e.name).unwrap_or(id).clone()
+            }
             Self::NewPuzzle => i18n.t("button.new_puzzle"),
             Self::NewFree => i18n.t("button.new_free"),
             Self::NewSolution => i18n.t("button.new_solution"),
@@ -107,19 +153,7 @@ impl SaveListAction {
     }
 
     /// 返回存档最近游玩的相对时间。
-    fn button_meta(&self, ctx: &SaveListViewCtx<'_>) -> Option<String> {
-        let entry = match self {
-            Self::SelectPuzzle(storage) => ctx
-                .save_state
-                .top_level_worlds()
-                .find(|entry| entry.slot.puzzle == *storage),
-            Self::SelectSolution(storage) => ctx
-                .save_state
-                .selected_puzzle_solutions()
-                .iter()
-                .find(|entry| entry.slot.solution.as_deref() == Some(storage.as_str())),
-            _ => None,
-        }?;
+    fn button_meta(entry: &SaveEntry) -> Option<String> {
         let last_played = entry.last_play_time.map(|last_play_time| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -140,43 +174,19 @@ impl SaveListAction {
     }
 
     /// 在内置集合中将谜题显示为关卡，其余集合保留存档种类。
-    fn button_kind(&self, ctx: &SaveListViewCtx<'_>) -> Option<String> {
-        match self {
-            Self::SelectPuzzle(storage) => {
-                let entry = ctx
-                    .save_state
-                    .top_level_worlds()
-                    .find(|entry| entry.slot.puzzle == *storage)?;
-                let kind_key = match entry.kind {
-                    SaveKind::Puzzle if ctx.save_state.collection == SaveCollection::Levels => {
-                        "save.kind.level"
-                    }
-                    SaveKind::Puzzle => "save.kind.puzzle",
-                    SaveKind::Free => "save.kind.free",
-                    SaveKind::Solution => "save.kind.solution",
-                };
-                Some(i18n.t(kind_key))
-            }
-            Self::SelectSolution(storage) => ctx
-                .save_state
-                .selected_puzzle_solutions()
-                .iter()
-                .find(|entry| entry.slot.solution.as_deref() == Some(storage) && entry.completed)
-                .map(|_| i18n.t("level.completed")),
-            _ => None,
-        }
-    }
-
-    /// 返回存档行的收藏状态。
-    fn button_favorite(&self, ctx: &SaveListViewCtx<'_>) -> bool {
-        match self {
-            Self::SelectPuzzle(storage) => ctx
-                .save_state
-                .top_level_worlds()
-                .find(|entry| entry.slot.puzzle == *storage)
-                .is_some_and(|entry| entry.favorite),
-            _ => false,
-        }
+    fn button_kind(&self, entry: Option<&SaveEntry>, collection: SaveCollection) -> Option<String> {
+        let entry = entry?;
+        let key = match self {
+            Self::SelectPuzzle(_) => match entry.kind {
+                SaveKind::Puzzle if collection == SaveCollection::Levels => "save.kind.level",
+                SaveKind::Puzzle => "save.kind.puzzle",
+                SaveKind::Free => "save.kind.free",
+                SaveKind::Solution => "save.kind.solution",
+            },
+            Self::SelectSolution(_) if entry.completed => "level.completed",
+            _ => return None,
+        };
+        Some(i18n.t(key))
     }
 
     /// 返回存档行或方案卡片是否选中。
@@ -225,21 +235,6 @@ pub fn selected_top_level_kind(save_state: &SaveState) -> Option<SaveKind> {
         .map(|entry| entry.kind)
 }
 
-/// 判断选中存档是否为自由世界。
-fn selected_is_free(save_state: &SaveState) -> bool {
-    selected_top_level_kind(save_state) == Some(SaveKind::Free)
-}
-
-/// 将方案存储标识转换成玩家设置的显示名称。
-fn solution_display_name(save_state: &SaveState, storage: &str) -> String {
-    save_state
-        .selected_puzzle_solutions()
-        .iter()
-        .find(|entry| entry.slot.solution.as_deref() == Some(storage))
-        .map(|entry| entry.name.clone())
-        .unwrap_or_else(|| storage.to_string())
-}
-
 /// 按当前集合的顺序生成左侧列表行。
 pub fn save_list_puzzle_rows(save_state: &SaveState) -> Vec<String> {
     save_state
@@ -285,6 +280,24 @@ mod tests {
         state.select_puzzle(Some("level-test".into()));
         state.select_solution(Some("my-solution".into()));
         state
+    }
+
+    /// 条目原地更新或跨谜题同名时，下一轮绘制和点击校验应读取当前选择。
+    #[test]
+    fn solution_views_follow_live_entries_and_selection() {
+        let mut state = level_state();
+        let id = "my-solution";
+        let mut other = state.entries[1].clone();
+        other.slot = SaveSlot::solution("another", id);
+        other.name = "other".into();
+        state.entries.push(other);
+        state.entries[1].completed = true;
+        assert!(SaveListViewCtx::new(&state).solutions[id].completed);
+        state.select_puzzle(Some("another".into()));
+        assert_eq!(SaveListViewCtx::new(&state).solutions[id].name, "other");
+        state.entries.pop();
+        assert!(!SaveListAction::SelectSolution(id.into()).is_enabled(&state));
+        assert!(SaveListViewCtx::new(&state).solutions.is_empty());
     }
 
     /// 关卡谜题的管理按钮不可见且不可执行，方案仍能新建、管理和开始游玩。

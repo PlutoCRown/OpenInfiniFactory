@@ -359,13 +359,14 @@ def build_chassis(mat_orange: bpy.types.Material) -> bpy.types.Object:
         )
         boolean_diff(body, panel)
 
-        # 箭头外缘与方块侧面齐平，根部落在凹板底
-        arrow_cx = x_sign * (CELL - PANEL_DEPTH * 0.5)
+        # 箭头外缘与侧面齐平，根部伸入槽底，布尔合并后形成连续的接触边。
+        arrow_depth = PANEL_DEPTH + 0.01
+        arrow_cx = x_sign * (CELL - arrow_depth * 0.5)
         arrow = make_arrow_prism(
             f"ArrowSide_{x_sign}",
             axis="x",
             center=Vector((arrow_cx, 0.0, ORANGE_Z_CENTER)),
-            depth=PANEL_DEPTH,
+            depth=arrow_depth,
         )
         apply_mat(arrow, mat_orange)
         boolean_union(body, arrow)
@@ -549,8 +550,10 @@ def main() -> None:
     join_by_material()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    # 只有静止外壳使用烘焙 AO；皮带的平铺 UV 会在游戏里滚动。
-    bake_occlusion_texture(bpy.data.objects["Part_Orange"], size=512, distance=0.055, strength=0.34)
+    # 游戏只对间接光应用 AO，以约三倍槽深烘出能读清的接触渐变。
+    bake_occlusion_texture(
+        bpy.data.objects["Part_Orange"], size=512, distance=3 * PANEL_DEPTH, strength=0.9
+    )
     export_glb(OUT_GLB)
     print(f"Wrote {OUT_GLB}", file=sys.stderr)
 

@@ -53,7 +53,6 @@ pub fn emit_save_list_actions(
         if let SaveListAction::SelectSolution(storage) = &action {
             if save_state
                 .selected_puzzle_solutions()
-                .iter()
                 .any(|entry| entry.slot.solution.as_deref() == Some(storage.as_str()))
             {
                 writer.write(UiAction {
@@ -114,7 +113,6 @@ pub fn dispatch_save_list_actions(
             SaveListAction::SelectSolution(storage) => {
                 if save_state
                     .selected_puzzle_solutions()
-                    .iter()
                     .any(|entry| entry.slot.solution.as_deref() == Some(storage.as_str()))
                 {
                     save_state.select_solution(Some(storage));
@@ -181,7 +179,6 @@ pub fn dispatch_save_list_actions(
                 };
                 let Some(entry) = save_state
                     .selected_puzzle_solutions()
-                    .iter()
                     .find(|entry| entry.slot.solution.as_deref() == Some(solution.as_str()))
                     .cloned()
                 else {
@@ -201,7 +198,6 @@ pub fn dispatch_save_list_actions(
                 };
                 if save_state
                     .selected_puzzle_solutions()
-                    .iter()
                     .any(|entry| entry.slot.solution.as_deref() == Some(solution.as_str()))
                 {
                     open_delete_confirm(&mut commands, SaveSlot::solution(puzzle, solution));
@@ -230,7 +226,6 @@ pub fn dispatch_save_list_actions(
                         };
                         if !save_state
                             .selected_puzzle_solutions()
-                            .iter()
                             .any(|entry| entry.slot.solution.as_deref() == Some(solution.as_str()))
                         {
                             continue;

@@ -90,6 +90,7 @@ impl<'w, 's> DebugHttpSessionSnapshot<'w, 's> {
 #[derive(SystemParam)]
 pub struct DebugHttpPerfSnapshot<'w, 's> {
     perf: Res<'w, PerfStats>,
+    shadow_map: Res<'w, bevy::light::DirectionalLightShadowMap>,
     diagnostics: Res<'w, DiagnosticsStore>,
     sim_stats: Res<'w, SimulationStepStats>,
     block_entities: Query<'w, 's, Entity, With<BlockEntity>>,
@@ -156,6 +157,8 @@ impl<'w, 's> DebugHttpPerfSnapshot<'w, 's> {
             .map(|(camera, ssao, bloom, taa, depth, motion, normal)| {
                 serde_json::json!({
                     "camera_active": camera.is_active,
+                    "render_size": camera.physical_viewport_size().map(|size| size.to_array()),
+                    "shadow_map_size": self.shadow_map.size,
                     "ssao": ssao,
                     "bloom": bloom,
                     "taa": taa,

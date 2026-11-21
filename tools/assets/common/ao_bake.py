@@ -228,7 +228,8 @@ def bake_occlusion_texture(
         scene.cycles.samples = 64
         scene.world.light_settings.distance = distance
         bake.target = "IMAGE_TEXTURES"
-        bake.use_clear = True
+        # 保留 UV 岛外的白底，缩小采样时空白区域仍表示无遮挡。
+        bake.use_clear = False
         bake.use_selected_to_active = False
         bake.margin = 8
         if "FINISHED" not in bpy.ops.object.bake(type="AO"):

@@ -14,7 +14,7 @@ mod world_ops;
 pub use busy::{SessionBusy, SessionBusyCover};
 pub use dispatch::{
     create_new_free_in_world, create_new_puzzle_in_world, create_new_solution_in_world,
-    exit_to_level_list_in_world, exit_to_main_menu, export_as_puzzle_in_world, load_world,
+    exit_to_main_menu, exit_to_save_list_in_world, export_as_puzzle_in_world, load_world,
     puzzle_save_needs_confirm, reset_solution_in_world, save_current_world,
     save_current_world_in_world, save_current_world_invalidate_in_world,
     save_current_world_invalidate_resources, save_current_world_resources,
@@ -81,7 +81,7 @@ impl Plugin for SessionPlugin {
                 OnEnter(crate::game::state::GameMode::StartMenu),
                 (
                     block_packs::reset_block_packs,
-                    navigation::open_requested_level_list,
+                    navigation::open_requested_save_list,
                 ),
             )
             .init_resource::<PendingSave>()

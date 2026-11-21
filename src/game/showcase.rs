@@ -316,16 +316,13 @@ impl Plugin for StartMenuShowcasePlugin {
 }
 
 /// 按窗口物理比例计算有上限的橱窗离屏尺寸。
-fn showcase_view_size(window: &Window) -> (u32, u32) {
+fn showcase_view_size(window: &Window, render_scale: f32) -> (u32, u32) {
     let physical_width = window.physical_width().max(1);
     let physical_height = window.physical_height().max(1);
     let scale = (SHOWCASE_MAX_VIEW_WIDTH as f32 / physical_width as f32)
         .min(SHOWCASE_MAX_VIEW_HEIGHT as f32 / physical_height as f32)
         .min(1.0);
-    (
-        (physical_width as f32 * scale).round().max(1.0) as u32,
-        (physical_height as f32 * scale).round().max(1.0) as u32,
-    )
+    crate::game::cameras::scaled_view_size(window.resolution.physical_size(), scale * render_scale)
 }
 
 /// 从运行时资源目录读取标准 Free 存档，打包资源不可读时回退嵌入内容。
@@ -389,8 +386,10 @@ fn setup_start_menu_showcase(
 ) {
     let (width, height) = window
         .single()
-        .map(showcase_view_size)
-        .unwrap_or((1280, 720));
+        .map(|window| showcase_view_size(window, config.render_scale))
+        .unwrap_or_else(|_| {
+            crate::game::cameras::scaled_view_size(UVec2::new(1280, 720), config.render_scale)
+        });
     let view = assets.images.add(new_gameplay_view_image(width, height));
     let mut render_assets = create_world_render_assets(
         &mut assets.meshes,
@@ -599,7 +598,8 @@ fn sync_start_menu_showcase_visibility(
 
 /// 窗口尺寸变化时同步离屏画面，避免等轴场景被 UI 拉伸。
 fn resize_start_menu_showcase_view(
-    window: Query<&Window, (With<PrimaryWindow>, Changed<Window>)>,
+    window: Query<Ref<Window>, With<PrimaryWindow>>,
+    config: Res<GameConfig>,
     showcase: Option<Res<StartMenuShowcase>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -609,10 +609,13 @@ fn resize_start_menu_showcase_view(
     let Ok(window) = window.single() else {
         return;
     };
+    if !window.is_changed() && !config.is_changed() {
+        return;
+    }
     let Some(mut image) = images.get_mut(&showcase.view) else {
         return;
     };
-    let (width, height) = showcase_view_size(window);
+    let (width, height) = showcase_view_size(&window, config.render_scale);
     if image.width() == width && image.height() == height {
         return;
     }

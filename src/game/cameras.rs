@@ -6,7 +6,9 @@ use bevy::light::ShadowFilteringMethod;
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
-use bevy::render::render_resource::{Extent3d, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+};
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, DebandDither, Tonemapping};
 use bevy::window::PrimaryWindow;
 
@@ -88,10 +90,11 @@ pub fn spawn_player(
     lighting: Res<PuzzleLighting>,
     launch: Option<Res<LaunchOptions>>,
 ) {
-    let (width, height) = window
+    let size = window
         .single()
-        .map(gameplay_view_size)
-        .unwrap_or((1280, 720));
+        .map(|window| window.resolution.physical_size())
+        .unwrap_or(UVec2::new(1280, 720));
+    let (width, height) = scaled_view_size(size, config.render_scale);
     let image_handle = images.add(new_gameplay_view_image(width, height));
     commands.insert_resource(GameplayViewImage(image_handle.clone()));
 
@@ -174,20 +177,32 @@ pub fn spawn_player(
     ));
 }
 
-pub fn gameplay_view_size(window: &Window) -> (u32, u32) {
-    (
-        window.physical_width().max(1),
-        window.physical_height().max(1),
-    )
+/// 按物理像素缩放三维渲染目标，每个方向至少保留一个像素。
+pub(crate) fn scaled_view_size(size: UVec2, scale: f32) -> (u32, u32) {
+    let size = (size.as_vec2() * scale).round().as_uvec2().max(UVec2::ONE);
+    (size.x, size.y)
 }
 
+/// 创建由相机清屏并绘制的离屏纹理，调整尺寸时无需从 CPU 上传空白图像。
 pub fn new_gameplay_view_image(width: u32, height: u32) -> Image {
-    Image::new_target_texture(
-        width,
-        height,
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
         TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    )
+        default(),
+    );
+    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+    image.texture_descriptor.view_formats = &[TextureFormat::Rgba8UnormSrgb];
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        format: Some(TextureFormat::Rgba8UnormSrgb),
+        ..default()
+    });
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
 }
 
 pub fn spawn_ui_camera(mut commands: Commands) {
@@ -229,7 +244,8 @@ pub fn configure_ui_camera_for_start_menu(
 }
 
 pub fn sync_gameplay_view_image_size(
-    window: Query<&Window, (With<PrimaryWindow>, Changed<Window>)>,
+    window: Query<Ref<Window>, With<PrimaryWindow>>,
+    config: Res<GameConfig>,
     mut images: ResMut<Assets<Image>>,
     view: Option<Res<GameplayViewImage>>,
     mut frames: Query<&mut crate::game::world::rendering::SceneFrameReady, With<GameplayCamera>>,
@@ -240,7 +256,10 @@ pub fn sync_gameplay_view_image_size(
     let Ok(window) = window.single() else {
         return;
     };
-    let (width, height) = gameplay_view_size(window);
+    if !window.is_changed() && !config.is_changed() {
+        return;
+    }
+    let (width, height) = scaled_view_size(window.resolution.physical_size(), config.render_scale);
     let Some(mut image) = images.get_mut(&view.0) else {
         return;
     };

@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::game::session::exit_to_level_list_in_world;
+use crate::game::session::exit_to_save_list_in_world;
 use crate::game::session::save_current_world_invalidate_in_world;
 use crate::game::ui::access::{i18n, ui};
 use crate::game::ui::core::confirm_dialog::{ConfirmExtraButton, ConfirmProps, ConfirmResult};
@@ -84,7 +84,7 @@ pub fn on_save_puzzle_confirm_before_exit(result: ConfirmResult, world: &mut Wor
     let _ui_scope = crate::game::ui::access::enter_ui_world(world);
     match result {
         ConfirmResult::Confirmed => {
-            exit_to_level_list_in_world(world, true, true);
+            exit_to_save_list_in_world(world, true, true);
         }
         ConfirmResult::Extra(EXTRA_SAVE_AS) => {
             open_save_as_new_puzzle_prompt(&mut world.commands(), true)

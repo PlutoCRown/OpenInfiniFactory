@@ -2,10 +2,8 @@ use std::fmt::Write;
 
 use bevy::prelude::*;
 
-use crate::game::blocks::BlockKind;
 use crate::game::state::{BuilderMode, PlacementState, SimulationState};
 use crate::game::systems::gameplay::AimFocus;
-use crate::game::ui::access::UiContext;
 use crate::game::ui::types::{InventoryItem, InventoryItems, StatusText, StatusTextKind};
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::WorldBlocks;
@@ -14,22 +12,14 @@ use crate::shared::i18n::{I18n, subst_template};
 use crate::shared::save::{SaveKind, SaveState};
 
 /// 游戏状态栏缓存：世界/手持很少变，瞄准行跟 AimFocus 变
+#[derive(Default)]
 pub struct GameplayStatusCache {
     /// 只记录文案使用的字段，不让动画累计时间触发重排
     simulation_key: Option<(bool, bool, bool, u64, BuilderMode)>,
     block_counts: Option<(usize, usize, usize)>,
     world_line: String,
     blocks_line: String,
-    blocks_tpl: String,
     held_line: String,
-    aim_tpl: String,
-    place_tpl: String,
-    structure_tpl: String,
-    aim_none: String,
-    structure_none: String,
-    scene_label: String,
-    last_block_kind: Option<Option<BlockKind>>,
-    block_label: String,
     aim_line: String,
     structure_line: String,
     place_line: String,
@@ -47,43 +37,8 @@ pub struct GameplayStatusCache {
     turn_buf: String,
 }
 
-impl Default for GameplayStatusCache {
-    fn default() -> Self {
-        Self {
-            simulation_key: None,
-            block_counts: None,
-            world_line: String::new(),
-            blocks_line: String::new(),
-            blocks_tpl: String::new(),
-            held_line: String::new(),
-            aim_tpl: String::new(),
-            place_tpl: String::new(),
-            structure_tpl: String::new(),
-            aim_none: String::new(),
-            structure_none: String::new(),
-            scene_label: String::new(),
-            last_block_kind: None,
-            block_label: String::new(),
-            aim_line: String::new(),
-            structure_line: String::new(),
-            place_line: String::new(),
-            deform_line: String::new(),
-            composed: String::new(),
-            num_x: String::new(),
-            num_y: String::new(),
-            num_z: String::new(),
-            num_scene: String::new(),
-            num_factory: String::new(),
-            num_material: String::new(),
-            overlay_controls: String::new(),
-            overlay_out: String::new(),
-            turn_buf: String::new(),
-        }
-    }
-}
-
+/// 只更新显示内容发生变化的状态栏和模拟提示。
 pub fn update_status_ui(
-    ui_context: UiContext,
     locale: Res<I18n>,
     placement: Res<PlacementState>,
     world: Res<WorldBlocks>,
@@ -100,7 +55,6 @@ pub fn update_status_ui(
     mut texts: Query<(&StatusText, &mut Text)>,
     added_texts: Query<(), Added<StatusText>>,
 ) {
-    let _ui_scope = ui_context.enter();
     let force = !*primed || locale.is_changed() || !added_texts.is_empty();
     let held = inventory.hotbar[placement.selected];
     // 勿用 inventory.is_changed()：其它系统若误 DerefMut 会每帧脏，状态栏文案其实没变
@@ -132,20 +86,19 @@ pub fn update_status_ui(
 
     if gameplay_dirty {
         if headers_dirty {
-            refresh_gameplay_headers(
-                &mut gameplay_cache,
+            write_world_status_line(&mut gameplay_cache.world_line, &locale, &save_state);
+            write_held_status_line(
+                &mut gameplay_cache.held_line,
                 &locale,
-                &placement,
                 &inventory,
-                &save_state,
-                force,
+                &placement,
             );
         }
         if aim_dirty {
             refresh_gameplay_target(&mut gameplay_cache, &locale, &aim);
         }
         if blocks_dirty {
-            write_blocks_status_line(&mut gameplay_cache, &world);
+            write_blocks_status_line(&mut gameplay_cache, &locale, block_counts);
         }
         compose_gameplay_status(&mut gameplay_cache);
     }
@@ -179,65 +132,20 @@ pub fn update_status_ui(
     }
 }
 
-fn refresh_gameplay_headers(
-    cache: &mut GameplayStatusCache,
-    locale: &I18n,
-    placement: &PlacementState,
-    inventory: &InventoryItems,
-    save_state: &SaveState,
-    refresh_templates: bool,
-) {
-    if refresh_templates {
-        cache.aim_tpl.clear();
-        cache.aim_tpl.push_str(locale.t("status.gameplay.aim"));
-        cache.place_tpl.clear();
-        cache.place_tpl.push_str(locale.t("status.gameplay.place"));
-        cache.structure_tpl.clear();
-        cache
-            .structure_tpl
-            .push_str(locale.t("status.gameplay.structure"));
-        cache.aim_none.clear();
-        cache
-            .aim_none
-            .push_str(locale.t("status.gameplay.aim_none"));
-        cache.structure_none.clear();
-        cache
-            .structure_none
-            .push_str(locale.t("status.gameplay.structure_none"));
-        cache.scene_label.clear();
-        cache
-            .scene_label
-            .push_str(locale.t("status.gameplay.scene"));
-        cache.blocks_tpl.clear();
-        cache
-            .blocks_tpl
-            .push_str(locale.t("status.gameplay.blocks"));
-        cache.last_block_kind = None;
-    }
-    write_world_status_line(&mut cache.world_line, locale, save_state);
-    write_held_status_line(&mut cache.held_line, locale, inventory, placement);
-}
-
+/// 根据当前准星和语言直接生成瞄准、结构及放置位置文案。
 fn refresh_gameplay_target(cache: &mut GameplayStatusCache, locale: &I18n, aim: &AimFocus) {
     let Some(hit) = aim.hit else {
-        cache.aim_line.clone_from(&cache.aim_none);
+        locale
+            .t("status.gameplay.aim_none")
+            .clone_into(&mut cache.aim_line);
         cache.structure_line.clear();
         cache.place_line.clear();
         cache.deform_line.clear();
-        cache.last_block_kind = Some(None);
         return;
     };
-    let kind = aim.block.map(|block| block.kind);
-    if cache.last_block_kind != Some(kind) {
-        cache.last_block_kind = Some(kind);
-        match aim.block {
-            Some(block) => {
-                cache.block_label.clear();
-                cache.block_label.push_str(locale.t(block.kind.name_key()));
-            }
-            None => cache.block_label.clone_from(&cache.scene_label),
-        }
-    }
+    let block_label = locale.t(aim
+        .block
+        .map_or("status.gameplay.scene", |block| block.kind.name_key()));
     let facing = aim
         .block
         .map(|block| facing_label(block.facing))
@@ -246,12 +154,12 @@ fn refresh_gameplay_target(cache: &mut GameplayStatusCache, locale: &I18n, aim: 
     write_i32(&mut cache.num_y, hit.pos.y);
     write_i32(&mut cache.num_z, hit.pos.z);
     subst_template(
-        &cache.aim_tpl,
+        locale.t("status.gameplay.aim"),
         &[
             ("x", cache.num_x.as_str()),
             ("y", cache.num_y.as_str()),
             ("z", cache.num_z.as_str()),
-            ("block", cache.block_label.as_str()),
+            ("block", block_label),
             ("facing", facing),
         ],
         &mut cache.aim_line,
@@ -265,12 +173,14 @@ fn refresh_gameplay_target(cache: &mut GameplayStatusCache, locale: &I18n, aim: 
         Some(id) => {
             write_u64(&mut cache.num_x, id.0);
             subst_template(
-                &cache.structure_tpl,
+                locale.t("status.gameplay.structure"),
                 &[("id", cache.num_x.as_str())],
                 &mut cache.structure_line,
             );
         }
-        None => cache.structure_line.clone_from(&cache.structure_none),
+        None => locale
+            .t("status.gameplay.structure_none")
+            .clone_into(&mut cache.structure_line),
     }
     match &aim.deform_summary {
         Some(summary) => cache.deform_line.clone_from(summary),
@@ -281,7 +191,7 @@ fn refresh_gameplay_target(cache: &mut GameplayStatusCache, locale: &I18n, aim: 
     write_i32(&mut cache.num_y, place_at.y);
     write_i32(&mut cache.num_z, place_at.z);
     subst_template(
-        &cache.place_tpl,
+        locale.t("status.gameplay.place"),
         &[
             ("x", cache.num_x.as_str()),
             ("y", cache.num_y.as_str()),
@@ -315,16 +225,16 @@ fn compose_gameplay_status(cache: &mut GameplayStatusCache) {
 }
 
 /// 统计场景 / 工厂 / 材料三层方块数量（读 WorldBlocks 增量计数，O(1)）
-fn write_blocks_status_line(cache: &mut GameplayStatusCache, world: &WorldBlocks) {
-    let (scene, factory, material) = world.block_counts();
+fn write_blocks_status_line(
+    cache: &mut GameplayStatusCache,
+    locale: &I18n,
+    (scene, factory, material): (usize, usize, usize),
+) {
     write_usize(&mut cache.num_scene, scene);
     write_usize(&mut cache.num_factory, factory);
     write_usize(&mut cache.num_material, material);
-    if cache.blocks_tpl.is_empty() {
-        return;
-    }
     subst_template(
-        &cache.blocks_tpl,
+        locale.t("status.gameplay.blocks"),
         &[
             ("scene", cache.num_scene.as_str()),
             ("factory", cache.num_factory.as_str()),
@@ -443,4 +353,34 @@ fn write_u64(buf: &mut String, value: u64) {
 fn write_usize(buf: &mut String, value: usize) {
     buf.clear();
     let _ = write!(buf, "{value}");
+}
+
+/// 验证瞄准状态在相同目标下也能使用当前语言和正确的场景名称。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::world::grid::TargetHit;
+    use crate::shared::i18n::Language;
+
+    /// 从无目标转为命中场景后，再切换语言，均从当前输入生成标签。
+    #[test]
+    fn target_labels_follow_hit_and_language() {
+        let mut cache = GameplayStatusCache::default();
+        let mut aim = AimFocus::default();
+        let english = I18n::new(Language::English);
+        refresh_gameplay_target(&mut cache, &english, &aim);
+        assert_eq!(cache.aim_line, english.t("status.gameplay.aim_none"));
+        aim.hit = Some(TargetHit {
+            pos: IVec3::X,
+            normal: IVec3::Y,
+        });
+        for locale in [english, I18n::new(Language::ChineseSimplified)] {
+            refresh_gameplay_target(&mut cache, &locale, &aim);
+            assert!(cache.aim_line.contains(locale.t("status.gameplay.scene")));
+            assert_eq!(
+                cache.structure_line,
+                locale.t("status.gameplay.structure_none")
+            );
+        }
+    }
 }

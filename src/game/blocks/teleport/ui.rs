@@ -288,8 +288,7 @@ struct TeleportPairOption;
 
 fn update_dropdowns(
     mut deps: BlockPanelDropdownDeps,
-    mut last_label: Local<Option<String>>,
-    mut labels: Query<(&TeleportPairLabel, &mut Text)>,
+    mut labels: Query<&mut Text, With<TeleportPairLabel>>,
     mut lists: Query<(
         Entity,
         &TeleportPairList,
@@ -308,22 +307,17 @@ fn update_dropdowns(
     let active_pos = deps.ui_navigation.active_block_pos();
     let pair_open = panel_active && deps.open_dropdown.is_open(panel, PAIR_SLOT);
 
-    if panel_active {
-        if let Some(pos) = active_pos {
-            let label = deps
-                .world
-                .teleport_partner(pos)
-                .map(|pair| deps.world.teleport_settings(pair).name)
-                .unwrap_or_else(|| i18n.t("teleport.none"));
-            if last_label.as_ref() != Some(&label) {
-                for (_, mut text) in &mut labels {
-                    text.0 = label.clone();
-                }
-                *last_label = Some(label);
+    if panel_active && let Some(pos) = active_pos {
+        let label = deps
+            .world
+            .teleport_partner(pos)
+            .map(|pair| deps.world.teleport_settings(pair).name)
+            .unwrap_or_else(|| i18n.t("teleport.none"));
+        for mut text in &mut labels {
+            if text.0 != label {
+                text.0.clone_from(&label);
             }
         }
-    } else {
-        *last_label = None;
     }
 
     let cache_key = (active_pos, deps.world.topology_revision(), pair_open);
@@ -417,4 +411,50 @@ fn pair_candidates(world: &WorldBlocks, pos: IVec3) -> Vec<IVec3> {
         .collect();
     candidates.sort_by_key(|candidate| world.teleport_settings(*candidate).name);
     candidates
+}
+
+/// 验证重新挂载的标签从传送口当前的配对信息初始化。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::blocks::{BlockData, BlockKind};
+    use crate::game::world::direction::Facing;
+    use crate::shared::i18n::{I18n, Language};
+
+    /// 关闭期间跳过面板系统，重开同一传送口也必须填好名称。
+    #[test]
+    fn remounted_pair_label_shows_same_partner() {
+        let mut world = WorldBlocks::default();
+        for pos in [IVec3::ZERO, IVec3::X] {
+            world.insert(pos, BlockData::new(BlockKind::Teleport, Facing::North));
+        }
+        world.set_teleport_pair(IVec3::ZERO, Some(IVec3::X));
+        let name = world.teleport_settings(IVec3::X).name;
+        let mut app = App::new();
+        app.insert_resource(world)
+            .insert_resource(I18n::new(Language::English))
+            .init_resource::<UiNavigation>()
+            .init_resource::<OpenBlockPanelDropdown>()
+            .init_resource::<UiScale>()
+            .add_systems(
+                Update,
+                update_dropdowns.run_if(|nav: Res<UiNavigation>| nav.active_panel().is_some()),
+            );
+        for _ in 0..2 {
+            app.world_mut()
+                .resource_mut::<UiNavigation>()
+                .open_block(UiPanelId::Teleport, IVec3::ZERO);
+            let label = app
+                .world_mut()
+                .spawn((TeleportPairLabel, Text::default()))
+                .id();
+            app.update();
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, name);
+            app.world_mut().despawn(label);
+            app.world_mut()
+                .resource_mut::<UiNavigation>()
+                .close_panel(UiPanelId::Teleport);
+            app.update();
+        }
+    }
 }

@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use crate::game::blocks::BlockKind;
 
+use super::BlockMaterial;
 use super::materials::{
     preview_block_material, preview_model_material, scene_color_material, translucent_preview,
 };
@@ -25,8 +26,7 @@ pub(super) fn insert_configured_pack(
     images: &mut Assets<Image>,
     scene_meshes: &mut HashMap<BlockKind, Handle<Mesh>>,
     scene_face_uvs: &mut HashMap<BlockKind, [[f32; 2]; 24]>,
-    scene_block_materials: &mut HashMap<BlockKind, Handle<StandardMaterial>>,
-    block_materials: &mut HashMap<BlockKind, Handle<StandardMaterial>>,
+    block_materials: &mut HashMap<BlockKind, BlockMaterial>,
     preview_materials: &mut HashMap<BlockKind, Handle<StandardMaterial>>,
 ) {
     if let Some(model_path) = model_path {
@@ -46,8 +46,8 @@ pub(super) fn insert_configured_pack(
                     };
                     preview_materials.insert(kind, materials.add(preview));
                 }
-                scene_block_materials.insert(kind, loaded.material.clone());
-                block_materials.insert(kind, loaded.material);
+
+                block_materials.insert(kind, BlockMaterial::pack(loaded.material));
                 return;
             }
             Err(err) => {
@@ -86,8 +86,8 @@ pub(super) fn insert_configured_pack(
                 kind,
                 materials.add(preview_block_material(kind, Some(texture), normal)),
             );
-            scene_block_materials.insert(kind, material.clone());
-            block_materials.insert(kind, material);
+
+            block_materials.insert(kind, BlockMaterial::pack(material));
             return;
         }
         bevy::log::error!(
@@ -97,6 +97,6 @@ pub(super) fn insert_configured_pack(
     }
 
     let fallback = materials.add(scene_color_material(fallback_color));
-    scene_block_materials.insert(kind, fallback.clone());
-    block_materials.insert(kind, fallback);
+
+    block_materials.insert(kind, BlockMaterial::pack(fallback));
 }

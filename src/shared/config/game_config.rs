@@ -35,6 +35,8 @@ pub const DEFAULT_CONFIG: GameConfig = GameConfig {
     master_volume: 1.0,
     music_volume: 0.0,
     sfx_volume: 1.0,
+    render_scale: 1.0,
+    shadow_resolution: ShadowResolution::High,
     shadows_enabled: true,
     ssao_quality: ConfigSsaoQuality::High,
     gameplay_render_rate: ConfigGameplayRenderRate::Fps60,
@@ -68,6 +70,12 @@ pub struct GameConfig {
     pub music_volume: f32,
     #[serde(default = "default_sfx_volume")]
     pub sfx_volume: f32,
+    /// 三维画面相对于目标宽高的渲染倍率。
+    #[serde(default = "default_render_scale")]
+    pub render_scale: f32,
+    /// 每级方向光阴影贴图的边长档位。
+    #[serde(default)]
+    pub shadow_resolution: ShadowResolution,
     #[serde(default = "default_shadows_enabled")]
     pub shadows_enabled: bool,
     #[serde(default = "default_ssao_quality")]
@@ -138,6 +146,32 @@ fn default_music_volume() -> f32 {
 
 fn default_sfx_volume() -> f32 {
     DEFAULT_CONFIG.sfx_volume
+}
+
+/// 未指定倍率的配置保留原生分辨率。
+fn default_render_scale() -> f32 {
+    DEFAULT_CONFIG.render_scale
+}
+
+/// 每级方向光阴影贴图的分辨率。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowResolution {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl ShadowResolution {
+    /// 返回引擎分配的方形贴图边长。
+    pub const fn pixels(self) -> usize {
+        match self {
+            Self::Low => 512,
+            Self::Medium => 1024,
+            Self::High => 2048,
+        }
+    }
 }
 
 fn default_shadows_enabled() -> bool {

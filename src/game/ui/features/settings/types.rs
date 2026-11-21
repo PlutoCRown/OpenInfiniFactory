@@ -5,8 +5,8 @@ use crate::shared::config::{
     ActionKeyName, ConfigGameplayRenderRate, ConfigSelectionMode, ConfigWindowMode,
 };
 use crate::shared::config::{
-    GRAVITY_SCALE_MAX, GRAVITY_SCALE_MIN, MOUSE_SENSITIVITY_MAX, MOUSE_SENSITIVITY_MIN,
-    UI_SCALE_MAX, UI_SCALE_MIN,
+    GRAVITY_SCALE_MAX, GRAVITY_SCALE_MIN, MIN_RENDER_SCALE, MOUSE_SENSITIVITY_MAX,
+    MOUSE_SENSITIVITY_MIN, ShadowResolution, UI_SCALE_MAX, UI_SCALE_MIN,
 };
 use crate::shared::i18n::Language;
 use crate::shared::touch_profile::TouchProfile;
@@ -43,6 +43,7 @@ pub struct SettingsDropdownRow(pub SettingsDropdown);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsField {
     Fov,
+    RenderScale,
     UiScale,
     Gravity,
     MouseSensitivityX,
@@ -161,8 +162,24 @@ pub const GAMEPLAY_SETTINGS: &[SettingsItem] = &[
 
 pub const GRAPHICS_SETTINGS: &[SettingsItem] = &[
     SettingsItem {
+        label_key: "settings.render_scale",
+        control: SettingsControl::Slider {
+            field: SettingsField::RenderScale,
+            config: SettingsSliderConfig {
+                min: MIN_RENDER_SCALE,
+                max: 1.0,
+                step: 0.05,
+                trigger: SettingsSliderTrigger::Commit,
+            },
+        },
+    },
+    SettingsItem {
         label_key: "settings.shadows",
         control: SettingsControl::Radio(SettingsDropdown::Shadows),
+    },
+    SettingsItem {
+        label_key: "settings.shadow_resolution",
+        control: SettingsControl::Radio(SettingsDropdown::ShadowResolution),
     },
     SettingsItem {
         label_key: "settings.ssao",
@@ -243,6 +260,7 @@ impl SettingsField {
     pub fn slider(self) -> Option<SettingsSliderConfig> {
         GAMEPLAY_SETTINGS
             .iter()
+            .chain(GRAPHICS_SETTINGS)
             .chain(AUDIO_SETTINGS)
             .chain(TOUCH_SETTINGS)
             .find_map(|item| match item.control {
@@ -294,7 +312,7 @@ impl SettingsField {
                 )
             }
             Self::VirtualControlsOpacity => format!("{value:.2}"),
-            Self::MasterVolume | Self::MusicVolume | Self::SfxVolume => {
+            Self::RenderScale | Self::MasterVolume | Self::MusicVolume | Self::SfxVolume => {
                 format!("{:.0}%", value * 100.0)
             }
         }
@@ -314,6 +332,7 @@ impl SettingsField {
         let value = (raw / slider.step).round() * slider.step;
         let value = value.clamp(slider.min, slider.max);
         match self {
+            Self::RenderScale => config.render_scale = value,
             Self::Fov => config.fov_degrees = value,
             Self::UiScale => {
                 config.ui_scale = value;
@@ -331,6 +350,7 @@ impl SettingsField {
 
     fn value(self, settings: &GameConfig) -> f32 {
         match self {
+            Self::RenderScale => settings.render_scale,
             Self::Fov => settings.fov_degrees,
             Self::UiScale => settings.ui_scale,
             Self::Gravity => settings.gravity_scale,
@@ -350,6 +370,7 @@ pub enum SettingsDropdown {
     PlaceSelectionMode,
     DeleteSelectionMode,
     Shadows,
+    ShadowResolution,
     Ssao,
     GameplayRenderRate,
     Vsync,
@@ -381,6 +402,7 @@ impl SettingsDropdown {
             } else {
                 "settings.option_off"
             }),
+            Self::ShadowResolution => config.shadow_resolution.pixels().to_string(),
             Self::Ssao => i18n.t(config.ssao_quality.label_key()),
             Self::GameplayRenderRate => i18n.t(config.gameplay_render_rate.label_key()),
             Self::Vsync => i18n.t(if config.vsync_enabled {
@@ -409,6 +431,7 @@ pub enum SettingsAction {
     SetDeleteSelectionMode(ConfigSelectionMode),
     SetLanguage(Language),
     SetShadowsEnabled(bool),
+    SetShadowResolution(ShadowResolution),
     SetSsaoQuality(crate::shared::config::ConfigSsaoQuality),
     SetGameplayRenderRate(ConfigGameplayRenderRate),
     SetVsyncEnabled(bool),
@@ -438,6 +461,7 @@ impl UiActionLabel for SettingsAction {
             | Self::SetPlaceSelectionMode(_)
             | Self::SetDeleteSelectionMode(_)
             | Self::SetLanguage(_)
+            | Self::SetShadowResolution(_)
             | Self::SetShadowsEnabled(_)
             | Self::SetSsaoQuality(_)
             | Self::SetGameplayRenderRate(_)
@@ -465,6 +489,7 @@ impl SettingsAction {
         match self {
             Self::SetPlaceSelectionMode(mode) => config.place_selection_mode == mode,
             Self::SetDeleteSelectionMode(mode) => config.delete_selection_mode == mode,
+            Self::SetShadowResolution(resolution) => config.shadow_resolution == resolution,
             Self::SetShadowsEnabled(enabled) => config.shadows_enabled == enabled,
             Self::SetVsyncEnabled(enabled) => config.vsync_enabled == enabled,
             Self::SetSkyboxEnabled(enabled) => config.skybox_enabled == enabled,

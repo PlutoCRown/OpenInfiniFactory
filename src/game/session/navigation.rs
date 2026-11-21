@@ -2,7 +2,9 @@ use bevy::prelude::*;
 
 use crate::game::edit_history::EditHistory;
 use crate::game::player::controller::{FlyCamera, capture_player_save};
-use crate::game::state::GameMode;
+use crate::game::state::{GameMode, SolutionState, WorldEntryMode};
+use crate::game::ui::core::{StartMenuPage, UiNavigation};
+use crate::shared::save::SaveState;
 
 use super::busy::SessionBusy;
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,11 +23,14 @@ use crate::game::cameras::GameplayViewImage;
 /// 收到退出请求：不保存则立刻回菜单；要保存则先亮「保存中」再写档
 pub fn handle_exit_to_main_menu(
     mut requests: MessageReader<ExitToMenu>,
+    saves: Res<SaveState>,
     mut busy: ResMut<SessionBusy>,
     mut pending_exit: ResMut<PendingMainMenuExit>,
 ) {
     for request in requests.read() {
-        pending_exit.open_level_list = request.open_level_list;
+        pending_exit.save_list = request
+            .open_save_list
+            .then(|| (saves.current_collection(), saves.current.clone()));
         if request.save_first {
             *busy = SessionBusy::Saving;
             pending_exit.deferred = Some(DeferredMainMenuExit {
@@ -96,7 +101,7 @@ pub fn process_deferred_main_menu_exit(
             )
         };
         if !saved {
-            pending_exit.open_level_list = false;
+            pending_exit.save_list = None;
             *busy = SessionBusy::None;
             return;
         }
@@ -145,14 +150,26 @@ pub fn finish_pending_main_menu_exit(
     }
 }
 
-/// 游玩界面清理完毕后，消费退出请求中的关卡列表目的地。
-pub(super) fn open_requested_level_list(
+/// 拆景后回到刚离开的存档或关卡列表，并在存档仍存在时恢复选中项。
+pub(super) fn open_requested_save_list(
     mut pending: ResMut<PendingMainMenuExit>,
-    mut commands: Commands,
+    mut saves: ResMut<SaveState>,
+    mut navigation: ResMut<UiNavigation>,
+    mut solution: ResMut<SolutionState>,
 ) {
-    if std::mem::take(&mut pending.open_level_list) {
-        commands.run_system_cached(crate::game::ui::features::start_menu::open_level_list);
+    let Some((collection, slot)) = pending.save_list.take() else {
+        return;
+    };
+    if let Some(slot) = slot {
+        saves.collection = collection;
+        saves.select_puzzle(Some(slot.puzzle));
+        saves.select_solution(slot.solution);
+        saves.refresh();
+    } else {
+        saves.set_collection(collection);
     }
+    solution.save_list_entry = WorldEntryMode::PlaySolution;
+    navigation.show_start_menu(StartMenuPage::SaveList);
 }
 
 /// OnExit(Playing) 完成并回到主菜单后再关掉「保存中」
@@ -174,13 +191,11 @@ pub fn release_session_busy_after_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::state::SolutionState;
-    use crate::game::ui::core::{StartMenuPage, UiNavigation};
-    use crate::shared::save::{SaveCollection, SaveState};
+    use crate::shared::save::{self, SaveCollection, SaveSlot};
 
-    /// 初次启动打开首页，暂停退出在拆景后进入关卡集合，随后仍能正常返回首页。
+    /// 两类存档退出后恢复各自的列表，关卡保留选中的关次。
     #[test]
-    fn pause_exit_opens_level_list_after_playing_teardown() {
+    fn pause_exit_restores_the_current_saves_list_after_playing_teardown() {
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin)
             .init_state::<GameMode>()
@@ -195,34 +210,57 @@ mod tests {
                 OnExit(GameMode::Playing),
                 |mut navigation: ResMut<UiNavigation>| navigation.reset_for_start_menu(),
             )
-            .add_systems(OnEnter(GameMode::StartMenu), open_requested_level_list);
+            .add_systems(OnEnter(GameMode::StartMenu), open_requested_save_list);
         app.update();
         assert_eq!(
             app.world().resource::<UiNavigation>().start_menu(),
             StartMenuPage::Main
         );
-        app.world_mut()
-            .resource_mut::<NextState<GameMode>>()
-            .set(GameMode::Playing);
-        app.update();
-        crate::game::session::exit_to_level_list_in_world(app.world_mut(), false, false);
-        app.update();
-        app.world_mut()
-            .resource_mut::<NextState<GameMode>>()
-            .set(GameMode::StartMenu);
-        app.update();
-        assert_eq!(
-            app.world().resource::<UiNavigation>().start_menu(),
-            StartMenuPage::SaveList
-        );
-        assert_eq!(
-            app.world().resource::<SaveState>().collection,
-            SaveCollection::Levels
-        );
-        assert!(
-            !app.world()
-                .resource::<PendingMainMenuExit>()
-                .open_level_list
-        );
+        let level = crate::shared::levels::LEVELS[1].id;
+        let free = save::create_free_from_default_template("pause-navigation-free-test").unwrap();
+        let puzzle =
+            save::create_puzzle_from_default_template("pause-navigation-puzzle-test").unwrap();
+        let design =
+            save::save_solution_as(&default(), &puzzle.puzzle, "design", &default(), None).unwrap();
+        for (slot, expected) in [
+            (
+                SaveSlot::solution(level, "missing-pause-navigation-design"),
+                SaveCollection::Levels,
+            ),
+            (free.clone(), SaveCollection::User),
+            (puzzle.clone(), SaveCollection::User),
+            (design.clone(), SaveCollection::User),
+        ] {
+            app.world_mut()
+                .resource_mut::<NextState<GameMode>>()
+                .set(GameMode::Playing);
+            app.update();
+            app.world_mut().resource_mut::<SaveState>().current = Some(slot.clone());
+            crate::game::session::exit_to_save_list_in_world(app.world_mut(), false, false);
+            app.update();
+            app.world_mut().resource_mut::<SaveState>().current = None;
+            app.world_mut()
+                .resource_mut::<NextState<GameMode>>()
+                .set(GameMode::StartMenu);
+            app.update();
+            let saves = app.world().resource::<SaveState>();
+            assert_eq!(
+                app.world().resource::<UiNavigation>().start_menu(),
+                StartMenuPage::SaveList
+            );
+            assert_eq!(saves.collection, expected);
+            assert_eq!(saves.selected_puzzle.as_ref(), Some(&slot.puzzle));
+            if expected == SaveCollection::User {
+                assert_eq!(saves.selected_solution, slot.solution);
+            }
+            assert!(
+                app.world()
+                    .resource::<PendingMainMenuExit>()
+                    .save_list
+                    .is_none()
+            );
+        }
+        assert!(save::delete_save(&free));
+        assert!(save::delete_save(&puzzle));
     }
 }

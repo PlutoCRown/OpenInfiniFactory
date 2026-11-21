@@ -1,5 +1,6 @@
 use bevy::input::touch::Touches;
-use bevy::picking::hover::Hovered;
+use bevy::picking::hover::{HoverMap, Hovered};
+use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
@@ -260,139 +261,102 @@ pub(super) fn update_inventory_slots(
 
 /// 通用悬停提示：任意挂了 HoverTooltip 的按钮；手持物品时隐藏
 pub(super) fn update_item_tooltip(
-    ui_context: UiContext,
+    locale: Res<crate::shared::i18n::I18n>,
     carried: Res<CarriedItem>,
     touch: Res<TouchProfile>,
     ui_navigation: Res<UiNavigation>,
     ui_scale: Res<UiScale>,
     touch_inventory: Res<TouchInventoryState>,
-    changed_targets: Query<
-        (Entity, &HoverTooltip, &Hovered),
-        Or<(Changed<HoverTooltip>, Changed<Hovered>)>,
-    >,
+    hover: Res<HoverMap>,
+    targets: Query<&HoverTooltip>,
+    parents: Query<&ChildOf>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut last_keys: Local<Option<HoverTooltip>>,
-    mut hovered_target: Local<Option<(Entity, HoverTooltip)>>,
     mut tooltip: Query<(&mut Node, &mut Visibility), (With<ItemTooltip>, Without<Button>)>,
     mut tooltip_name: Query<&mut Text, (With<ItemTooltipName>, Without<ItemTooltipDescription>)>,
     mut tooltip_desc: Query<&mut Text, (With<ItemTooltipDescription>, Without<ItemTooltipName>)>,
 ) {
-    let locale_changed = ui_context.locale_changed();
-    let _ui_scope = ui_context.enter();
-    let Ok((mut tooltip_node, mut tooltip_visibility)) = tooltip.single_mut() else {
+    let Ok((mut node, mut visibility)) = tooltip.single_mut() else {
         return;
     };
-
-    if touch.enabled {
-        let selected = if ui_navigation.is_inventory_open() && !touch_inventory.dragging {
-            touch_inventory.selected_backpack.map(|(_, item)| item)
-        } else {
-            None
-        };
-        let Some(item) = selected else {
-            if tooltip_node.display != Display::None {
-                tooltip_node.display = Display::None;
-            }
-            tooltip_visibility.set_if_neq(Visibility::Hidden);
-            *last_keys = None;
-            return;
-        };
-        let tip = HoverTooltip {
-            name_key: item.name_key(),
-            description_key: item.description_key(),
-        };
-        tooltip_visibility.set_if_neq(Visibility::Visible);
-        if tooltip_node.display != Display::Flex {
-            tooltip_node.display = Display::Flex;
+    let tip = if touch.enabled {
+        touch_inventory
+            .selected_backpack
+            .filter(|_| ui_navigation.is_inventory_open() && !touch_inventory.dragging)
+            .map(|(_, item)| {
+                (
+                    HoverTooltip {
+                        name_key: item.name_key(),
+                        description_key: item.description_key(),
+                    },
+                    UiRect {
+                        left: Val::Auto,
+                        top: Val::Auto,
+                        right: Val::Px(16.0),
+                        bottom: Val::Px(84.0),
+                    },
+                )
+            })
+    } else if carried.item().is_none() {
+        let hit = hover.get(&PointerId::Mouse).and_then(|hits| {
+            hits.iter()
+                .filter_map(|(&entity, hit)| {
+                    let tip = std::iter::once(entity)
+                        .chain(parents.iter_ancestors(entity))
+                        .find_map(|owner| targets.get(owner).ok())?;
+                    Some((hit.depth, *tip))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, tip)| tip)
+        });
+        hit.zip(windows.single().ok().and_then(Window::cursor_position))
+            .map(|(tip, cursor)| {
+                let cursor = window_to_ui(cursor, &ui_scale);
+                (
+                    tip,
+                    UiRect {
+                        left: Val::Px(cursor.x + 16.0),
+                        top: Val::Px(cursor.y + 16.0),
+                        right: Val::Auto,
+                        bottom: Val::Auto,
+                    },
+                )
+            })
+    } else {
+        None
+    };
+    let Some((tip, position)) = tip else {
+        if node.display != Display::None {
+            node.display = Display::None;
         }
-        if tooltip_node.left != Val::Auto {
-            tooltip_node.left = Val::Auto;
-        }
-        if tooltip_node.top != Val::Auto {
-            tooltip_node.top = Val::Auto;
-        }
-        if tooltip_node.right != Val::Px(16.0) {
-            tooltip_node.right = Val::Px(16.0);
-        }
-        if tooltip_node.bottom != Val::Px(84.0) {
-            tooltip_node.bottom = Val::Px(84.0);
-        }
-        if locale_changed || last_keys.as_ref() != Some(&tip) {
-            if let Ok(mut text) = tooltip_name.single_mut() {
-                text.0 = i18n.t(tip.name_key);
-            }
-            if let Ok(mut text) = tooltip_desc.single_mut() {
-                text.0 = i18n.t(tip.description_key);
-            }
-            *last_keys = Some(tip);
-        }
-        return;
-    }
-
-    // 手里拿着东西时不显示，避免和悬浮 Icon 叠在一起
-    if carried.item().is_some() {
-        if tooltip_node.display != Display::None {
-            tooltip_node.display = Display::None;
-        }
-        tooltip_visibility.set_if_neq(Visibility::Hidden);
-        *last_keys = None;
-        return;
-    }
-
-    for (entity, tip, interaction) in &changed_targets {
-        if interaction.get() {
-            *hovered_target = Some((entity, *tip));
-        } else if hovered_target.is_some_and(|(hovered, _)| hovered == entity) {
-            *hovered_target = None;
-        }
-    }
-    let hovered = hovered_target.map(|(_, tip)| tip);
-
-    let Some(tip) = hovered else {
-        if tooltip_node.display != Display::None {
-            tooltip_node.display = Display::None;
-        }
-        tooltip_visibility.set_if_neq(Visibility::Hidden);
-        *last_keys = None;
+        visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    let Ok(window) = windows.single() else {
-        tooltip_node.display = Display::None;
-        tooltip_visibility.set_if_neq(Visibility::Hidden);
-        *last_keys = None;
-        return;
-    };
-    let Some(cursor) = window
-        .cursor_position()
-        .map(|cursor| window_to_ui(cursor, &ui_scale))
-    else {
-        tooltip_node.display = Display::None;
-        tooltip_visibility.set_if_neq(Visibility::Hidden);
-        *last_keys = None;
-        return;
-    };
-
-    tooltip_visibility.set_if_neq(Visibility::Visible);
-    let was_hidden = tooltip_node.display == Display::None;
-    if tooltip_node.display != Display::Flex {
-        tooltip_node.display = Display::Flex;
+    visibility.set_if_neq(Visibility::Visible);
+    if (node.display, node.left, node.top, node.right, node.bottom)
+        != (
+            Display::Flex,
+            position.left,
+            position.top,
+            position.right,
+            position.bottom,
+        )
+    {
+        node.display = Display::Flex;
+        node.left = position.left;
+        node.top = position.top;
+        node.right = position.right;
+        node.bottom = position.bottom;
     }
-    let left = Val::Px(cursor.x + 16.0);
-    let top = Val::Px(cursor.y + 16.0);
-    if tooltip_node.left != left {
-        tooltip_node.left = left;
-    }
-    if tooltip_node.top != top {
-        tooltip_node.top = top;
-    }
-    if locale_changed || was_hidden || last_keys.as_ref() != Some(&tip) {
-        if let Ok(mut text) = tooltip_name.single_mut() {
-            text.0 = i18n.t(tip.name_key);
+    for (text, key) in [
+        (tooltip_name.single_mut(), tip.name_key),
+        (tooltip_desc.single_mut(), tip.description_key),
+    ] {
+        let label = locale.t(key);
+        if let Ok(mut text) = text
+            && text.0 != label
+        {
+            label.clone_into(&mut text.0);
         }
-        if let Ok(mut text) = tooltip_desc.single_mut() {
-            text.0 = i18n.t(tip.description_key);
-        }
-        *last_keys = Some(tip);
     }
 }
 
@@ -495,5 +459,76 @@ fn slot_border(selected_hotbar: bool, hovered: bool) -> BorderColor {
         hover_border()
     } else {
         inset_border()
+    }
+}
+
+/// 验证提示跟随当前命中，控件变化不依赖离开事件。
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+    use crate::shared::i18n::{I18n, Language};
+    use bevy::picking::backend::HitData;
+
+    /// 命中子控件时使用父按钮的提示，父按钮移除提示或销毁后立即隐藏。
+    #[test]
+    fn removed_tooltip_does_not_survive_its_owner() {
+        let mut app = App::new();
+        app.insert_resource(I18n::new(Language::English))
+            .insert_resource(TouchProfile { enabled: false })
+            .init_resource::<CarriedItem>()
+            .init_resource::<UiNavigation>()
+            .init_resource::<UiScale>()
+            .init_resource::<TouchInventoryState>()
+            .init_resource::<HoverMap>()
+            .add_systems(Update, update_item_tooltip);
+        let mut window = Window::default();
+        window.set_cursor_position(Some(Vec2::splat(10.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+        let tooltip = app
+            .world_mut()
+            .spawn((ItemTooltip, Node::default(), Visibility::Hidden))
+            .id();
+        let name = app
+            .world_mut()
+            .spawn((ItemTooltipName, Text::default()))
+            .id();
+        let tip = HoverTooltip {
+            name_key: "button.resume",
+            description_key: "button.cancel",
+        };
+        let owner = app.world_mut().spawn(tip).id();
+        let child = app.world_mut().spawn(ChildOf(owner)).id();
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .entry(PointerId::Mouse)
+            .or_default()
+            .insert(child, HitData::new(Entity::PLACEHOLDER, 0.0, None, None));
+        app.update();
+        assert_eq!(
+            app.world().get::<Text>(name).unwrap().0,
+            app.world().resource::<I18n>().t(tip.name_key)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(tooltip),
+            Some(&Visibility::Visible)
+        );
+        app.world_mut().entity_mut(owner).remove::<HoverTooltip>();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(tooltip),
+            Some(&Visibility::Hidden)
+        );
+        app.world_mut().entity_mut(owner).insert(tip);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(tooltip),
+            Some(&Visibility::Visible)
+        );
+        app.world_mut().despawn(owner);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(tooltip),
+            Some(&Visibility::Hidden)
+        );
     }
 }

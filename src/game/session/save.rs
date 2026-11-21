@@ -165,9 +165,9 @@ pub fn handle_save_world_as_new_puzzle(
             solution_state.puzzle_id = None;
             solution_state.puzzle_snapshot = None;
             save_state.refresh();
-            if request.return_to_levels {
+            if request.return_to_list {
                 commands.queue(|world: &mut World| {
-                    super::exit_to_level_list_in_world(world, false, false)
+                    super::exit_to_save_list_in_world(world, false, false)
                 });
             }
         }

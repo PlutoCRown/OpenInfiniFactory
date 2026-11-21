@@ -150,10 +150,18 @@ pub struct SaveState {
     pub selected_puzzle: Option<String>,
     /// 存档列表中选中的方案（storage 名）
     pub selected_solution: Option<String>,
-    selected_puzzle_solutions: Vec<SaveEntry>,
 }
 
 impl SaveState {
+    /// 返回当前世界所属的列表，未载入世界时沿用菜单所选集合。
+    pub fn current_collection(&self) -> SaveCollection {
+        match &self.current {
+            Some(slot) if crate::shared::levels::is_builtin(&slot.puzzle) => SaveCollection::Levels,
+            Some(_) => SaveCollection::User,
+            None => self.collection,
+        }
+    }
+
     /// 在同一谜题中选取第一个尚未使用的本地化方案名。
     pub fn default_solution_name(&self, puzzle: &str, label: &str) -> String {
         let names: std::collections::HashSet<_> = self
@@ -201,7 +209,6 @@ impl SaveState {
             self.selected_puzzle = None;
             self.selected_solution = None;
         }
-        self.refresh_selected_puzzle_solutions();
         self.prune_selected_solution();
     }
 
@@ -225,7 +232,6 @@ impl SaveState {
         }
         self.selected_puzzle = puzzle;
         self.selected_solution = None;
-        self.refresh_selected_puzzle_solutions();
     }
 
     pub fn select_solution(&mut self, solution: Option<String>) {
@@ -235,30 +241,21 @@ impl SaveState {
         self.selected_solution = solution;
     }
 
-    pub fn selected_puzzle_solutions(&self) -> &[SaveEntry] {
-        &self.selected_puzzle_solutions
+    /// 直接借用当前谜题的方案，保留存档列表的排序。
+    pub fn selected_puzzle_solutions(&self) -> impl Iterator<Item = &SaveEntry> {
+        self.entries.iter().filter(|entry| {
+            entry.kind == SaveKind::Solution
+                && Some(&entry.slot.puzzle) == self.selected_puzzle.as_ref()
+        })
     }
 
-    fn refresh_selected_puzzle_solutions(&mut self) {
-        self.selected_puzzle_solutions = match self.selected_puzzle.as_deref() {
-            Some(puzzle) => self
-                .entries
-                .iter()
-                .filter(|entry| entry.kind == SaveKind::Solution && entry.slot.puzzle == puzzle)
-                .cloned()
-                .collect(),
-            None => Vec::new(),
-        };
-        self.prune_selected_solution();
-    }
-
+    /// 刷新条目后撤销已经消失的方案选择。
     fn prune_selected_solution(&mut self) {
         let Some(selected) = self.selected_solution.as_deref() else {
             return;
         };
         let still_there = self
-            .selected_puzzle_solutions
-            .iter()
+            .selected_puzzle_solutions()
             .any(|entry| entry.slot.solution.as_deref() == Some(selected));
         if !still_there {
             self.selected_solution = None;

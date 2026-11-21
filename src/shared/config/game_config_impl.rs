@@ -9,6 +9,12 @@ impl GameConfig {
                 DEFAULT_CONFIG.fov_degrees,
             ),
             (
+                &mut self.render_scale,
+                MIN_RENDER_SCALE,
+                1.0,
+                DEFAULT_CONFIG.render_scale,
+            ),
+            (
                 &mut self.ui_scale,
                 UI_SCALE_MIN,
                 UI_SCALE_MAX,

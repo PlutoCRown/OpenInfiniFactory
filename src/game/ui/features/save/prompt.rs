@@ -108,7 +108,7 @@ pub fn open_rename_solution_prompt(
 }
 
 /// 输入新谜题名称，按来源决定保存成功后是否返回关卡列表。
-pub fn open_save_as_new_puzzle_prompt(mut commands: &mut Commands, return_to_levels: bool) {
+pub fn open_save_as_new_puzzle_prompt(mut commands: &mut Commands, return_to_list: bool) {
     let spec = text_prompt_spec("save.prompt.save_as_new_puzzle", "puzzle");
     ui.open_text_prompt_then(&mut commands, spec, move |result, world| {
         let TextPromptResult::Saved(requested) = result else {
@@ -118,7 +118,7 @@ pub fn open_save_as_new_puzzle_prompt(mut commands: &mut Commands, return_to_lev
         if name.is_empty() {
             return;
         }
-        session::save_world_as_new_puzzle_in_world(world, name, return_to_levels);
+        session::save_world_as_new_puzzle_in_world(world, name, return_to_list);
     });
 }
 

@@ -355,5 +355,14 @@ mod tests {
             ),
             (800, 450)
         );
+        // 只修改画质也必须调整离屏大小，窗口保持原有物理分辨率。
+        app.world_mut().resource_mut::<GameConfig>().render_scale = 0.75;
+        app.update();
+        let resized = app.world().resource::<Assets<Image>>().get(&image).unwrap();
+        assert_eq!((resized.width(), resized.height()), (600, 338));
+        assert_eq!(
+            app.world().get::<Window>(window).unwrap().physical_size(),
+            UVec2::new(800, 450)
+        );
     }
 }

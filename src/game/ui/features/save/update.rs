@@ -82,7 +82,6 @@ pub fn update_save_list_rows(
     } else {
         save_state
             .selected_puzzle_solutions()
-            .iter()
             .filter_map(|entry| Some((entry.slot.solution.clone()?, entry.completed)))
             .collect::<Vec<_>>()
     };
@@ -386,8 +385,12 @@ pub fn update_save_list_styles(
         render_state.paint_buttons = false;
     }
 
-    let free_selected = selected_top_level_kind(&save_state) == Some(SaveKind::Free);
+    if !paint_labels {
+        return;
+    }
+    let ctx = SaveListViewCtx::new(&save_state);
     if structure_changed {
+        let free_selected = ctx.selected_kind == Some(SaveKind::Free);
         for mut node in &mut solution_sections {
             node.display = if free_selected {
                 Display::None
@@ -406,13 +409,6 @@ pub fn update_save_list_styles(
         }
     }
 
-    if !paint_labels {
-        return;
-    }
-
-    let ctx = SaveListViewCtx {
-        save_state: &save_state,
-    };
     for (entity, action, mut skin, mut node, disabled) in &mut buttons {
         let view = action.button_view(&ctx);
         if let Some(display) = view.display {

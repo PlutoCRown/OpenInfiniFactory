@@ -13,6 +13,8 @@ include!("io.rs");
 
 /// 设置页与配置读取共用的缩放范围。
 pub const UI_SCALE_MIN: f32 = 0.5;
+/// 三维画面允许的最低分辨倍率。
+pub const MIN_RENDER_SCALE: f32 = 0.5;
 /// UI 缩放的上限。
 pub const UI_SCALE_MAX: f32 = 3.0;
 /// 重力倍率的下限。

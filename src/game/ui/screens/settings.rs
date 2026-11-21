@@ -3,6 +3,7 @@ use bevy::prelude::*;
 
 use crate::shared::config::{
     ActionKeyName, ConfigGameplayRenderRate, ConfigSelectionMode, ConfigWindowMode,
+    ShadowResolution,
 };
 use crate::shared::platform::StoragePlatform;
 
@@ -446,6 +447,19 @@ fn settings_choice_options(dropdown: SettingsDropdown) -> Vec<(String, SettingsA
                 SettingsAction::SetShadowsEnabled(false),
             ),
         ],
+        SettingsDropdown::ShadowResolution => [
+            ShadowResolution::Low,
+            ShadowResolution::Medium,
+            ShadowResolution::High,
+        ]
+        .into_iter()
+        .map(|resolution| {
+            (
+                resolution.pixels().to_string(),
+                SettingsAction::SetShadowResolution(resolution),
+            )
+        })
+        .collect(),
         SettingsDropdown::Ssao => crate::shared::config::ConfigSsaoQuality::ALL
             .into_iter()
             .map(|quality| {

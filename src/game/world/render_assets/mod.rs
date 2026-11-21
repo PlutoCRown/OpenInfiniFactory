@@ -18,6 +18,38 @@ use crate::game::blocks::{
 
 pub use factory::{FactoryPartHandles, FactoryVisual};
 
+/// 每种方块只登记一份基础材质，资源包可以另指定场景使用的连接图集。
+#[derive(Clone)]
+enum BlockMaterial {
+    Builtin(Handle<StandardMaterial>),
+    Pack {
+        base: Handle<StandardMaterial>,
+        atlas: Option<Handle<StandardMaterial>>,
+    },
+}
+
+impl BlockMaterial {
+    /// 登记没有连接图集的资源包材质。
+    fn pack(base: Handle<StandardMaterial>) -> Self {
+        Self::Pack { base, atlas: None }
+    }
+
+    /// 获取碎片及普通方块使用的基础材质。
+    fn base(&self) -> &Handle<StandardMaterial> {
+        match self {
+            Self::Builtin(base) | Self::Pack { base, .. } => base,
+        }
+    }
+
+    /// 仅资源包提供场景外观，连接纹理在场景中优先使用图集。
+    fn scene(&self) -> Option<&Handle<StandardMaterial>> {
+        match self {
+            Self::Builtin(_) => None,
+            Self::Pack { base, atlas } => Some(atlas.as_ref().unwrap_or(base)),
+        }
+    }
+}
+
 /// 世界渲染用的网格与材质句柄集合
 #[derive(Resource, Clone)]
 pub struct WorldRenderAssets {
@@ -40,12 +72,10 @@ pub struct WorldRenderAssets {
     part_sign_pole: Handle<Mesh>,
     /// 告示正面 icon 四边形（XY，法线 +Z）
     part_sign_icon: Handle<Mesh>,
-    block_materials: HashMap<BlockKind, Handle<StandardMaterial>>,
+    block_materials: HashMap<BlockKind, BlockMaterial>,
     /// 破坏碎片公告板材质（双面 unlit，采样方块贴图）
     break_debris_materials: HashMap<BlockKind, Handle<StandardMaterial>>,
     preview_materials: HashMap<BlockKind, Handle<StandardMaterial>>,
-    /// 场景块材质（从 model.glb 加载）
-    scene_materials: HashMap<BlockKind, Handle<StandardMaterial>>,
     /// 场景块网格（从 model.glb 加载，图标/非立方体用）
     scene_meshes: HashMap<BlockKind, Handle<Mesh>>,
     /// 立方体 24 顶点 UV 模板（世界 AO 网格复用 glb UV）
@@ -119,16 +149,7 @@ impl WorldRenderAssets {
         let wood_texture = images.add(crate::game::world::procedural_textures::from_fn(
             crate::game::world::procedural_textures::birch_wood_pixel,
         ));
-        let block_materials: HashMap<BlockKind, Handle<StandardMaterial>> = all_blocks()
-            .into_iter()
-            .map(|kind| {
-                let texture = block_textures.get(&kind).cloned();
-                let material = texture
-                    .map(|texture| materials::textured_block_material(kind, texture))
-                    .unwrap_or_else(|| materials::block_material(kind));
-                (kind, materials.add(material))
-            })
-            .collect();
+        let mut block_materials = HashMap::new();
         let preview_materials: HashMap<BlockKind, Handle<StandardMaterial>> = all_blocks()
             .into_iter()
             .map(|kind| {
@@ -139,13 +160,11 @@ impl WorldRenderAssets {
                 )
             })
             .collect();
-        // 场景 / 材料 / 印花：model.glb 或 texture.png → scene_materials 等 HashMap
+        // 先登记场景、材料和印花资源包，再为其余方块生成内建材质。
         let mut scene_meshes = HashMap::new();
         let mut scene_face_uvs = HashMap::new();
-        let mut scene_block_materials = HashMap::new();
         let mut shadowless_scene_blocks = HashSet::new();
         let mut connected_textures = HashMap::new();
-        let mut block_materials = block_materials;
         let mut preview_materials = preview_materials;
         for presentation in scene_registry.ordered() {
             let kind = BlockKind::Scene(presentation.id);
@@ -163,7 +182,6 @@ impl WorldRenderAssets {
                 images,
                 &mut scene_meshes,
                 &mut scene_face_uvs,
-                &mut scene_block_materials,
                 &mut block_materials,
                 &mut preview_materials,
             );
@@ -181,7 +199,6 @@ impl WorldRenderAssets {
                 images,
                 &mut scene_meshes,
                 &mut scene_face_uvs,
-                &mut scene_block_materials,
                 &mut block_materials,
                 &mut preview_materials,
             );
@@ -199,7 +216,6 @@ impl WorldRenderAssets {
                 images,
                 &mut scene_meshes,
                 &mut scene_face_uvs,
-                &mut scene_block_materials,
                 &mut block_materials,
                 &mut preview_materials,
             );
@@ -247,7 +263,10 @@ impl WorldRenderAssets {
                 ..default()
             };
             scene_meshes.insert(kind, texture.mesh.clone());
-            scene_block_materials.insert(kind, materials.add(material));
+            let Some(BlockMaterial::Pack { atlas, .. }) = block_materials.get_mut(&kind) else {
+                unreachable!("连接图集所属资源包已登记基础材质");
+            };
+            *atlas = Some(materials.add(material));
             preview_materials.insert(
                 kind,
                 materials.add(materials::preview_block_material(kind, Some(image), None)),
@@ -278,10 +297,19 @@ impl WorldRenderAssets {
                 BlockKind::Material(fallback_material_id()),
                 BlockKind::Scene(fallback_scene_id()),
             ] {
-                scene_block_materials.insert(kind, material.clone());
-                block_materials.insert(kind, material.clone());
+                block_materials.insert(kind, BlockMaterial::pack(material.clone()));
                 preview_materials.insert(kind, preview.clone());
             }
+        }
+        for kind in all_blocks() {
+            block_materials.entry(kind).or_insert_with(|| {
+                let material = block_textures
+                    .get(&kind)
+                    .cloned()
+                    .map(|texture| materials::textured_block_material(kind, texture))
+                    .unwrap_or_else(|| materials::block_material(kind));
+                BlockMaterial::Builtin(materials.add(material))
+            });
         }
         // 材料/印花破坏碎片：从方块材质抽出贴图做双面 unlit
         let mut break_debris_materials = HashMap::new();
@@ -289,7 +317,7 @@ impl WorldRenderAssets {
             if !(kind.is_material() || matches!(kind, BlockKind::Stamp(_))) {
                 continue;
             }
-            let Some(source) = materials.get(handle) else {
+            let Some(source) = materials.get(handle.base()) else {
                 continue;
             };
             break_debris_materials.insert(
@@ -310,7 +338,10 @@ impl WorldRenderAssets {
         }
         // 不透明立方体才遮挡邻面；玻璃等 Blend、异形 GLB 不进此集合
         let mut scene_face_occluders = HashSet::new();
-        for (kind, handle) in &scene_block_materials {
+        for (kind, material) in &block_materials {
+            let Some(handle) = material.scene() else {
+                continue;
+            };
             let connected = connected_textures.contains_key(kind);
             if !kind.is_scene() || (!kind.has_collision() && !connected) {
                 continue;
@@ -409,7 +440,6 @@ impl WorldRenderAssets {
             block_materials,
             break_debris_materials,
             preview_materials,
-            scene_materials: scene_block_materials,
             scene_meshes,
             scene_face_uvs,
             has_connected_materials: connected_textures.keys().any(|kind| kind.is_material()),
@@ -522,6 +552,7 @@ impl WorldRenderAssets {
         self.block_materials
             .get(&kind)
             .expect("every block kind has a material")
+            .base()
             .clone()
     }
 
@@ -574,7 +605,7 @@ impl WorldRenderAssets {
             if !kind.is_material() {
                 continue;
             }
-            let handle = self.scene_materials.get(kind).unwrap_or(handle);
+            let handle = handle.scene().unwrap_or_else(|| handle.base());
             let Some(standard) = standard_materials.get(handle) else {
                 continue;
             };
@@ -618,7 +649,7 @@ impl WorldRenderAssets {
     }
 
     pub(crate) fn scene_material(&self, kind: BlockKind) -> Option<Handle<StandardMaterial>> {
-        self.scene_materials.get(&kind).cloned()
+        self.block_materials.get(&kind)?.scene().cloned()
     }
 
     pub(crate) fn scene_mesh(&self, kind: BlockKind) -> Option<Handle<Mesh>> {

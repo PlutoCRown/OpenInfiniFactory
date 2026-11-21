@@ -374,15 +374,16 @@ mod tests {
         let BlockKind::Material(id) = kind else {
             unreachable!()
         };
+        let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/material_blocks/joined_enamel");
         let mut registry = MaterialBlockRegistry::default();
         registry.insert(MaterialBlockPresentation {
             id,
             string_id: "test_connected_material".to_owned(),
             model_path: None,
-            texture_path: None,
+            texture_path: Some(pack.join("texture.png")),
             connected_texture: Some(ConnectedTexturePack {
-                atlas: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("assets/material_blocks/joined_enamel/connected.png"),
+                atlas: pack.join("connected.png"),
                 top: false,
                 bottom: false,
             }),
@@ -391,17 +392,43 @@ mod tests {
             color: crate::game::blocks::rgb(0.5, 0.5, 0.5),
         });
         let mut meshes = Assets::default();
-        let assets = WorldRenderAssets::new(
+        let mut materials = Assets::default();
+        let mut images = Assets::default();
+        let mut assets = WorldRenderAssets::new(
             &mut meshes,
+            &mut materials,
             &mut Assets::default(),
-            &mut Assets::default(),
-            &mut Assets::default(),
+            &mut images,
             &Default::default(),
             &registry,
             &Default::default(),
             &Default::default(),
         );
         assert!(assets.connected_texture(kind).is_some());
+
+        let texture = |handle: Handle<StandardMaterial>| {
+            materials
+                .get(&handle)
+                .unwrap()
+                .base_color_texture
+                .clone()
+                .unwrap()
+        };
+        let base = texture(assets.block_material(kind));
+        let atlas = texture(assets.scene_material(kind).unwrap());
+        assert_ne!(base, atlas);
+        assert_eq!(texture(assets.break_debris_material(kind)), base);
+        assert_eq!(texture(assets.block_preview_material(kind)), atlas);
+        assert!(assets.scene_material(BlockKind::Conveyor).is_none());
+        let mut ghosts = Assets::default();
+        assets.install_goal_ghost_materials(&materials, &mut ghosts, &mut images);
+        assert_eq!(
+            ghosts
+                .get(&assets.goal_ghost_material(kind).unwrap())
+                .unwrap()
+                .base_color_texture,
+            atlas
+        );
 
         let left = IVec3::Y;
         let right = left + IVec3::X;

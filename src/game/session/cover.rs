@@ -8,8 +8,7 @@ use bevy::tasks::IoTaskPool;
 use crate::game::cameras::GameplayViewImage;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::shared::persistent_storage;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::shared::save::SaveSlot;
+use crate::shared::save::{SaveCollection, SaveSlot};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::shared::save_format::COVER_FILE;
 
@@ -25,8 +24,8 @@ pub struct DeferredMainMenuExit {
 /// 退出主菜单的排队与封面截图等待
 #[derive(Resource, Default)]
 pub struct PendingMainMenuExit {
-    /// 拆除游玩界面后是否直接打开关卡列表。
-    pub open_level_list: bool,
+    /// 拆除游玩界面前记住要返回的列表和选中存档。
+    pub save_list: Option<(SaveCollection, Option<SaveSlot>)>,
     pub waiting_cover: bool,
     pub deferred: Option<DeferredMainMenuExit>,
     /// 回主菜单的 OnExit 拆景完成后再清 SessionBusy

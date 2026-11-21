@@ -20,8 +20,8 @@ use crate::shared::save::{SaveKind, SaveState};
 use super::playing_overlays::sync_playing_overlay_mounts;
 
 use confirm::{
-    on_reset_solution, on_return_to_level_list, on_save_before_edit, reset_solution_spec,
-    return_to_level_list_spec, save_before_edit_spec,
+    on_reset_solution, on_return_to_save_list, on_save_before_edit, reset_solution_spec,
+    return_to_save_list_spec, save_before_edit_spec,
 };
 
 pub struct PauseMenuPlugin;
@@ -109,11 +109,16 @@ const PAUSE_MENU_BUTTONS: &[PauseMenuButton] = &[
         },
     },
     PauseMenuButton {
-        label_key: "button.back_to_level_list",
-        label: None,
+        label_key: "button.back_to_save_list",
+        label: Some(|save| {
+            i18n.t(match save.current_collection() {
+                crate::shared::save::SaveCollection::User => "button.back_to_save_list",
+                crate::shared::save::SaveCollection::Levels => "button.back_to_level_list",
+            })
+        }),
         visible: None,
         on_click: |commands| {
-            commands.run_system_cached(return_to_level_list);
+            commands.run_system_cached(return_to_save_list);
         },
     },
 ];
@@ -184,17 +189,22 @@ fn open_save_settings(root: Option<Res<PlayingUiRootEntity>>, mut commands: Comm
 }
 
 /// 返回按钮只读取未保存标记，保存和换档由会话层处理。
-fn return_to_level_list(view: UiContext, solution: Res<SolutionState>, mut commands: Commands) {
+fn return_to_save_list(
+    view: UiContext,
+    saves: Res<SaveState>,
+    solution: Res<SolutionState>,
+    mut commands: Commands,
+) {
     let _scope = view.enter();
     if solution.dirty {
         ui.open_confirm_then(
             &mut commands,
-            return_to_level_list_spec(),
-            on_return_to_level_list,
+            return_to_save_list_spec(saves.current_collection()),
+            on_return_to_save_list,
         );
     } else {
         commands
-            .queue(|world: &mut World| session::exit_to_level_list_in_world(world, false, false));
+            .queue(|world: &mut World| session::exit_to_save_list_in_world(world, false, false));
     }
 }
 
