@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct DownWelderBlock;
 
-pub static BLOCK: BlockImpl<DownWelderBlock> = BlockImpl(DownWelderBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: DownWelderBlock = DownWelderBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::DownWelder, editable: false, play: true);
+register_block!(BLOCK, BlockKind::DownWelder);

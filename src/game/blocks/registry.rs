@@ -7,7 +7,7 @@ use oif_sim::blocks::{
 
 pub fn edit_blocks() -> Vec<BlockKind> {
     let mut blocks: Vec<_> = registrations()
-        .filter_map(|registration| registration.editable.then_some(registration.kind))
+        .filter_map(|registration| registration.editable_block.is_some().then_some(registration.kind))
         .collect();
     blocks.extend(scene_kinds());
     sort_blocks(&mut blocks);
@@ -79,7 +79,7 @@ pub fn is_editable(kind: BlockKind) -> bool {
     if matches!(kind, BlockKind::Scene(_)) {
         return true;
     }
-    registrations().any(|registration| registration.kind == kind && registration.editable)
+    registrations().any(|registration| registration.kind == kind && registration.editable_block.is_some())
 }
 
 pub fn editable(kind: BlockKind) -> Option<&'static (dyn EditableBlock + Send + Sync)> {
@@ -105,15 +105,10 @@ pub fn assert_registry_consistent() {
         debug_assert_eq!(definition.kind, registration.kind);
         debug_assert_eq!(definition.kind, registration.block.id());
         debug_assert_eq!(definition.class(), registration.kind.layer().class());
-        debug_assert_eq!(registration.editable, registration.editable_block.is_some());
         debug_assert_eq!(
-            registration.editable || registration.play_palette,
+            registration.editable_block.is_some() || PLAY_BLOCKS.contains(&registration.kind),
             registration.placeable_block.is_some()
         );
-
-        if registration.play_palette {
-            debug_assert!(PLAY_BLOCKS.contains(&registration.kind));
-        }
     }
 
     for kind in edit_blocks() {

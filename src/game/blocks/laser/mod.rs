@@ -1,13 +1,10 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::laser::LaserBlock;
+pub use oif_sim::blocks::laser::{BLOCK, LaserBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<LaserBlock> = BlockImpl(LaserBlock);
 
 mod render;
 

@@ -1,13 +1,10 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::detector::DetectorBlock;
+pub use oif_sim::blocks::detector::{BLOCK, DetectorBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<DetectorBlock> = BlockImpl(DetectorBlock);
 
 mod render;
 

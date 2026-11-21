@@ -1,15 +1,12 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::roller::RollerBlock;
+pub use oif_sim::blocks::roller::{BLOCK, RollerBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
 
-pub static BLOCK: BlockImpl<RollerBlock> = BlockImpl(RollerBlock);
-
-mod render;
+impl crate::game::blocks::traits::BlockRender for RollerBlock {}
 mod ui;
 
 impl PlaceableBlock for RollerBlock {

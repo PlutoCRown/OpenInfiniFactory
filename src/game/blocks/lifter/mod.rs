@@ -1,13 +1,10 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::lifter::LifterBlock;
+pub use oif_sim::blocks::lifter::{BLOCK, LifterBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<LifterBlock> = BlockImpl(LifterBlock);
 
 mod render;
 

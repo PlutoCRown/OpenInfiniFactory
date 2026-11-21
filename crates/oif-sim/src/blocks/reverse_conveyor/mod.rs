@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct ReverseConveyorBlock;
 
-pub static BLOCK: BlockImpl<ReverseConveyorBlock> = BlockImpl(ReverseConveyorBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: ReverseConveyorBlock = ReverseConveyorBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::ReverseConveyor, editable: false, play: true);
+register_block!(BLOCK, BlockKind::ReverseConveyor);

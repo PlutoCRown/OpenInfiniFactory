@@ -1,13 +1,10 @@
-pub use oif_sim::blocks::generator::GeneratorBlock;
+pub use oif_sim::blocks::generator::{BLOCK, GeneratorBlock};
 
 use crate::game::blocks::BlockKind;
 use crate::game::blocks::ColorSpecExt;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgba;
 use crate::game::blocks::traits::{BlockRender, PlaceableBlock};
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<GeneratorBlock> = BlockImpl(GeneratorBlock);
 
 mod ui;
 

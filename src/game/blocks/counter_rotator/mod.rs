@@ -1,13 +1,10 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::counter_rotator::CounterRotatorBlock;
+pub use oif_sim::blocks::counter_rotator::{BLOCK, CounterRotatorBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<CounterRotatorBlock> = BlockImpl(CounterRotatorBlock);
 
 mod render;
 

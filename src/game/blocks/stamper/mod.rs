@@ -1,15 +1,12 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::stamper::StamperBlock;
+pub use oif_sim::blocks::stamper::{BLOCK, StamperBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
 
-pub static BLOCK: BlockImpl<StamperBlock> = BlockImpl(StamperBlock);
-
-mod render;
+impl crate::game::blocks::traits::BlockRender for StamperBlock {}
 mod ui;
 
 impl PlaceableBlock for StamperBlock {

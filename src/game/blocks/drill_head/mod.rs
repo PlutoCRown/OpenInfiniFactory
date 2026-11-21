@@ -1,10 +1,7 @@
-pub use oif_sim::blocks::drill_head::DrillHeadBlock;
+pub use oif_sim::blocks::drill_head::{BLOCK, DrillHeadBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 
-pub static BLOCK: BlockImpl<DrillHeadBlock> = BlockImpl(DrillHeadBlock);
-
-mod render;
+impl crate::game::blocks::traits::BlockRender for DrillHeadBlock {}
 
 register_block!(BLOCK, BlockKind::DrillHead, editable: false);

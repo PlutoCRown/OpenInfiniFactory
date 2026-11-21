@@ -1,13 +1,10 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::pusher::PusherBlock;
+pub use oif_sim::blocks::pusher::{BLOCK, PusherBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<PusherBlock> = BlockImpl(PusherBlock);
 
 mod render;
 

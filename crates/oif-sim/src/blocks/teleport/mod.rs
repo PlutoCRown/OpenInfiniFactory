@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::traits::BlockBehavior;
 use crate::blocks::{BlockKind, MaterialProcessor};
 
 pub struct TeleportBlock;
 
-pub static BLOCK: BlockImpl<TeleportBlock> = BlockImpl(TeleportBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: TeleportBlock = TeleportBlock;
 
 mod meta;
 
@@ -14,4 +14,4 @@ impl BlockBehavior for TeleportBlock {
     }
 }
 
-register_block!(BLOCK, BlockKind::Teleport, editable: true);
+register_block!(BLOCK, BlockKind::Teleport);

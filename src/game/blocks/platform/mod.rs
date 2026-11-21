@@ -1,13 +1,10 @@
-pub use oif_sim::blocks::platform::PlatformBlock;
+pub use oif_sim::blocks::platform::{BLOCK, PlatformBlock};
 
 use bevy::prelude::{Color, Image};
 
 use crate::game::blocks::ColorSpecExt;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::traits::{BlockRender, PlaceableBlock};
 use crate::game::blocks::{BlockKind, rgb};
-
-pub static BLOCK: BlockImpl<PlatformBlock> = BlockImpl(PlatformBlock);
 
 mod texture;
 

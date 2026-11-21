@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct ConveyorBlock;
 
-pub static BLOCK: BlockImpl<ConveyorBlock> = BlockImpl(ConveyorBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: ConveyorBlock = ConveyorBlock;
 
 mod behavior;
 mod meta;
 
-register_block!(BLOCK, BlockKind::Conveyor, editable: false, play: true);
+register_block!(BLOCK, BlockKind::Conveyor);

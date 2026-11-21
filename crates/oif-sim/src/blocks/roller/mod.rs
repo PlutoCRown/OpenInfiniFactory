@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct RollerBlock;
 
-pub static BLOCK: BlockImpl<RollerBlock> = BlockImpl(RollerBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: RollerBlock = RollerBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::Roller, editable: true);
+register_block!(BLOCK, BlockKind::Roller);

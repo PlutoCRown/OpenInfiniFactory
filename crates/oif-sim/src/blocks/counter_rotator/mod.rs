@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct CounterRotatorBlock;
 
-pub static BLOCK: BlockImpl<CounterRotatorBlock> = BlockImpl(CounterRotatorBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: CounterRotatorBlock = CounterRotatorBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::CounterRotator, editable: false, play: true);
+register_block!(BLOCK, BlockKind::CounterRotator);

@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct RotatorBlock;
 
-pub static BLOCK: BlockImpl<RotatorBlock> = BlockImpl(RotatorBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: RotatorBlock = RotatorBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::Rotator, editable: false, play: true);
+register_block!(BLOCK, BlockKind::Rotator);

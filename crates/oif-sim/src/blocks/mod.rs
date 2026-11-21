@@ -1,4 +1,3 @@
-mod adapter;
 #[macro_use]
 mod register;
 mod catalog_store;

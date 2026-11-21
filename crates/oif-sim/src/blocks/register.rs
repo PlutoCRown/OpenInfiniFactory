@@ -8,9 +8,9 @@ pub struct BlockRegistration {
 
 inventory::collect!(BlockRegistration);
 
-/// 各方块 mod.rs 底部一行注册；忽略 editable/play（表现侧在主 crate）
+/// 各方块 mod.rs 底部一行注册
 macro_rules! register_block {
-    ($block:expr, $kind:expr $(, $($rest:tt)*)?) => {
+    ($block:expr, $kind:expr $(,)?) => {
         inventory::submit! {
             $crate::blocks::register::BlockRegistration {
                 kind: $kind,

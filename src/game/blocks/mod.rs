@@ -1,6 +1,5 @@
 //! 方块表现层：在 `oif_sim` 类型上挂载 Render / Ui / Placeable，并注册游戏侧 inventory
 
-mod adapter;
 pub mod panels;
 #[macro_use]
 mod register;

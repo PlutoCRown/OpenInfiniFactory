@@ -1,11 +1,11 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 
 pub struct SuctionCupBlock;
 
-pub static BLOCK: BlockImpl<SuctionCupBlock> = BlockImpl(SuctionCupBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: SuctionCupBlock = SuctionCupBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::SuctionCup, editable: false, play: true);
+register_block!(BLOCK, BlockKind::SuctionCup);

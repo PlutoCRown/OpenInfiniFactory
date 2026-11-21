@@ -1,13 +1,10 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::down_detector::DownDetectorBlock;
+pub use oif_sim::blocks::down_detector::{BLOCK, DownDetectorBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
-
-pub static BLOCK: BlockImpl<DownDetectorBlock> = BlockImpl(DownDetectorBlock);
 
 mod render;
 

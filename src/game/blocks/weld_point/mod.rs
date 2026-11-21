@@ -1,9 +1,6 @@
-pub use oif_sim::blocks::weld_point::WeldPointBlock;
+pub use oif_sim::blocks::weld_point::{BLOCK, WeldPointBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
-
-pub static BLOCK: BlockImpl<WeldPointBlock> = BlockImpl(WeldPointBlock);
 
 mod render;
 

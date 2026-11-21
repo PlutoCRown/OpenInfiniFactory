@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::traits::BlockBehavior;
 use crate::blocks::{BlockKind, MaterialProcessor};
 
 pub struct ConverterBlock;
 
-pub static BLOCK: BlockImpl<ConverterBlock> = BlockImpl(ConverterBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: ConverterBlock = ConverterBlock;
 
 mod meta;
 
@@ -18,4 +18,4 @@ impl BlockBehavior for ConverterBlock {
     }
 }
 
-register_block!(BLOCK, BlockKind::Converter, editable: true);
+register_block!(BLOCK, BlockKind::Converter);

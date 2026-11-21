@@ -1,16 +1,13 @@
 use crate::game::blocks::ColorSpecExt;
-pub use oif_sim::blocks::teleport::TeleportBlock;
+pub use oif_sim::blocks::teleport::{BLOCK, TeleportBlock};
 
 use crate::game::blocks::BlockKind;
-use crate::game::blocks::adapter::BlockImpl;
 use crate::game::blocks::rgb;
 use crate::game::blocks::traits::PlaceableBlock;
 use bevy::prelude::Color;
 
-pub static BLOCK: BlockImpl<TeleportBlock> = BlockImpl(TeleportBlock);
-
 mod prompt;
-mod render;
+impl crate::game::blocks::traits::BlockRender for TeleportBlock {}
 mod ui;
 pub mod visual;
 

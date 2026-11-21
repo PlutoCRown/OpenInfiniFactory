@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::traits::BlockBehavior;
 use crate::blocks::BlockKind;
 
 pub struct PlatformBlock;
 
-pub static BLOCK: BlockImpl<PlatformBlock> = BlockImpl(PlatformBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: PlatformBlock = PlatformBlock;
 
 mod meta;
 
@@ -14,4 +14,4 @@ impl BlockBehavior for PlatformBlock {
     }
 }
 
-register_block!(BLOCK, BlockKind::Platform, editable: false, play: true);
+register_block!(BLOCK, BlockKind::Platform);

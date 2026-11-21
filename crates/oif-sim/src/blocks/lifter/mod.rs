@@ -1,10 +1,10 @@
-use crate::blocks::adapter::BlockImpl;
 use crate::blocks::BlockKind;
 pub struct LifterBlock;
 
-pub static BLOCK: BlockImpl<LifterBlock> = BlockImpl(LifterBlock);
+/// 注册到模拟目录的方块实例。
+pub static BLOCK: LifterBlock = LifterBlock;
 
 mod meta;
 mod behavior;
 
-register_block!(BLOCK, BlockKind::Lifter, editable: false, play: true);
+register_block!(BLOCK, BlockKind::Lifter);
