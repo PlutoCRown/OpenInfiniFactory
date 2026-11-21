@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use crate::game::state::{BuilderMode, GameMode};
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::render_assets::WorldRenderAssets;
-use crate::scene::BlockEntityIndex;
+use crate::game::world::rendering::BlockEntityIndex;
 
 use super::components::BlockEntity;
 use super::scene_chunks::SceneChunkMeshes;

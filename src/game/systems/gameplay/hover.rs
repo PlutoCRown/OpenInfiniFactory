@@ -20,7 +20,7 @@ use crate::game::world::rendering::{
     factory_debug_overlay_material, light_panel_transform, spawn_block_preview,
     spawn_factory_debug_overlay,
 };
-use crate::scene::BlockEntityIndex;
+use crate::game::world::rendering::BlockEntityIndex;
 use crate::shared::config::{ConfigSelectionMode, GameConfig};
 
 use super::placement::{attachment_place_block, preview_world, selected_place_block};

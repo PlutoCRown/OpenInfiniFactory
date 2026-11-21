@@ -147,7 +147,7 @@ pub fn rebuild_playing_world(
     mut render_assets: ResMut<WorldRenderAssets>,
     builder_mode: Res<crate::game::state::BuilderMode>,
     mut structure_state: ResMut<StructureState>,
-    mut index: ResMut<crate::scene::BlockEntityIndex>,
+    mut index: ResMut<crate::game::world::rendering::BlockEntityIndex>,
     mut scene_chunks: ResMut<crate::game::world::rendering::SceneChunkMeshes>,
 ) {
     render_assets.set_goal_play_visual(*builder_mode == crate::game::state::BuilderMode::Play);

@@ -330,7 +330,7 @@ mod tests {
     use crate::game::world::direction::Facing;
     use crate::game::world::grid::WorldBlocks;
     use crate::game::world::rendering::{WorldRenderAssets, spawn_block, spawn_block_preview};
-    use crate::scene::BlockEntityIndex;
+    use crate::game::world::rendering::BlockEntityIndex;
     use bevy::ecs::system::RunSystemOnce;
 
     /// 两个同向斜坡剔除贴合的三角侧面，一个反向时保留各自露出的部分。

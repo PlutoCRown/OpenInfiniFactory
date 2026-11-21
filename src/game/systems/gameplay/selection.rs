@@ -18,24 +18,20 @@ use crate::game::ui::AreaKind;
 use crate::game::ui::features::GameplayToast;
 use crate::game::world::animation::BlockAnimation;
 use crate::game::world::grid::WorldBlocks;
-use crate::game::world::rendering::{
-    BlockEntityLayer, EditBounds, EditBoundsOverlay, spawn_block_with_animation,
-};
-use crate::scene::{WorldEditScene, refresh_edit_changes};
+use crate::game::world::rendering::{EditBounds, EditBoundsOverlay};
+use crate::game::world::rendering::{WorldEditScene, refresh_animated_edit};
 use crate::shared::config::{ConfigChord, ConfigSelectionMode, GameConfig};
 use crate::shared::i18n::I18n;
 
-use super::placement::refresh_edit_generated_markers;
 use super::rules::can_delete_at;
+use crate::game::simulation::markers::refresh_edited_markers;
 
 /// 处理框选工具的点击与拖拽输入
 pub(super) fn handle_selection_area_input(
     edit: &mut WorldEditScene,
-    mouse_buttons: &ButtonInput<MouseButton>,
+    input: &crate::game::input::GameplayInputState,
     keys: &ButtonInput<KeyCode>,
     current_target: Option<crate::game::world::grid::TargetHit>,
-    place_button: MouseButton,
-    delete_button: MouseButton,
     copy_chord: ConfigChord,
     force_place: bool,
     builder_mode: BuilderMode,
@@ -47,7 +43,7 @@ pub(super) fn handle_selection_area_input(
     let mut changed = false;
     let current_target_pos = current_target.map(|t| t.pos);
 
-    if mouse_buttons.just_pressed(delete_button) {
+    if input.delete.just_pressed {
         if placement.selection.is_active() {
             let before = SelectionSnapshot::from_state(&placement.selection);
             placement.selection.clear();
@@ -95,7 +91,7 @@ pub(super) fn handle_selection_area_input(
         }
     }
 
-    if mouse_buttons.just_released(place_button) {
+    if input.place.just_released {
         if let Some(drag) = placement.selection.drag.take() {
             if drag.offset != IVec3::ZERO {
                 if let Some(bounds) = placement.selection.bounds {
@@ -118,7 +114,7 @@ pub(super) fn handle_selection_area_input(
         return changed;
     }
 
-    if !mouse_buttons.just_pressed(place_button) {
+    if !input.place.just_pressed {
         return false;
     }
 
@@ -244,30 +240,6 @@ fn selection_overwrite_targets(
     targets
 }
 
-/// 销毁指定格的方块实体
-fn despawn_blocks_at(positions: &[IVec3], edit: &mut WorldEditScene) {
-    for pos in positions {
-        if let Some((entity, block_entity)) = edit
-            .block_entities
-            .iter()
-            .find(|(_, block_entity)| block_entity.pos == *pos)
-        {
-            match block_entity.layer {
-                BlockEntityLayer::Animatable => {
-                    edit.scene.block_index.remove_animatable(*pos);
-                }
-                BlockEntityLayer::System => {
-                    edit.scene.block_index.remove_system(*pos);
-                }
-                BlockEntityLayer::Scene => {
-                    edit.scene.block_index.remove_scene(*pos);
-                }
-            }
-            edit.scene.commands.entity(entity).despawn();
-        }
-    }
-}
-
 /// 将框选区域内的方块整体平移
 fn move_selection(
     edit: &mut WorldEditScene,
@@ -332,7 +304,6 @@ fn move_selection(
 
     let mut despawn_positions: Vec<IVec3> = selected.iter().map(|(pos, _)| *pos).collect();
     despawn_positions.extend(overwrite.iter().copied());
-    despawn_blocks_at(&despawn_positions, edit);
 
     for pos in &overwrite {
         edit.world.remove(pos);
@@ -441,8 +412,6 @@ fn copy_selection(
         .collect();
     let target_positions: Vec<IVec3> = selected.iter().map(|(pos, _)| *pos + offset).collect();
 
-    despawn_blocks_at(&overwrite, edit);
-
     let patch = build_cell_patch(edit.world, &target_positions, |world| {
         for pos in &overwrite {
             world.remove(pos);
@@ -511,35 +480,14 @@ fn spawn_selection_result(
     also_dirty: impl IntoIterator<Item = IVec3>,
 ) {
     // 宿主搬移后须重建焊点/钻头等生成 marker，否则会留在原地
-    refresh_edit_generated_markers(edit.world);
 
     let mut dirty: HashSet<IVec3> = also_dirty.into_iter().collect();
     dirty.extend(animations.keys().copied());
     dirty.extend(animations.values().map(|animation| animation.from_pos));
 
+    refresh_edited_markers(edit.world, dirty.iter().copied());
     edit.structure_state.apply_factory_edit(edit.world, &dirty);
-    refresh_edit_changes(&mut edit.scene, edit.world, &dirty);
-
-    // 增量刷新会无动画生成搬移目标，再叠一层移动动画
-    for (target, animation) in &animations {
-        let block = edit.world.blocks()[target];
-        if block.kind.is_scene() {
-            continue;
-        }
-        if let Some(entity) = edit.scene.block_index.remove_animatable(*target) {
-            edit.scene.commands.entity(entity).despawn();
-        }
-        spawn_block_with_animation(
-            edit.scene.commands,
-            edit.scene.meshes,
-            edit.scene.render_assets,
-            edit.world,
-            *target,
-            block,
-            Some(*animation),
-            edit.scene.block_index,
-        );
-    }
+    refresh_animated_edit(&mut edit.scene, edit.world, &dirty, &animations);
 }
 
 /// 按当前框选和拖动状态计算选区叠层。

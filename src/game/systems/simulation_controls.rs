@@ -37,7 +37,7 @@ pub fn simulation_controls(
     block_entities: Query<Entity, With<BlockEntity>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut deps: SimulationControlDeps,
-    mut block_index: ResMut<crate::scene::BlockEntityIndex>,
+    mut block_index: ResMut<crate::game::world::rendering::BlockEntityIndex>,
     mut scene_chunks: ResMut<SceneChunkMeshes>,
     // 用 F 从停/暂停启动后，同一次按住不算加速，松手后再按才加速
     mut suppress_sim_fast_until_release: Local<bool>,

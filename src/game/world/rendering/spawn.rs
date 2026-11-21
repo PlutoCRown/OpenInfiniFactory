@@ -27,7 +27,7 @@ use crate::game::world::animation::{
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::{MaterialFace, WorldBlocks, grid_to_world};
 use crate::game::world::render_assets::{FactoryVisual, WorldRenderAssets};
-use crate::scene::BlockEntityIndex;
+use crate::game::world::rendering::BlockEntityIndex;
 
 /// 方块生成场景：决定索引、预览与图标等特殊行为
 pub enum SpawnMode<'a> {
@@ -393,26 +393,21 @@ pub(crate) fn spawn_block_model(
         timing,
         mode,
     } = opts;
-    let (
-        with_block_entity,
-        pending_generated_preview,
-        show_generator_preview,
-        icon_render,
-        edit_preview,
-        index,
-    ) = match mode {
-        SpawnMode::World {
-            index,
-            show_generator_preview,
-        } => (true, false, show_generator_preview, None, None, Some(index)),
-        SpawnMode::PendingGen => (false, true, false, None, None, None),
-        SpawnMode::Icon {
-            origin_offset,
-            layer,
-        } => (false, false, true, Some((origin_offset, layer)), None, None),
-        SpawnMode::Preview => (false, false, true, None, Some(EditPreview), None),
-    };
+    let (pending_generated_preview, show_generator_preview, icon_render, edit_preview, index) =
+        match mode {
+            SpawnMode::World {
+                index,
+                show_generator_preview,
+            } => (false, show_generator_preview, None, None, Some(index)),
+            SpawnMode::PendingGen => (true, false, None, None, None),
+            SpawnMode::Icon {
+                origin_offset,
+                layer,
+            } => (false, true, Some((origin_offset, layer)), None, None),
+            SpawnMode::Preview => (false, true, None, Some(EditPreview), None),
+        };
 
+    let with_block_entity = index.is_some();
     let connected = assets.connected_texture(data.kind);
     let rotation = |facing: Facing| {
         if connected.is_some() && data.kind.is_material() {
@@ -568,18 +563,14 @@ pub(crate) fn spawn_block_model(
         ));
     }
 
-    if with_block_entity {
+    if let Some(index) = index {
         let layer = BlockEntityLayer::from_kind(data.kind);
         entity.insert(BlockEntity {
             pos,
             id: data.id,
             layer,
         });
-        if let Some(index) = index {
-            index.insert(pos, data.id, layer, entity.id());
-        } else {
-            debug_assert!(false, "with_block_entity 时必须传入 BlockEntityIndex");
-        }
+        index.insert(pos, data.id, layer, entity.id());
     }
 
     if let Some(edit_preview) = edit_preview {

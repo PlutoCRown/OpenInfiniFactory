@@ -30,7 +30,7 @@ use crate::game::world::rendering::{
     SceneEffect, ShadowProxyMaterial, WorldRenderAssets, create_world_render_assets, despawn_world,
     environment_map_light, gameplay_ambient_light, rebuild_world_with_runtime_animations,
 };
-use crate::scene::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
+use crate::game::world::rendering::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
 use crate::shared::config::GameConfig;
 use crate::shared::i18n::I18n;
 use crate::shared::save::{PuzzleLighting, world_from_free_blocks};

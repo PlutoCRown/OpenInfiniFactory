@@ -25,12 +25,25 @@ mod scene_mesh;
 /// 按实际网格轮廓剔除同种方块的接触面。
 mod shared_faces;
 pub(crate) use shared_faces::{JoiningBlock, has_unit_cube_faces};
+mod entity_index;
+mod incremental;
 pub(crate) mod shadow_proxy_material;
 mod skybox;
 pub(crate) mod spawn;
 mod ssao_background;
 /// 持续显示焊接连接的动态电弧。
 mod weld_arc;
+pub(crate) use incremental::{PendingTeleportSnap, refresh_animated_edit};
+mod scene_render;
+mod world_edit;
+
+pub use entity_index::BlockEntityIndex;
+pub use incremental::{
+    apply_pending_teleport_snaps, apply_turn_output, block_data_at, refresh_edit_changes,
+};
+pub use scene_render::SceneRenderMut;
+pub use world_edit::WorldEditScene;
+
 mod world_rebuild;
 
 pub use crate::game::world::render_assets::WorldRenderAssets;
@@ -78,10 +91,7 @@ pub use spawn::{
 pub(crate) use spawn::{
     factory_debug_overlay_material, spawn_factory_debug_overlay, spawn_world_block_entity,
 };
-pub use world_rebuild::{
-    despawn_world, rebuild_world, rebuild_world_with_animations,
-    rebuild_world_with_runtime_animations, rebuild_world_with_timed_animations,
-};
+pub use world_rebuild::{despawn_world, rebuild_world, rebuild_world_with_runtime_animations};
 
 use crate::game::schedule::GameSet;
 use crate::game::{material_blocks, scene_blocks};
@@ -95,7 +105,7 @@ impl Plugin for WorldRenderingPlugin {
     fn build(&self, app: &mut App) {
         directional_shadows::install_3d_shadow_view_filter(app);
         ssao_background::install_ssao_background_filter(app);
-        app.init_resource::<crate::scene::BlockEntityIndex>()
+        app.init_resource::<BlockEntityIndex>()
             .init_resource::<SceneChunkMeshes>()
             .init_resource::<connected_texture::ConnectedMaterialDirty>()
             .init_resource::<crate::game::cameras::GameplayRenderThrottle>()
@@ -126,7 +136,7 @@ impl Plugin for WorldRenderingPlugin {
                 Update,
                 (
                     crate::game::world::animation::animate_blocks,
-                    crate::scene::apply_pending_teleport_snaps,
+                    apply_pending_teleport_snaps,
                     connected_texture::update_material_tiles,
                     crate::game::world::animation::scroll_conveyor_belts,
                     crate::game::world::animation::update_lifter_disk_glow,

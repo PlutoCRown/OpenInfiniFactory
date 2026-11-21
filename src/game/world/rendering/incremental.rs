@@ -423,6 +423,7 @@ pub fn refresh_positions(
     skip: &HashSet<IVec3>,
     pusher_animations: &HashMap<IVec3, PusherAnimation>,
     timing: AnimationTiming,
+    edit_animations: &HashMap<IVec3, BlockAnimation>,
 ) {
     for &pos in positions {
         if skip.contains(&pos) {
@@ -452,7 +453,10 @@ pub fn refresh_positions(
                         assets,
                         pos,
                         data,
-                        None,
+                        edit_animations
+                            .get(&pos)
+                            .copied()
+                            .filter(|a| a.block_id == data.id),
                         pusher_anim,
                         timing,
                         powered_wires.contains(&pos),
@@ -477,7 +481,19 @@ pub fn refresh_positions(
             Some(data) => {
                 if index.get_system(pos).is_none() {
                     spawn_and_index(
-                        commands, meshes, index, world, assets, pos, data, None, None, timing,
+                        commands,
+                        meshes,
+                        index,
+                        world,
+                        assets,
+                        pos,
+                        data,
+                        edit_animations
+                            .get(&pos)
+                            .copied()
+                            .filter(|a| a.block_id == data.id),
+                        None,
+                        timing,
                         false,
                     );
                 }
@@ -639,6 +655,16 @@ pub fn refresh_edit_changes(
     world: &WorldBlocks,
     changed: &HashSet<IVec3>,
 ) {
+    refresh_animated_edit(scene, world, changed, &HashMap::new());
+}
+
+/// 刷新编辑格及其邻接实体，仅向本次转向的方块安装动画。
+pub(crate) fn refresh_animated_edit(
+    scene: &mut SceneRenderMut,
+    world: &WorldBlocks,
+    changed: &HashSet<IVec3>,
+    animations: &HashMap<IVec3, BlockAnimation>,
+) {
     let SceneRenderMut {
         commands,
         meshes,
@@ -653,11 +679,12 @@ pub fn refresh_edit_changes(
         if world.system_blocks().contains_key(&pos) {
             despawn_system_at(commands, index, pos);
         }
-        // 告示正面 icon 只读 settings：强制拆再建
-        if world
-            .blocks()
-            .get(&pos)
-            .is_some_and(|block| block.kind == BlockKind::Sign)
+        // 编辑格即使沿用同一方块 ID，也可能已更换变体或朝向。
+        if changed.contains(&pos)
+            || world
+                .blocks()
+                .get(&pos)
+                .is_some_and(|block| block.kind == BlockKind::Sign)
         {
             despawn_animatable_at(commands, index, pos);
         }
@@ -673,6 +700,7 @@ pub fn refresh_edit_changes(
         &HashSet::new(),
         &HashMap::new(),
         AnimationTiming::edit(),
+        animations,
     );
     if assets.has_connected_materials() {
         queue_material_tiles(commands, changed.iter().copied());
@@ -838,6 +866,7 @@ pub fn apply_turn_output(
         &skip,
         &pusher_animations,
         timing,
+        &HashMap::new(),
     );
     stats.render_refresh_ms = elapsed_ms(mark);
     mark = bevy::platform::time::Instant::now();

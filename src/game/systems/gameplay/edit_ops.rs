@@ -7,11 +7,53 @@ use crate::game::state::PlacementState;
 use crate::game::ui::InventoryItems;
 use crate::game::world::animation::BlockAnimation;
 use crate::game::world::grid::WorldBlocks;
-use crate::game::world::rendering::{rebuild_world, rebuild_world_with_animations};
-use crate::scene::WorldEditScene;
+use crate::game::world::rendering::WorldEditScene;
+use crate::game::world::rendering::{refresh_animated_edit, refresh_edit_changes};
 
-use super::placement::{despawn_block_entities, refresh_edit_generated_markers};
 use super::rules::can_manual_rotate;
+use crate::game::simulation::markers::refresh_edited_markers;
+
+/// 找出准星实际命中的电线表面。
+pub(super) fn wire_panel_target(
+    world: &WorldBlocks,
+    target: Option<crate::game::world::grid::TargetHit>,
+) -> Option<(IVec3, crate::game::world::grid::MaterialFace)> {
+    let hit = target.filter(|hit| hit.normal != IVec3::ZERO)?;
+    let block = world.blocks().get(&hit.pos)?;
+    (block.kind.signal_behavior(block.facing) == Some(crate::game::blocks::SignalBehavior::Wire))
+        .then(|| {
+            (
+                hit.pos,
+                crate::game::world::grid::MaterialFace::new(block.id, hit.normal),
+            )
+        })
+}
+
+/// 增删一个灯面，统一记录撤销历史和刷新连线外观。
+pub(super) fn set_wire_panel(
+    edit: &mut WorldEditScene,
+    pos: IVec3,
+    face: crate::game::world::grid::MaterialFace,
+    installed: bool,
+) {
+    use crate::game::edit_history::{FacePanelDelta, WorldPatch};
+    edit.edit_history.flush_pending_rotation();
+    let patch = WorldPatch {
+        face_panels: vec![FacePanelDelta {
+            pos,
+            face,
+            before: !installed,
+            after: installed,
+        }],
+        ..default()
+    };
+    patch.apply_forward(edit.world);
+    edit.edit_history.record(patch);
+    let changed = std::collections::HashSet::from([pos]);
+    edit.structure_state
+        .apply_factory_edit(edit.world, &changed);
+    refresh_edit_changes(&mut edit.scene, edit.world, &changed);
+}
 
 /// 从准星目标拾取方块到快捷栏
 pub(super) fn pick_target_block(
@@ -45,7 +87,7 @@ pub(super) fn pick_target_block(
     placement.edit_gesture = None;
 }
 
-/// 切换目标方块的变体并重建场景
+/// 切换目标方块的变体并刷新相邻格
 pub(super) fn alternate_block_at(edit: &mut WorldEditScene, pos: IVec3) -> bool {
     let patch = build_cell_patch(edit.world, &[pos], |world| {
         let Some(mut block) = world.blocks().get(&pos).copied() else {
@@ -65,28 +107,15 @@ pub(super) fn alternate_block_at(edit: &mut WorldEditScene, pos: IVec3) -> bool 
         return false;
     }
     edit.edit_history.record(patch);
-    refresh_edit_generated_markers(edit.world);
+    let changed = std::collections::HashSet::from([pos]);
+    refresh_edited_markers(edit.world, [pos]);
     edit.structure_state
-        .apply_factory_edit(edit.world, &std::collections::HashSet::from([pos]));
-    despawn_block_entities(
-        edit.scene.commands,
-        edit.scene.meshes,
-        edit.block_entities,
-        edit.scene.block_index,
-        edit.scene.scene_chunks,
-    );
-    rebuild_world(
-        edit.scene.commands,
-        edit.scene.meshes,
-        edit.world,
-        edit.scene.render_assets,
-        edit.scene.block_index,
-        edit.scene.scene_chunks,
-    );
+        .apply_factory_edit(edit.world, &changed);
+    refresh_edit_changes(&mut edit.scene, edit.world, &changed);
     true
 }
 
-/// 旋转目标方块朝向并重建场景
+/// 旋转目标方块朝向并刷新相邻格
 pub(super) fn rotate_block_at(edit: &mut WorldEditScene, pos: IVec3, reverse: bool) -> bool {
     let in_system = !edit.world.blocks().contains_key(&pos);
     let Some(mut block) = (if in_system {
@@ -106,39 +135,26 @@ pub(super) fn rotate_block_at(edit: &mut WorldEditScene, pos: IVec3, reverse: bo
     let updated = block;
     edit.world.insert(pos, updated);
 
-    refresh_edit_generated_markers(edit.world);
-    let mut animations = std::collections::HashMap::new();
-    animations.insert(
-        pos,
-        BlockAnimation {
-            block_id: updated.id,
-            from_pos: pos,
-            to_pos: pos,
-            from_facing,
-            to_facing: updated.facing,
-            kind: crate::game::world::animation::BlockAnimationKind::Move,
-            duration: None,
-            progress: None,
-        },
-    );
+    let changed = std::collections::HashSet::from([pos]);
+    refresh_edited_markers(edit.world, [pos]);
+    let animation = BlockAnimation {
+        block_id: updated.id,
+        from_pos: pos,
+        to_pos: pos,
+        from_facing,
+        to_facing: updated.facing,
+        kind: crate::game::world::animation::BlockAnimationKind::Move,
+        duration: None,
+        progress: None,
+    };
 
     edit.structure_state
-        .apply_factory_edit(edit.world, &std::collections::HashSet::from([pos]));
-    despawn_block_entities(
-        edit.scene.commands,
-        edit.scene.meshes,
-        edit.block_entities,
-        edit.scene.block_index,
-        edit.scene.scene_chunks,
-    );
-    rebuild_world_with_animations(
-        edit.scene.commands,
-        edit.scene.meshes,
+        .apply_factory_edit(edit.world, &changed);
+    refresh_animated_edit(
+        &mut edit.scene,
         edit.world,
-        edit.scene.render_assets,
-        &animations,
-        edit.scene.block_index,
-        edit.scene.scene_chunks,
+        &changed,
+        &std::collections::HashMap::from([(pos, animation)]),
     );
     true
 }

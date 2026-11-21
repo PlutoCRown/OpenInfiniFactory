@@ -429,6 +429,19 @@ impl WorldBlocks {
         self.topology_revision = self.topology_revision.wrapping_add(1);
     }
 
+    /// 仅移除系统层的虚拟标记，保留同格工厂方块的配置和引用。
+    pub(crate) fn remove_generated_marker_at(&mut self, pos: IVec3) {
+        if self
+            .system_blocks
+            .get(&pos)
+            .is_some_and(|block| block.kind.is_generated_marker())
+            && let Some(block) = self.system_blocks.remove(&pos)
+        {
+            self.adjust_marker_count(block, -1);
+            self.topology_revision = self.topology_revision.wrapping_add(1);
+        }
+    }
+
     /// 批量应用材料焊缝差异并统一使材料结构缓存失效
     pub fn apply_material_weld_changes(
         &mut self,

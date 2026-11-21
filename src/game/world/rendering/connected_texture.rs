@@ -10,7 +10,7 @@ use crate::game::blocks::BlockData;
 use crate::game::world::animation::AnimatedBlock;
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::WorldBlocks;
-use crate::scene::{BlockEntityIndex, PendingTeleportSnap};
+use crate::game::world::rendering::{BlockEntityIndex, PendingTeleportSnap};
 
 use super::scene_mesh::{CUBE_FACES, SCENE_FACE_NEIGHBOR};
 use super::{BlockEntity, WorldRenderAssets};

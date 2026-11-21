@@ -1,5 +1,4 @@
 pub mod game;
-pub mod scene;
 pub mod shared;
 pub mod sim_bridge;
 

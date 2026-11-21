@@ -18,7 +18,7 @@ use crate::game::world::rendering::{
     PendingGeneratedPreview, PortalFlashQueue, SceneChunkMeshes, WorldRenderAssets,
     spawn_pending_generated_block,
 };
-use crate::scene::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
+use crate::game::world::rendering::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
 use oif_sim::simulation::core::TurnRunner;
 
 /// 表现层提交状态：已提交世界与上次通电电线集

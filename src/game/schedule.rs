@@ -204,7 +204,7 @@ mod integration_tests {
         );
         assert!(
             app.world()
-                .contains_resource::<crate::scene::BlockEntityIndex>()
+                .contains_resource::<crate::game::world::rendering::BlockEntityIndex>()
         );
         app.world_mut().schedule_scope(Startup, |world, schedule| {
             schedule

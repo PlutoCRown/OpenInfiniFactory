@@ -16,8 +16,8 @@ use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{
     BlockEntity, SceneChunkMeshes, SceneEffect, WorldRenderAssets, despawn_world, rebuild_world,
 };
-use crate::scene::BlockEntityIndex;
-use crate::scene::{SceneRenderMut, refresh_edit_changes};
+use crate::game::world::rendering::BlockEntityIndex;
+use crate::game::world::rendering::{SceneRenderMut, refresh_edit_changes};
 use crate::shared::save::SaveState;
 
 /// 世界编辑及其增量渲染所需的最小 ECS 访问包

@@ -2,14 +2,13 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use std::collections::HashSet;
 
 use crate::game::audio::{PlaySound, SoundId};
 use crate::game::blocks::{BlockData, BlockPresent};
-use crate::game::edit_history::{FacePanelDelta, WorldPatch, build_cell_patch};
+use crate::game::edit_history::build_cell_patch;
 use crate::game::local_player::PlacementPlayerMut;
 use crate::game::player::controller::{FlyCamera, teleport_player_preserve_offset};
-use crate::game::simulation::markers::refresh_static_generated_markers;
+use crate::game::simulation::markers::refresh_edited_markers;
 use crate::game::simulation::structure_state::StructureState;
 use crate::game::state::{
     BuilderMode, EditGesture, EditGestureKind, PlacementState, SolutionState, WorldEntryMode,
@@ -19,17 +18,19 @@ use crate::game::ui::features::GameplayToast;
 use crate::game::ui::features::block_panels::OpenBlockPanelRequest;
 use crate::game::ui::{AreaKind, InventoryItems};
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::{MaterialFace, WorldBlocks};
+use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{
-    BlockEntity, EditPreview, SceneChunkMeshes, WorldRenderAssets, despawn_edit_previews,
-    spawn_block_preview,
+    BlockEntityIndex, SceneRenderMut, WorldEditScene, refresh_edit_changes,
 };
-use crate::scene::{BlockEntityIndex, SceneRenderMut, WorldEditScene, refresh_edit_changes};
+use crate::game::world::rendering::{
+    EditPreview, SceneChunkMeshes, WorldRenderAssets, despawn_edit_previews, spawn_block_preview,
+};
 use crate::shared::config::{ConfigSelectionMode, GameConfig};
 use crate::shared::i18n::I18n;
 
 use super::edit_ops::{
-    alternate_block_at, pick_target_block, rotate_block_at, rotate_facing, shift_pressed,
+    alternate_block_at, pick_target_block, rotate_block_at, rotate_facing, set_wire_panel,
+    shift_pressed, wire_panel_target,
 };
 use super::edit_timing::EditBatchTiming;
 use super::rules::{
@@ -42,7 +43,6 @@ use super::selection::{handle_selection_area_input, selection_positions};
 pub struct PlacementQueries<'w, 's> {
     commands: Commands<'w, 's>,
     meshes: ResMut<'w, Assets<Mesh>>,
-    block_entities: Query<'w, 's, (Entity, &'static BlockEntity)>,
     edit_previews: Query<'w, 's, Entity, With<EditPreview>>,
     fly_camera: Query<'w, 's, &'static Transform, With<FlyCamera>>,
     render_assets: Option<Res<'w, WorldRenderAssets>>,
@@ -58,7 +58,6 @@ pub struct PlacementQueries<'w, 's> {
 
 /// 处理放置/删除手势、取块、旋转与框选入口
 pub fn placement_input(
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut world: ResMut<WorldBlocks>,
     mut solution_state: ResMut<SolutionState>,
@@ -73,7 +72,6 @@ pub fn placement_input(
     let PlacementQueries {
         mut commands,
         mut meshes,
-        block_entities,
         edit_previews,
         fly_camera,
         render_assets,
@@ -100,24 +98,23 @@ pub fn placement_input(
     let Some(render_assets) = render_assets.as_ref() else {
         return;
     };
-    let place_button = config
-        .input(crate::shared::config::ActionKeyName::Place)
-        .mouse_button()
-        .unwrap_or(MouseButton::Left);
-    let delete_button = config
-        .input(crate::shared::config::ActionKeyName::Delete)
-        .mouse_button()
-        .unwrap_or(MouseButton::Right);
-    let pick_button = config
-        .input(crate::shared::config::ActionKeyName::Pick)
-        .mouse_button()
-        .unwrap_or(MouseButton::Middle);
-
+    let mut edit = WorldEditScene {
+        scene: SceneRenderMut {
+            commands: &mut commands,
+            meshes: &mut meshes,
+            render_assets: &render_assets,
+            block_index: &mut block_index,
+            scene_chunks: &mut scene_chunks,
+        },
+        world: &mut world,
+        structure_state: &mut structure_state,
+        edit_history,
+    };
     // 模拟期禁止编辑，但仍允许右键传送玩家
     if gate.simulation.is_active() {
         placement.edit_gesture = None;
         placement.gesture_audio_cells = None;
-        despawn_edit_previews(&mut commands, &edit_previews);
+        despawn_edit_previews(edit.scene.commands, &edit_previews);
         if builder_mode == BuilderMode::Play && input.delete.just_pressed {
             let current_target_pos = placement.target.map(|target| target.pos);
             if let Some(pos) = current_target_pos {
@@ -130,22 +127,6 @@ pub fn placement_input(
     if input.cancel_edit_gesture {
         if let Some(gesture) = placement.edit_gesture.as_mut() {
             gesture.canceled = true;
-        }
-    }
-
-    if input.open_block_config {
-        let current_target_pos = placement.target.map(|target| target.pos);
-        if open_target_block_ui(
-            current_target_pos,
-            &world,
-            builder_mode,
-            solution_state.entry,
-            &mut panel_requests,
-        ) {
-            placement.edit_gesture = None;
-            placement.selection.clear();
-            despawn_edit_previews(&mut commands, &edit_previews);
-            return;
         }
     }
 
@@ -167,13 +148,13 @@ pub fn placement_input(
     let current_delete_at = placement.target.map(|target| target.pos);
     let current_target_pos = placement.target.map(|target| target.pos);
     let force_place = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    // 触控下配置走独立按钮，放置键不再误开面板
-    if input.place.just_pressed
-        && !force_place
-        && !touch.enabled
+    // 专用动作与桌面放置键共用开面板和清理手势的入口。
+    let wants_panel =
+        input.open_block_config || (input.place.just_pressed && !force_place && !touch.enabled);
+    if wants_panel
         && open_target_block_ui(
             current_target_pos,
-            &world,
+            edit.world,
             builder_mode,
             solution_state.entry,
             &mut panel_requests,
@@ -181,52 +162,35 @@ pub fn placement_input(
     {
         placement.edit_gesture = None;
         placement.selection.clear();
-        despawn_edit_previews(&mut commands, &edit_previews);
+        despawn_edit_previews(edit.scene.commands, &edit_previews);
         return;
     }
 
     if selected_area(&player.inventory, placement) == Some(AreaKind::Selection) {
         let copy_chord = config.chord(crate::shared::config::ActionKeyName::Copy);
-        {
-            let mut edit = WorldEditScene {
-                scene: SceneRenderMut {
-                    commands: &mut commands,
-                    meshes: &mut meshes,
-                    render_assets: &render_assets,
-                    block_index: &mut block_index,
-                    scene_chunks: &mut scene_chunks,
-                },
-                world: &mut world,
-                structure_state: &mut structure_state,
-                edit_history,
-                block_entities: &block_entities,
-            };
-            if handle_selection_area_input(
-                &mut edit,
-                &mouse_buttons,
-                &keys,
-                placement.target,
-                place_button,
-                delete_button,
-                copy_chord,
-                force_place,
-                builder_mode,
-                solution_state.entry,
-                placement,
-                &locale,
-                &mut toast,
-            ) {
-                solution_state.dirty = true;
-                sound_writer.write(PlaySound {
-                    sound: SoundId::UiClick,
-                    position: None,
-                    gain: 1.0,
-                    delay: 0.0,
-                    speed: 1.0,
-                });
-            }
+        if handle_selection_area_input(
+            &mut edit,
+            &input,
+            &keys,
+            placement.target,
+            copy_chord,
+            force_place,
+            builder_mode,
+            solution_state.entry,
+            placement,
+            &locale,
+            &mut toast,
+        ) {
+            solution_state.dirty = true;
+            sound_writer.write(PlaySound {
+                sound: SoundId::UiClick,
+                position: None,
+                gain: 1.0,
+                delay: 0.0,
+                speed: 1.0,
+            });
         }
-        despawn_edit_previews(&mut commands, &edit_previews);
+        despawn_edit_previews(edit.scene.commands, &edit_previews);
         return;
     }
 
@@ -236,48 +200,33 @@ pub fn placement_input(
 
     if input.pick.just_pressed {
         if let Some(pos) = current_target_pos {
-            pick_target_block(pos, &world, placement, &mut player.inventory);
+            pick_target_block(pos, edit.world, placement, &mut player.inventory);
         }
         placement.edit_gesture = None;
-        despawn_edit_previews(&mut commands, &edit_previews);
+        despawn_edit_previews(edit.scene.commands, &edit_previews);
         return;
     }
 
     if builder_mode == BuilderMode::Play && !gate.simulation.is_active() && input.alternate {
         if let Some(pos) = current_target_pos {
-            edit_history.flush_pending_rotation();
-            {
-                let mut edit = WorldEditScene {
-                    scene: SceneRenderMut {
-                        commands: &mut commands,
-                        meshes: &mut meshes,
-                        render_assets: &render_assets,
-                        block_index: &mut block_index,
-                        scene_chunks: &mut scene_chunks,
-                    },
-                    world: &mut world,
-                    structure_state: &mut structure_state,
-                    edit_history,
-                    block_entities: &block_entities,
-                };
-                if alternate_block_at(&mut edit, pos) {
-                    solution_state.dirty = true;
-                    sound_writer.write(PlaySound {
-                        sound: SoundId::UiClick,
-                        position: None,
-                        gain: 1.0,
-                        delay: 0.0,
-                        speed: 1.0,
-                    });
-                    // C 切变体后：后续放置朝向跟这个方块对齐
-                    if let Some(block) = edit.world.blocks().get(&pos) {
-                        placement.preview_facing = block.facing;
-                    }
+            edit.edit_history.flush_pending_rotation();
+            if alternate_block_at(&mut edit, pos) {
+                solution_state.dirty = true;
+                sound_writer.write(PlaySound {
+                    sound: SoundId::UiClick,
+                    position: None,
+                    gain: 1.0,
+                    delay: 0.0,
+                    speed: 1.0,
+                });
+                // C 切变体后：后续放置朝向跟这个方块对齐
+                if let Some(block) = edit.world.blocks().get(&pos) {
+                    placement.preview_facing = block.facing;
                 }
             }
         }
         placement.edit_gesture = None;
-        despawn_edit_previews(&mut commands, &edit_previews);
+        despawn_edit_previews(edit.scene.commands, &edit_previews);
         return;
     }
 
@@ -291,52 +240,37 @@ pub fn placement_input(
                 }
             }
         } else if let Some(pos) = current_target_pos {
-            edit_history.prepare_rotation(&world, pos);
-            {
-                let mut edit = WorldEditScene {
-                    scene: SceneRenderMut {
-                        commands: &mut commands,
-                        meshes: &mut meshes,
-                        render_assets: &render_assets,
-                        block_index: &mut block_index,
-                        scene_chunks: &mut scene_chunks,
-                    },
-                    world: &mut world,
-                    structure_state: &mut structure_state,
-                    edit_history,
-                    block_entities: &block_entities,
-                };
-                if rotate_block_at(&mut edit, pos, reverse_rotation) {
-                    let facing = edit
-                        .world
-                        .blocks()
-                        .get(&pos)
-                        .or_else(|| edit.world.system_blocks().get(&pos))
-                        .map(|block| block.facing);
-                    if let Some(facing) = facing {
-                        edit.edit_history.finish_rotation(pos, facing);
-                        // R 转世界上的方块后：放置朝向跟它对齐
-                        placement.preview_facing = facing;
-                    }
-                    solution_state.dirty = true;
-                    sound_writer.write(PlaySound {
-                        sound: SoundId::UiClick,
-                        position: None,
-                        gain: 1.0,
-                        delay: 0.0,
-                        speed: 1.0,
-                    });
-                } else if selected_place_block(
-                    &player.inventory,
-                    builder_mode,
-                    solution_state.entry,
-                    placement,
-                )
-                .is_some_and(|block| can_manual_rotate(block.kind))
-                {
-                    placement.preview_facing =
-                        rotate_facing(placement.preview_facing, reverse_rotation);
+            edit.edit_history.prepare_rotation(edit.world, pos);
+            if rotate_block_at(&mut edit, pos, reverse_rotation) {
+                let facing = edit
+                    .world
+                    .blocks()
+                    .get(&pos)
+                    .or_else(|| edit.world.system_blocks().get(&pos))
+                    .map(|block| block.facing);
+                if let Some(facing) = facing {
+                    edit.edit_history.finish_rotation(pos, facing);
+                    // R 转世界上的方块后：放置朝向跟它对齐
+                    placement.preview_facing = facing;
                 }
+                solution_state.dirty = true;
+                sound_writer.write(PlaySound {
+                    sound: SoundId::UiClick,
+                    position: None,
+                    gain: 1.0,
+                    delay: 0.0,
+                    speed: 1.0,
+                });
+            } else if selected_place_block(
+                &player.inventory,
+                builder_mode,
+                solution_state.entry,
+                placement,
+            )
+            .is_some_and(|block| can_manual_rotate(block.kind))
+            {
+                placement.preview_facing =
+                    rotate_facing(placement.preview_facing, reverse_rotation);
             }
         } else if selected_place_block(
             &player.inventory,
@@ -353,75 +287,34 @@ pub fn placement_input(
     if input.delete.just_pressed {
         if builder_mode == BuilderMode::Play {
             if let Some(pos) = current_target_pos.filter(|pos| {
-                world.system_blocks().get(pos).is_some_and(|block| {
+                edit.world.system_blocks().get(pos).is_some_and(|block| {
                     block
                         .kind
                         .material_processor()
                         .is_some_and(|processor| processor.is_teleport())
-                }) && world.teleport_partner(*pos).is_some()
+                }) && edit.world.teleport_partner(*pos).is_some()
             }) {
                 teleport_requests.write(PlayerTeleportRequest(pos));
                 placement.edit_gesture = None;
-                despawn_edit_previews(&mut commands, &edit_previews);
+                despawn_edit_previews(edit.scene.commands, &edit_previews);
                 return;
             }
         }
-        // 优先卸下瞄准面的灯面板（不占格，点对面删除）
-        if let Some(target) = placement
-            .target
-            .filter(|target| target.normal != IVec3::ZERO)
+        if let Some((pos, face)) = wire_panel_target(edit.world, placement.target)
+            && edit.world.wire_face_panels().contains(&face)
         {
-            if let Some(block) = world.blocks().get(&target.pos).copied() {
-                if block.kind.signal_behavior(block.facing)
-                    == Some(crate::game::blocks::SignalBehavior::Wire)
-                {
-                    let face = MaterialFace::new(block.id, target.normal);
-                    if world.wire_face_panels().contains(&face) {
-                        edit_history.flush_pending_rotation();
-                        let patch = WorldPatch {
-                            face_panels: vec![FacePanelDelta {
-                                pos: target.pos,
-                                face,
-                                before: true,
-                                after: false,
-                            }],
-                            ..Default::default()
-                        };
-                        patch.apply_forward(&mut world);
-                        edit_history.record(patch);
-                        refresh_static_generated_markers(&mut world);
-                        let wire_neighbors = HashSet::from([
-                            target.pos,
-                            target.pos + IVec3::X,
-                            target.pos + IVec3::NEG_X,
-                            target.pos + IVec3::Y,
-                            target.pos + IVec3::NEG_Y,
-                            target.pos + IVec3::Z,
-                            target.pos + IVec3::NEG_Z,
-                        ]);
-                        let mut scene = SceneRenderMut {
-                            commands: &mut commands,
-                            meshes: &mut meshes,
-                            render_assets: &render_assets,
-                            block_index: &mut block_index,
-                            scene_chunks: &mut scene_chunks,
-                        };
-                        structure_state.apply_factory_edit(&world, &wire_neighbors);
-                        refresh_edit_changes(&mut scene, &world, &wire_neighbors);
-                        solution_state.dirty = true;
-                        sound_writer.write(PlaySound {
-                            sound: SoundId::BlockBreak,
-                            position: None,
-                            gain: 1.0,
-                            delay: 0.0,
-                            speed: 1.0,
-                        });
-                        placement.edit_gesture = None;
-                        despawn_edit_previews(&mut commands, &edit_previews);
-                        return;
-                    }
-                }
-            }
+            set_wire_panel(&mut edit, pos, face, false);
+            solution_state.dirty = true;
+            sound_writer.write(PlaySound {
+                sound: SoundId::BlockBreak,
+                position: None,
+                gain: 1.0,
+                delay: 0.0,
+                speed: 1.0,
+            });
+            placement.edit_gesture = None;
+            despawn_edit_previews(edit.scene.commands, &edit_previews);
+            return;
         }
         match placement.edit_gesture.as_mut() {
             Some(gesture) if matches!(gesture.kind, EditGestureKind::Place { .. }) => {
@@ -448,68 +341,23 @@ pub fn placement_input(
     if input.place.just_pressed {
         // 灯面板：点在电线表面即时粘贴，不走占格手势
         if player.inventory.hotbar[placement.selected].is_some_and(|item| item.is_light_panel()) {
-            let item_name = locale.t("item.light_panel").to_string();
-            let mut placed = false;
-            if let Some(target) = placement
-                .target
-                .filter(|target| target.normal != IVec3::ZERO)
-            {
-                if let Some(block) = world.blocks().get(&target.pos).copied() {
-                    if block.kind.signal_behavior(block.facing)
-                        == Some(crate::game::blocks::SignalBehavior::Wire)
-                    {
-                        let face = MaterialFace::new(block.id, target.normal);
-                        if !world.wire_face_panels().contains(&face) {
-                            edit_history.flush_pending_rotation();
-                            let patch = WorldPatch {
-                                face_panels: vec![FacePanelDelta {
-                                    pos: target.pos,
-                                    face,
-                                    before: false,
-                                    after: true,
-                                }],
-                                ..Default::default()
-                            };
-                            patch.apply_forward(&mut world);
-                            edit_history.record(patch);
-                            let wire_neighbors = HashSet::from([
-                                target.pos,
-                                target.pos + IVec3::X,
-                                target.pos + IVec3::NEG_X,
-                                target.pos + IVec3::Y,
-                                target.pos + IVec3::NEG_Y,
-                                target.pos + IVec3::Z,
-                                target.pos + IVec3::NEG_Z,
-                            ]);
-                            let mut scene = SceneRenderMut {
-                                commands: &mut commands,
-                                meshes: &mut meshes,
-                                render_assets: &render_assets,
-                                block_index: &mut block_index,
-                                scene_chunks: &mut scene_chunks,
-                            };
-                            structure_state.apply_factory_edit(&world, &wire_neighbors);
-                            refresh_edit_changes(&mut scene, &world, &wire_neighbors);
-                            solution_state.dirty = true;
-                            placed = true;
-                            sound_writer.write(PlaySound {
-                                sound: SoundId::BlockPlace,
-                                position: None,
-                                gain: 1.0,
-                                delay: 0.0,
-                                speed: 1.0,
-                            });
-                        } else {
-                            placed = true;
-                        }
-                    }
+            if let Some((pos, face)) = wire_panel_target(edit.world, placement.target) {
+                if !edit.world.wire_face_panels().contains(&face) {
+                    set_wire_panel(&mut edit, pos, face, true);
+                    solution_state.dirty = true;
+                    sound_writer.write(PlaySound {
+                        sound: SoundId::BlockPlace,
+                        position: None,
+                        gain: 1.0,
+                        delay: 0.0,
+                        speed: 1.0,
+                    });
                 }
-            }
-            if !placed {
-                toast.show_cannot_place_on_surface(&locale, &item_name);
+            } else {
+                toast.show_cannot_place_on_surface(&locale, locale.t("item.light_panel"));
             }
             placement.edit_gesture = None;
-            despawn_edit_previews(&mut commands, &edit_previews);
+            despawn_edit_previews(edit.scene.commands, &edit_previews);
             return;
         }
         match placement.edit_gesture.as_mut() {
@@ -531,7 +379,9 @@ pub fn placement_input(
                             })
                             .unwrap_or(IVec3::Y);
                         if block.kind.attaches_to_factory_face()
-                            && !world.can_place_sign_on_face(start - plane_normal, plane_normal)
+                            && !edit
+                                .world
+                                .can_place_sign_on_face(start - plane_normal, plane_normal)
                         {
                             let item_name = locale.t(block.kind.name_key()).to_string();
                             toast.show_cannot_place_on_surface(&locale, &item_name);
@@ -571,32 +421,17 @@ pub fn placement_input(
                     }
                     _ => None,
                 };
-                let committed = {
-                    let mut edit = WorldEditScene {
-                        scene: SceneRenderMut {
-                            commands: &mut commands,
-                            meshes: &mut meshes,
-                            render_assets: &render_assets,
-                            block_index: &mut block_index,
-                            scene_chunks: &mut scene_chunks,
-                        },
-                        world: &mut world,
-                        structure_state: &mut structure_state,
-                        edit_history,
-                        block_entities: &block_entities,
-                    };
-                    commit_edit_gesture(
-                        &mut edit,
-                        gesture,
-                        current_place_at,
-                        current_delete_at,
-                        &config,
-                        builder_mode,
-                        solution_state.entry,
-                        player_pos,
-                        &mut edit_timing,
-                    )
-                };
+                let committed = commit_edit_gesture(
+                    &mut edit,
+                    gesture,
+                    current_place_at,
+                    current_delete_at,
+                    &config,
+                    builder_mode,
+                    solution_state.entry,
+                    player_pos,
+                    &mut edit_timing,
+                );
                 if committed {
                     solution_state.dirty = true;
                     sound_writer.write(PlaySound {
@@ -618,7 +453,7 @@ pub fn placement_input(
         }
     }
 
-    despawn_edit_previews(&mut commands, &edit_previews);
+    despawn_edit_previews(edit.scene.commands, &edit_previews);
     if let Some(gesture) = &placement.edit_gesture {
         if !gesture.canceled {
             let end = match &gesture.kind {
@@ -647,13 +482,13 @@ pub fn placement_input(
                 gesture,
                 current_place_at,
                 &config,
-                &world,
+                edit.world,
                 builder_mode,
                 solution_state.entry,
                 player_pos,
-                &mut commands,
-                &mut meshes,
-                &render_assets,
+                edit.scene.commands,
+                edit.scene.meshes,
+                edit.scene.render_assets,
             );
         } else {
             placement.gesture_audio_cells = None;
@@ -661,8 +496,6 @@ pub fn placement_input(
     } else {
         placement.gesture_audio_cells = None;
     }
-
-    let _ = (place_button, delete_button, pick_button);
 }
 
 /// 取当前快捷栏选中的可放置方块
@@ -747,27 +580,7 @@ fn open_target_block_ui(
     true
 }
 
-/// 清除全部方块实体并重置索引
-pub(super) fn despawn_block_entities(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    block_entities: &Query<(Entity, &BlockEntity)>,
-    block_index: &mut BlockEntityIndex,
-    scene_chunks: &mut SceneChunkMeshes,
-) {
-    block_index.clear();
-    crate::game::world::rendering::clear_scene_chunks(commands, meshes, scene_chunks);
-    for (entity, _) in block_entities {
-        commands.entity(entity).despawn();
-    }
-}
-
-/// 编辑后刷新静态生成标记
-pub(super) fn refresh_edit_generated_markers(world: &mut WorldBlocks) {
-    refresh_static_generated_markers(world);
-}
-
-/// 提交放置/删除手势并写入历史
+/// 提交手势涉及的格子并记录可撤销的变更。
 fn commit_edit_gesture(
     edit: &mut WorldEditScene,
     gesture: EditGesture,
@@ -846,7 +659,7 @@ fn commit_edit_gesture(
     let changed_positions = patch.affected_positions();
     let cell_count = changed_positions.len();
     edit.edit_history.record(patch);
-    refresh_edit_generated_markers(edit.world);
+    refresh_edited_markers(edit.world, changed_positions.iter().copied());
     edit.structure_state
         .apply_factory_edit(edit.world, &changed_positions);
     refresh_edit_changes(&mut edit.scene, edit.world, &changed_positions);
@@ -930,6 +743,6 @@ pub(super) fn preview_world(
     for pos in positions {
         preview.insert(*pos, block);
     }
-    refresh_edit_generated_markers(&mut preview);
+    refresh_edited_markers(&mut preview, positions.iter().copied());
     preview
 }
