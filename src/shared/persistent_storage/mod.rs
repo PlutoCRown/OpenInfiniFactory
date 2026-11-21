@@ -66,6 +66,30 @@ pub fn read_save_asset(save_name: &str, file: &str) -> Option<Arc<[u8]>> {
         .cloned()
 }
 
+/// 查找已载入存档中某个资源目录是否存在。
+pub(crate) fn has_save_asset_directory(save_name: &str, directory: &str) -> bool {
+    let prefix = format!("{}/", save_file_key(save_name, directory));
+    lock_vault()
+        .entries
+        .keys()
+        .any(|key| key.starts_with(&prefix))
+}
+
+/// 从同一份存档快照列出资源包的直接子目录。
+pub(crate) fn save_asset_subdirectories(save_name: &str, directory: &str) -> Vec<String> {
+    let prefix = format!("{}/", save_file_key(save_name, directory));
+    lock_vault()
+        .entries
+        .keys()
+        .filter_map(|key| {
+            let (child, _) = key.strip_prefix(&prefix)?.split_once('/')?;
+            Some(child.to_owned())
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// 写入存档附件，内建谜题仅允许更新收藏和游玩时间。
 pub fn write_save_bytes(save_name: &str, file: &str, value: &[u8]) -> bool {
     let mut vault = lock_vault();

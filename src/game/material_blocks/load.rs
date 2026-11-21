@@ -30,86 +30,56 @@ pub struct MaterialPackRegistries<'a> {
     pub paints: &'a mut PaintMaterialRegistry,
 }
 
-/// 加载全局 `assets/material_blocks|stamp_materials|paint_materials/`
+/// 已验证的材料、印花和漆面资源及其模拟目录。
+pub(crate) struct MaterialPackSet {
+    materials: (MaterialBlockCatalog, Vec<MaterialBlockPresentation>),
+    stamps: (StampMaterialCatalog, Vec<StampMaterialPresentation>),
+    paints: (PaintMaterialCatalog, Vec<PaintMaterialPresentation>),
+}
+
+impl MaterialPackSet {
+    /// 一次安装所有相关目录，避免关卡部分加载。
+    pub fn install(self, registries: MaterialPackRegistries<'_>) {
+        install_material_catalog(self.materials.0);
+        install_stamp_catalog(self.stamps.0);
+        install_paint_catalog(self.paints.0);
+        registries.materials.clear();
+        for presentation in self.materials.1 {
+            registries.materials.insert(presentation);
+        }
+        registries.stamps.clear();
+        for presentation in self.stamps.1 {
+            registries.stamps.insert(presentation);
+        }
+        registries.paints.clear();
+        for presentation in self.paints.1 {
+            registries.paints.insert(presentation);
+        }
+    }
+}
+
+/// 扫描全局和当前关卡声明的材料资源。
+pub(crate) fn prepare_material_packs(puzzle_dir: Option<&Path>) -> Result<MaterialPackSet, String> {
+    let asset_root = PathBuf::from(platform::asset_path());
+    let roots = |category| -> Vec<PathBuf> {
+        std::iter::once(asset_root.join(category))
+            .chain(puzzle_dir.map(|dir| dir.join("assets").join(category)))
+            .collect()
+    };
+    Ok(MaterialPackSet {
+        materials: scan_material_roots(&roots(MATERIAL_BLOCKS_DIR))?,
+        stamps: scan_stamp_roots(&roots(STAMP_MATERIALS_DIR))?,
+        paints: scan_paint_roots(&roots(PAINT_MATERIALS_DIR))?,
+    })
+}
+
+/// 加载全局材料、印花和漆面资源。
 pub fn load_global_material_packs(registries: MaterialPackRegistries<'_>) -> Result<(), String> {
-    let asset_root = PathBuf::from(platform::asset_path());
-    load_from_roots(
-        &[asset_root.join(MATERIAL_BLOCKS_DIR)],
-        &[asset_root.join(STAMP_MATERIALS_DIR)],
-        &[asset_root.join(PAINT_MATERIALS_DIR)],
-        registries,
-    )
-}
-
-/// 仅保留全局包（离开 puzzle 时调用）
-pub fn reload_global_only(registries: MaterialPackRegistries<'_>) -> Result<(), String> {
-    load_global_material_packs(registries)
-}
-
-/// 合并全局 + puzzle 本地同类目录（重复 id 跳过并警告）
-pub fn merge_puzzle_material_packs(
-    registries: MaterialPackRegistries<'_>,
-    puzzle_dir: &Path,
-) -> Result<(), String> {
-    let asset_root = PathBuf::from(platform::asset_path());
-    let puzzle_assets = puzzle_dir.join("assets");
-
-    let global_material = asset_root.join(MATERIAL_BLOCKS_DIR);
-    let puzzle_material = puzzle_assets.join(MATERIAL_BLOCKS_DIR);
-    let material_roots: Vec<PathBuf> = if asset_io::is_dir(&puzzle_material) {
-        vec![global_material, puzzle_material]
-    } else {
-        vec![global_material]
-    };
-
-    let global_stamp = asset_root.join(STAMP_MATERIALS_DIR);
-    let puzzle_stamp = puzzle_assets.join(STAMP_MATERIALS_DIR);
-    let stamp_roots: Vec<PathBuf> = if asset_io::is_dir(&puzzle_stamp) {
-        vec![global_stamp, puzzle_stamp]
-    } else {
-        vec![global_stamp]
-    };
-
-    let global_paint = asset_root.join(PAINT_MATERIALS_DIR);
-    let puzzle_paint = puzzle_assets.join(PAINT_MATERIALS_DIR);
-    let paint_roots: Vec<PathBuf> = if asset_io::is_dir(&puzzle_paint) {
-        vec![global_paint, puzzle_paint]
-    } else {
-        vec![global_paint]
-    };
-
-    load_from_roots(&material_roots, &stamp_roots, &paint_roots, registries)
-}
-
-fn load_from_roots(
-    material_roots: &[PathBuf],
-    stamp_roots: &[PathBuf],
-    paint_roots: &[PathBuf],
-    registries: MaterialPackRegistries<'_>,
-) -> Result<(), String> {
-    let (material_catalog, material_presentations) = scan_material_roots(material_roots)?;
-    let (stamp_catalog, stamp_presentations) = scan_stamp_roots(stamp_roots)?;
-    let (paint_catalog, paint_presentations) = scan_paint_roots(paint_roots)?;
-
-    install_material_catalog(material_catalog);
-    install_stamp_catalog(stamp_catalog);
-    install_paint_catalog(paint_catalog);
-
-    registries.materials.clear();
-    for presentation in material_presentations {
-        registries.materials.insert(presentation);
-    }
-    registries.stamps.clear();
-    for presentation in stamp_presentations {
-        registries.stamps.insert(presentation);
-    }
-    registries.paints.clear();
-    for presentation in paint_presentations {
-        registries.paints.insert(presentation);
-    }
+    prepare_material_packs(None)?.install(registries);
     Ok(())
 }
 
+/// 合并各根目录提供的材料方块资源。
 fn scan_material_roots(
     roots: &[PathBuf],
 ) -> Result<(MaterialBlockCatalog, Vec<MaterialBlockPresentation>), String> {
@@ -211,11 +181,22 @@ fn load_one_material(
         }
     };
 
+    // 图集配置有误时保留普通模型或底纹，记录资源包路径。
+    let connected_texture = meta
+        .connected_texture
+        .and_then(|config| match config.resolve(dir) {
+            Ok(pack) => Some(pack),
+            Err(error) => {
+                bevy::log::warn!("{error}");
+                None
+            }
+        });
     presentations.push(MaterialBlockPresentation {
         id,
         string_id: meta.id,
         model_path,
         texture_path,
+        connected_texture,
         normal_path: optional_file(dir, NORMAL_FILE),
         icon_path: optional_file(dir, ICON_FILE),
         color,

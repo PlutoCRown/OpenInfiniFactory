@@ -12,7 +12,8 @@ pub mod bake_icons;
 pub use glb::{
     FactoryGltfPart, SceneGltfHandles, load_collision_triangles, load_factory_glb, load_scene_glb,
 };
-pub use load::{load_global_scene_blocks, merge_puzzle_scene_blocks, reload_global_only};
+pub use load::load_global_scene_blocks;
+pub(crate) use load::prepare_scene_packs;
 pub use registry::{SceneBlockPresentation, SceneBlockRegistry};
 
 /// 从磁盘加载预烘焙 icon.png（UI 用线性采样）
@@ -37,6 +38,39 @@ pub fn load_block_texture_png(
     mipmaps::build_mip_chain(&mut image);
     image.sampler = bevy::image::ImageSampler::Descriptor(block_sampler("block_texture"));
     Some(images.add(image))
+}
+
+/// 读取连接图集并把缩小级别限制在格子的像素扩边内。
+pub(crate) fn read_connected_texture_atlas(
+    path: &std::path::Path,
+) -> Result<bevy::prelude::Image, String> {
+    use crate::game::world::rendering::connected_texture::{ATLAS_COLUMNS, ATLAS_PADDING};
+    use bevy::image::{ImageAddressMode, ImageSampler};
+
+    let mut image = read_png(path, true)
+        .ok_or_else(|| format!("{}: unreadable connected texture atlas", path.display()))?;
+    let (width, height) = (image.width(), image.height());
+    if width != height
+        || !width.is_multiple_of(ATLAS_COLUMNS)
+        || width / ATLAS_COLUMNS <= 2 * ATLAS_PADDING
+        || width > 4096
+    {
+        return Err(format!(
+            "{}: connected texture atlas needs 8 × 8 equal padded tiles",
+            path.display()
+        ));
+    }
+    let last_level = (width / ATLAS_COLUMNS)
+        .trailing_zeros()
+        .min(ATLAS_PADDING.trailing_zeros());
+    mipmaps::build_mip_chain_to(&mut image, last_level);
+    image.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        lod_max_clamp: last_level as f32,
+        ..block_sampler("connected_texture")
+    });
+    Ok(image)
 }
 
 /// 载入线性法线贴图，缩小过滤以避免细节在远处闪烁。

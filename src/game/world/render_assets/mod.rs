@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 
+use crate::game::world::rendering::connected_texture::ConnectedTexture;
+
 use crate::game::blocks::{
     BLOCK_SIZE, BlockKind, BlockPresent, BlockShape, PaintMaterialId, all_blocks, paint_catalog,
     stamp_catalog, stamp_def,
@@ -50,6 +52,9 @@ pub struct WorldRenderAssets {
     scene_meshes: HashMap<BlockKind, Handle<Mesh>>,
     /// 立方体 24 顶点 UV 模板（世界 AO 网格复用 glb UV）
     scene_face_uvs: HashMap<BlockKind, [[f32; 2]; 24]>,
+    /// 已解析图集和六面模板，按数据注册的方块种类查找。
+    connected_textures: HashMap<BlockKind, ConnectedTexture>,
+    has_connected_materials: bool,
     /// 合并 mesh 时可作为实心遮挡邻面的场景种类（不透明立方体）
     scene_face_occluders: HashSet<BlockKind>,
     /// 工厂块 GLB 外观（无则回退程序化零件）
@@ -154,6 +159,7 @@ impl WorldRenderAssets {
         let mut scene_meshes = HashMap::new();
         let mut scene_face_uvs = HashMap::new();
         let mut scene_block_materials = HashMap::new();
+        let mut connected_textures = HashMap::new();
         let mut block_materials = block_materials;
         let mut preview_materials = preview_materials;
         for kind in all_blocks().into_iter().filter(|kind| kind.is_scene()) {
@@ -212,6 +218,57 @@ impl WorldRenderAssets {
                 &mut preview_materials,
             );
         }
+
+        let connected_packs = scene_registry
+            .ordered_kinds()
+            .into_iter()
+            .filter_map(|kind| {
+                let presentation = scene_registry.get_kind(kind)?;
+                Some((
+                    kind,
+                    presentation.model_path.is_some(),
+                    presentation.connected_texture.as_ref()?,
+                ))
+            })
+            .chain(material_registry.ordered().filter_map(|presentation| {
+                Some((
+                    BlockKind::Material(presentation.id),
+                    presentation.model_path.is_some(),
+                    presentation.connected_texture.as_ref()?,
+                ))
+            }));
+        for (kind, has_model, pack) in connected_packs {
+            if has_model {
+                bevy::log::warn!(
+                    "connected textures require a standard cube: {}",
+                    pack.atlas.display()
+                );
+                continue;
+            }
+            let image = match crate::game::scene_blocks::read_connected_texture_atlas(&pack.atlas) {
+                Ok(image) => image,
+                Err(error) => {
+                    bevy::log::warn!("{error}");
+                    continue;
+                }
+            };
+            let texture = ConnectedTexture::new(meshes, image.width(), pack.top, pack.bottom);
+            let image = images.add(image);
+            let material = StandardMaterial {
+                base_color_texture: Some(image.clone()),
+                perceptual_roughness: 0.58,
+                metallic: 0.24,
+                ..default()
+            };
+            scene_meshes.insert(kind, texture.mesh.clone());
+            scene_block_materials.insert(kind, materials.add(material));
+            preview_materials.insert(
+                kind,
+                materials.add(materials::preview_block_material(kind, Some(image), None)),
+            );
+            connected_textures.insert(kind, texture);
+        }
+
         // 兜底场景/材料：MC 式洋红黑棋盘（不进 all_blocks，需显式注册）
         {
             use crate::game::blocks::{fallback_material_id, fallback_scene_id};
@@ -269,10 +326,11 @@ impl WorldRenderAssets {
         // 不透明立方体才遮挡邻面；玻璃等 Blend、异形 GLB 不进此集合
         let mut scene_face_occluders = HashSet::new();
         for (kind, handle) in &scene_block_materials {
-            if !kind.is_scene() || !kind.has_collision() {
+            let connected = connected_textures.contains_key(kind);
+            if !kind.is_scene() || (!kind.has_collision() && !connected) {
                 continue;
             }
-            if !scene_face_uvs.contains_key(kind) && scene_meshes.contains_key(kind) {
+            if !connected && !scene_face_uvs.contains_key(kind) && scene_meshes.contains_key(kind) {
                 continue;
             }
             let opaque = materials
@@ -371,6 +429,8 @@ impl WorldRenderAssets {
             scene_materials: scene_block_materials,
             scene_meshes,
             scene_face_uvs,
+            has_connected_materials: connected_textures.keys().any(|kind| kind.is_material()),
+            connected_textures,
             scene_face_occluders,
             factory_models,
             goal_play_visual: false,
@@ -600,6 +660,7 @@ impl WorldRenderAssets {
             if !kind.is_material() {
                 continue;
             }
+            let handle = self.scene_materials.get(kind).unwrap_or(handle);
             let Some(standard) = standard_materials.get(handle) else {
                 continue;
             };
@@ -652,6 +713,16 @@ impl WorldRenderAssets {
 
     pub(crate) fn scene_face_uvs(&self, kind: BlockKind) -> Option<&[[f32; 2]; 24]> {
         self.scene_face_uvs.get(&kind)
+    }
+
+    /// 取得当前关卡注册的连接纹理图集。
+    pub(crate) fn connected_texture(&self, kind: BlockKind) -> Option<&ConnectedTexture> {
+        self.connected_textures.get(&kind)
+    }
+
+    /// 没有连接材料包时跳过动态纹理更新。
+    pub(crate) fn has_connected_materials(&self) -> bool {
+        self.has_connected_materials
     }
 
     /// 合并场景 mesh 时邻格是否按实心遮挡此面（玻璃/异形块为 false）

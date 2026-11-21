@@ -1,5 +1,7 @@
 # 新增场景方块流程
 
+可为实心立方体启用[连接纹理](../connected-textures.md)，全局与关卡资源包共用同一格式。
+
 场景方块（Scene Block）是无工厂逻辑的装饰/地形块。游戏不写死种类名，只扫描资源包并注册到 catalog。有 `model.glb` 时以外观网格为准；否则用 `texture.png` 贴到标准立方体。
 
 参考目录：`assets/scene_blocks/<id>/`  

@@ -1,3 +1,5 @@
+/// 关卡资源注册范围与存档解析顺序。
+mod block_packs;
 mod busy;
 mod cover;
 mod dispatch;
@@ -75,6 +77,11 @@ impl Plugin for SessionPlugin {
             .init_resource::<SessionBusyCover>()
             .init_resource::<PendingMainMenuExit>()
             .init_resource::<PendingWorldLoad>()
+            .init_resource::<block_packs::ActiveBlockPacks>()
+            .add_systems(
+                OnEnter(crate::game::state::GameMode::StartMenu),
+                block_packs::reset_block_packs,
+            )
             .init_resource::<PendingSave>()
             .add_message::<SaveCurrentWorld>()
             .add_message::<SaveCurrentWorldInvalidateSolutions>()

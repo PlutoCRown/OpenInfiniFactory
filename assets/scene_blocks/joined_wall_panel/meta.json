@@ -1,0 +1,7 @@
+{
+  "$schema": "../../../schemas/scene_block.meta.schema.json",
+  "id": "joined_wall_panel",
+  "connected_texture": {
+    "atlas": "connected.png"
+  }
+}

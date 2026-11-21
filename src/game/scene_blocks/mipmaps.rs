@@ -5,6 +5,11 @@ use bevy::render::render_resource::TextureFormat;
 
 /// 对颜色在线性空间求平均，对法线及参数贴图直接过滤数据。
 pub(super) fn build_mip_chain(image: &mut Image) {
+    build_mip_chain_to(image, u32::MAX);
+}
+
+/// 生成链接图集允许的级数，后续级数会把不同面片混在一起。
+pub(super) fn build_mip_chain_to(image: &mut Image, last_level: u32) {
     let format = image.texture_descriptor.format;
     let channels = match format {
         TextureFormat::R8Unorm => 1,
@@ -30,7 +35,7 @@ pub(super) fn build_mip_chain(image: &mut Image) {
         }
     });
     let mut offset = 0;
-    while width > 1 || height > 1 {
+    while (width > 1 || height > 1) && image.texture_descriptor.mip_level_count <= last_level {
         let (next_width, next_height) = ((width / 2).max(1), (height / 2).max(1));
         let next_offset = pixels.len();
         pixels.reserve(next_width * next_height * channels);

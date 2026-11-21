@@ -40,6 +40,8 @@ material_blocks/glass_material
 material_blocks/gold
 material_blocks/gypsum
 material_blocks/gypsum_slope
+material_blocks/joined_copper
+material_blocks/joined_enamel
 material_blocks/material_1
 material_blocks/material_2
 material_blocks/material_3
@@ -62,6 +64,8 @@ scene_blocks/glass
 scene_blocks/granite
 scene_blocks/grass
 scene_blocks/iron
+scene_blocks/joined_floor_panel
+scene_blocks/joined_wall_panel
 scene_blocks/quartz
 scene_blocks/quartz_pillar
 scene_blocks/quartz_slope

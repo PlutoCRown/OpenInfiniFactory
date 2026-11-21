@@ -269,6 +269,36 @@ impl AnimatedBlock {
         }
     }
 
+    /// 判断两块材料在当前动画阶段是否保持彼此刚性连接。
+    pub(crate) fn shares_rigid_motion(&self, other: &Self) -> bool {
+        if self.elapsed != other.elapsed
+            || self.timing.duration != other.timing.duration
+            || std::mem::discriminant(&self.timing.easing)
+                != std::mem::discriminant(&other.timing.easing)
+        {
+            return false;
+        }
+        match (self.kind, other.kind) {
+            (BlockAnimationKind::Move, BlockAnimationKind::Move) => {
+                self.to_translation - self.from_translation
+                    == other.to_translation - other.from_translation
+                    && self.from_rotation == self.to_rotation
+                    && other.from_rotation == other.to_rotation
+            }
+            (
+                BlockAnimationKind::Rotate {
+                    pivot: a,
+                    clockwise: a_dir,
+                },
+                BlockAnimationKind::Rotate {
+                    pivot: b,
+                    clockwise: b_dir,
+                },
+            ) => a == b && a_dir == b_dir,
+            _ => false,
+        }
+    }
+
     // 动画起始 Transform，用于复用实体时对齐到 from
     pub fn start_transform(&self) -> Transform {
         Transform {

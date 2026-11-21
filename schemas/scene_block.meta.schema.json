@@ -46,35 +46,25 @@
         true
       ]
     },
-    "connected_textures": {
+    "connected_texture": {
       "type": "object",
-      "description": "连续贴图（CTM）规则占位。第一期游戏可不实现换贴图，但字段可先写好。",
+      "description": "实心立方体的连接纹理。相同 ID 的共面邻块自动消除接缝，与 connectable 的焊接和附着属性独立。",
       "additionalProperties": false,
+      "required": [
+        "atlas"
+      ],
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "description": "是否启用连续贴图。"
-        },
-        "match": {
+        "atlas": {
           "type": "string",
-          "enum": [
-            "same_id",
-            "group"
-          ],
-          "description": "same_id：仅与同 id 邻格连通；group：与同 group 字符串的场景方块连通。"
+          "description": "同目录 8 × 8 图集 PNG，由 build_connected_texture.py 生成。"
         },
-        "group": {
+        "top": {
           "type": "string",
-          "description": "当 match 为 group 时的连通组名。"
+          "description": "可选顶面源 PNG；已打包到图集中。省略时顶面使用连接纹理。"
         },
-        "faces": {
-          "type": "array",
-          "description": "哪些面参与连通判定，顺序同 connectable。",
-          "minItems": 6,
-          "maxItems": 6,
-          "items": {
-            "type": "boolean"
-          }
+        "bottom": {
+          "type": "string",
+          "description": "可选底面源 PNG；已打包到图集中。省略时底面使用连接纹理。"
         }
       }
     }

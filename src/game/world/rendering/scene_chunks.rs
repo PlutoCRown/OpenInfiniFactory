@@ -7,8 +7,10 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
 use super::components::GameplayScene;
+use super::connected_texture::matching_face;
 use super::scene_mesh::append_scene_cube_faces;
 use crate::game::blocks::BlockData;
+use crate::game::world::direction::Facing;
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::render_assets::WorldRenderAssets;
 
@@ -251,7 +253,21 @@ fn append_scene_block(
     data: BlockData,
     origin: Vec3,
 ) {
-    if let Some(face_uvs) = assets.scene_face_uvs(data.kind) {
+    let connected_uvs = assets.connected_texture(data.kind).map(|texture| {
+        let facing = if data.kind.is_directional() {
+            data.facing
+        } else {
+            Facing::North
+        };
+        let tiles = texture.tiles(facing, |offset, normal| {
+            matching_face(world, assets, data, pos + offset, normal)
+        });
+        texture.world_uvs(tiles, facing)
+    });
+    if let Some(face_uvs) = connected_uvs
+        .as_ref()
+        .or_else(|| assets.scene_face_uvs(data.kind))
+    {
         append_scene_cube_faces(
             &mut bucket.positions,
             &mut bucket.normals,

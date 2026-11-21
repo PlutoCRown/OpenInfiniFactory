@@ -193,6 +193,7 @@ pub fn load_world_into_session(
     entry: WorldEntryMode,
     loaded: LoadedSave,
     current_mode: GameMode,
+    packs_changed: bool,
     next_state: &mut NextState<GameMode>,
 ) {
     if slot.is_read_only() {
@@ -256,9 +257,10 @@ pub fn load_world_into_session(
     refresh_static_generated_markers(&mut playing.world);
     playing.reset_simulation_state();
 
-    match current_mode {
-        GameMode::StartMenu => next_state.set(GameMode::Playing),
-        GameMode::Playing => playing.rebuild_scene(),
+    if current_mode == GameMode::StartMenu || packs_changed {
+        next_state.set(GameMode::Playing);
+    } else {
+        playing.rebuild_scene();
     }
 }
 

@@ -4,10 +4,8 @@ mod load;
 mod meta;
 mod registry;
 
-pub use load::{
-    MaterialPackRegistries, load_global_material_packs, merge_puzzle_material_packs,
-    reload_global_only,
-};
+pub(crate) use load::prepare_material_packs;
+pub use load::{MaterialPackRegistries, load_global_material_packs};
 pub use registry::{
     MaterialBlockPresentation, MaterialBlockRegistry, PaintMaterialPresentation,
     PaintMaterialRegistry, StampMaterialPresentation, StampMaterialRegistry,

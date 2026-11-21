@@ -1,5 +1,6 @@
 mod entity_index;
 mod incremental;
+pub(crate) use incremental::PendingTeleportSnap;
 mod scene_render;
 mod world_edit;
 

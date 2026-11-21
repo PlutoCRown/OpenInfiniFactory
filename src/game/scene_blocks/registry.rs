@@ -16,6 +16,8 @@ pub struct SceneBlockPresentation {
     pub model_path: Option<PathBuf>,
     /// 无 model 时用 PNG 贴默认立方体
     pub texture_path: Option<PathBuf>,
+    /// 可选连接纹理图集，放在当前资源包内。
+    pub(crate) connected_texture: Option<crate::game::connected_texture::ConnectedTexturePack>,
     pub collision_model_path: Option<PathBuf>,
     /// collision.glb 三角形（局部系，中心原点）；无则玩家按整格 AABB
     pub collision_tris: Option<Vec<[Vec3; 3]>>,

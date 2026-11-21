@@ -45,6 +45,28 @@
         true,
         true
       ]
+    },
+    "connected_texture": {
+      "type": "object",
+      "description": "实心立方体的连接纹理。相同 ID 的共面邻块自动消除接缝，与 connectable 的焊接和附着属性独立。",
+      "additionalProperties": false,
+      "required": [
+        "atlas"
+      ],
+      "properties": {
+        "atlas": {
+          "type": "string",
+          "description": "同目录 8 × 8 图集 PNG，由 build_connected_texture.py 生成。"
+        },
+        "top": {
+          "type": "string",
+          "description": "可选顶面源 PNG；已打包到图集中。省略时顶面使用连接纹理。"
+        },
+        "bottom": {
+          "type": "string",
+          "description": "可选底面源 PNG；已打包到图集中。省略时底面使用连接纹理。"
+        }
+      }
     }
   }
 }

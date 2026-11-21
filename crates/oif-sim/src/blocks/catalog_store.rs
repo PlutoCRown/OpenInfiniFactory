@@ -1,8 +1,8 @@
 //! 字符串 id 目录骨架：Vec + HashMap，以及全局 RwLock 读写辅助
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::RwLock;
+use std::sync::{LazyLock, Mutex, RwLock};
 
 /// 目录条目需暴露稳定字符串 id
 pub trait HasStringId {
@@ -87,9 +87,18 @@ where
     }
 }
 
-/// 把字符串泄漏为 `'static`（资源包 id / i18n key）
+/// 注册后需要跨关卡借用的本地化键，按字符串去重复用。
+static STATIC_KEYS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+
+/// 为资源包的本地化键提供稳定引用，重新读取同一关卡时复用旧键。
 pub fn leak_str(s: &str) -> &'static str {
-    Box::leak(s.to_string().into_boxed_str())
+    let mut keys = STATIC_KEYS.lock().expect("catalog string lock");
+    if let Some(&key) = keys.get(s) {
+        return key;
+    }
+    let key = Box::leak(s.to_owned().into_boxed_str());
+    keys.insert(key);
+    key
 }
 
 /// 写入全局目录

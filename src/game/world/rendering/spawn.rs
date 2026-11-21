@@ -5,6 +5,7 @@ use super::components::{
     BlockEntity, BlockEntityLayer, BlockIconRenderEntity, BlockIconRenderRoot, EditPreview,
     FactoryDebugOverlay, GeneratorConfigMaterialPreview, PendingGeneratedPreview,
 };
+use super::connected_texture::{ConnectedMaterialTiles, matching_face};
 use super::connectors::{
     face_mark_transform, light_panel_transform, local_connector_offset, signal_neighbor_offsets,
     weld_neighbor_connects_to, wire_connects_to,
@@ -411,6 +412,25 @@ pub(crate) fn spawn_block_model(
         SpawnMode::Preview => (false, false, true, None, Some(EditPreview), None),
     };
 
+    let connected = assets.connected_texture(data.kind);
+    let rotation = |facing: Facing| {
+        if connected.is_some() && data.kind.is_material() {
+            Quat::from_rotation_y(facing.yaw())
+        } else {
+            render_rotation(data, facing)
+        }
+    };
+    let connected_material = connected.filter(|_| with_block_entity && data.kind.is_material());
+    let tiles = connected_material.map(|texture| {
+        if animation.is_some() {
+            texture.isolated
+        } else {
+            texture.tiles(data.facing, |offset, normal| {
+                matching_face(world, assets, data, pos + offset, normal)
+            })
+        }
+    });
+
     // 变换：动画插值 / 朝向 / 图标偏移 / 材料壳缩放
     let mut transform = Transform::from_translation(grid_to_world(pos));
     if let Some(animation) = animation {
@@ -425,14 +445,14 @@ pub(crate) fn spawn_block_model(
             }
             _ => grid_to_world(animation.from_pos).lerp(grid_to_world(animation.to_pos), eased),
         };
-        transform.rotation = render_rotation(data, animation.from_facing)
-            .slerp(render_rotation(data, animation.to_facing), eased);
+        transform.rotation =
+            rotation(animation.from_facing).slerp(rotation(animation.to_facing), eased);
         transform.scale = match animation.kind {
             BlockAnimationKind::Move | BlockAnimationKind::Rotate { .. } => Vec3::ONE,
             BlockAnimationKind::SpawnScale => Vec3::splat(eased),
         };
     } else {
-        transform.rotation = render_rotation(data, data.facing);
+        transform.rotation = rotation(data.facing);
     }
     #[cfg(target_os = "android")]
     if data.kind.is_system_block() {
@@ -487,7 +507,13 @@ pub(crate) fn spawn_block_model(
     } else {
         match assets.scene_material(data.kind) {
             Some(scene_material) => {
-                let mesh = if icon_render.is_some() {
+                let mesh = if let Some((texture, tiles)) = connected_material.zip(tiles) {
+                    if tiles == texture.isolated {
+                        texture.mesh.clone()
+                    } else {
+                        meshes.add(texture.mesh_for(tiles))
+                    }
+                } else if icon_render.is_some() {
                     assets
                         .scene_mesh(data.kind)
                         .unwrap_or_else(|| assets.block_mesh(data.kind))
@@ -515,6 +541,10 @@ pub(crate) fn spawn_block_model(
             )),
         }
     };
+
+    if let Some(tiles) = tiles {
+        entity.insert(ConnectedMaterialTiles(tiles));
+    }
 
     // 根实体组件：图标层 / BlockEntity / 预览 / 动画
     if let Some((_, icon_layer)) = icon_render {

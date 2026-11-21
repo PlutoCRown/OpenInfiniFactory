@@ -15,6 +15,8 @@ use crate::game::world::rendering::{
 };
 use oif_sim::simulation::core::TurnOutput;
 
+use crate::game::world::rendering::connected_texture::queue_material_tiles;
+
 use super::entity_index::BlockEntityIndex;
 use super::scene_render::SceneRenderMut;
 
@@ -672,6 +674,9 @@ pub fn refresh_edit_changes(
         &HashMap::new(),
         AnimationTiming::edit(),
     );
+    if assets.has_connected_materials() {
+        queue_material_tiles(commands, changed.iter().copied());
+    }
     // 编辑无 before：只对 changed 种子标脏，避免 refresh 邻域拖脏整片地形
     let scene_dirty = collect_scene_mesh_dirty(None, world, changed);
     if !scene_dirty.is_empty() {
@@ -796,6 +801,23 @@ pub fn apply_turn_output(
     mark = bevy::platform::time::Instant::now();
 
     let changed = diff_block_positions(before, after);
+    if assets.has_connected_materials() {
+        let affects_connections = |pos| {
+            [before, after].into_iter().any(|world| {
+                world.blocks().get(&pos).is_some_and(|block| {
+                    (block.kind.is_material() && assets.connected_texture(block.kind).is_some())
+                        || assets.scene_occludes_faces(block.kind)
+                })
+            })
+        };
+        queue_material_tiles(
+            commands,
+            changed
+                .iter()
+                .copied()
+                .filter(|&pos| affects_connections(pos)),
+        );
+    }
     let mut refresh = collect_sim_refresh_positions(before, after, output, &changed);
     refresh.extend(collect_wire_power_refresh_positions(
         after,

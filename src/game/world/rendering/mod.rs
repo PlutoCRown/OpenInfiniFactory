@@ -2,6 +2,8 @@
 
 mod block_icons;
 mod components;
+/// 解析立方体的连接纹理面，并刷新动态材料。
+pub(crate) mod connected_texture;
 mod connectors;
 pub(crate) mod depth_bias;
 mod directional_shadows;
@@ -94,6 +96,7 @@ impl Plugin for WorldRenderingPlugin {
         ssao_background::install_ssao_background_filter(app);
         app.init_resource::<crate::scene::BlockEntityIndex>()
             .init_resource::<SceneChunkMeshes>()
+            .init_resource::<connected_texture::ConnectedMaterialDirty>()
             .init_resource::<crate::game::cameras::GameplayRenderThrottle>()
             .init_resource::<scene_blocks::SceneBlockRegistry>()
             .init_resource::<material_blocks::MaterialBlockRegistry>()
@@ -117,6 +120,7 @@ impl Plugin for WorldRenderingPlugin {
                 (
                     crate::game::world::animation::animate_blocks,
                     crate::scene::apply_pending_teleport_snaps,
+                    connected_texture::update_material_tiles,
                     crate::game::world::animation::scroll_conveyor_belts,
                     crate::game::world::animation::update_lifter_disk_glow,
                     crate::game::world::roller_animation::animate_rollers,

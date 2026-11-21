@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../schemas/scene_block.meta.schema.json",
+  "id": "joined_floor_panel",
+  "connected_texture": {
+    "atlas": "connected.png",
+    "top": "top.png",
+    "bottom": "bottom.png"
+  }
+}

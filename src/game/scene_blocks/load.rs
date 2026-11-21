@@ -17,44 +17,39 @@ const TEXTURE_FILE: &str = "texture.png";
 const COLLISION_FILE: &str = "collision.glb";
 const ICON_FILE: &str = "icon.png";
 
-/// 加载全局 `assets/scene_blocks/`，安装模拟 catalog 与表现注册表
+/// 提前验证所有场景资源，切换关卡时再安装目录。
+pub(crate) struct ScenePackSet(SceneBlockCatalog, Vec<SceneBlockPresentation>);
+
+impl ScenePackSet {
+    /// 注册当前关卡的场景块身份和表现资源。
+    pub fn install(self, registry: &mut SceneBlockRegistry) {
+        install_scene_catalog(self.0);
+        registry.clear();
+        for presentation in self.1 {
+            registry.insert(presentation);
+        }
+    }
+}
+
+/// 扫描全局和当前关卡的 scene_blocks；全局资源优先使用自己的 ID。
+pub(crate) fn prepare_scene_packs(puzzle_dir: Option<&Path>) -> Result<ScenePackSet, String> {
+    let global = PathBuf::from(platform::asset_path()).join(SCENE_BLOCKS_DIR);
+    let local = puzzle_dir.map(|dir| dir.join("assets").join(SCENE_BLOCKS_DIR));
+    let (catalog, presentations) = scan_roots(
+        &std::iter::once(global.as_path())
+            .chain(local.as_deref())
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(ScenePackSet(catalog, presentations))
+}
+
+/// 加载全局 scene_blocks 资源。
 pub fn load_global_scene_blocks(registry: &mut SceneBlockRegistry) -> Result<(), String> {
-    let root = PathBuf::from(platform::asset_path()).join(SCENE_BLOCKS_DIR);
-    let (catalog, presentations) = scan_roots(&[root.as_path()])?;
-    install_scene_catalog(catalog);
-    registry.clear();
-    for presentation in presentations {
-        registry.insert(presentation);
-    }
+    prepare_scene_packs(None)?.install(registry);
     Ok(())
 }
 
-/// 仅保留全局包（离开 puzzle 时调用）
-pub fn reload_global_only(registry: &mut SceneBlockRegistry) -> Result<(), String> {
-    load_global_scene_blocks(registry)
-}
-
-/// 合并全局 + puzzle 本地 `assets/scene_blocks/`（重复 id 跳过并警告）
-pub fn merge_puzzle_scene_blocks(
-    registry: &mut SceneBlockRegistry,
-    puzzle_dir: &Path,
-) -> Result<(), String> {
-    let global_root = PathBuf::from(platform::asset_path()).join(SCENE_BLOCKS_DIR);
-    let puzzle_assets = puzzle_dir.join("assets").join(SCENE_BLOCKS_DIR);
-    let roots: Vec<&Path> = if asset_io::is_dir(&puzzle_assets) {
-        vec![global_root.as_path(), puzzle_assets.as_path()]
-    } else {
-        vec![global_root.as_path()]
-    };
-    let (catalog, presentations) = scan_roots(&roots)?;
-    install_scene_catalog(catalog);
-    registry.clear();
-    for presentation in presentations {
-        registry.insert(presentation);
-    }
-    Ok(())
-}
-
+/// 合并资源根目录的方块来源。
 fn scan_roots(roots: &[&Path]) -> Result<(SceneBlockCatalog, Vec<SceneBlockPresentation>), String> {
     let mut catalog = SceneBlockCatalog::new();
     let mut presentations = Vec::new();
@@ -145,11 +140,22 @@ fn load_one_pack(
     };
     let icon_path = optional_file(dir, ICON_FILE);
 
+    // 图集配置有误时保留普通模型或底纹，记录资源包路径。
+    let connected_texture = meta
+        .connected_texture
+        .and_then(|config| match config.resolve(dir) {
+            Ok(pack) => Some(pack),
+            Err(error) => {
+                bevy::log::warn!("{error}");
+                None
+            }
+        });
     presentations.push(SceneBlockPresentation {
         id,
         string_id: meta.id,
         model_path,
         texture_path,
+        connected_texture,
         collision_model_path,
         collision_tris,
         icon_path,

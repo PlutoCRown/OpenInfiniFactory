@@ -81,6 +81,64 @@ const SCENE_FACE_AO: [[(IVec3, IVec3, IVec3); 4]; 6] = [
     ],
 ];
 
+/// 标准立方体的面顶点，从左下沿正面逆时针排列。
+pub(super) const CUBE_FACES: [([[f32; 3]; 4], [f32; 3]); 6] = [
+    (
+        [
+            [-0.5, -0.5, 0.5],
+            [0.5, -0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+        ],
+        [0.0, 0.0, 1.0],
+    ),
+    (
+        [
+            [0.5, -0.5, -0.5],
+            [-0.5, -0.5, -0.5],
+            [-0.5, 0.5, -0.5],
+            [0.5, 0.5, -0.5],
+        ],
+        [0.0, 0.0, -1.0],
+    ),
+    (
+        [
+            [0.5, -0.5, 0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, 0.5, -0.5],
+            [0.5, 0.5, 0.5],
+        ],
+        [1.0, 0.0, 0.0],
+    ),
+    (
+        [
+            [-0.5, -0.5, -0.5],
+            [-0.5, -0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+            [-0.5, 0.5, -0.5],
+        ],
+        [-1.0, 0.0, 0.0],
+    ),
+    (
+        [
+            [-0.5, 0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [0.5, 0.5, -0.5],
+            [-0.5, 0.5, -0.5],
+        ],
+        [0.0, 1.0, 0.0],
+    ),
+    (
+        [
+            [-0.5, -0.5, -0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, -0.5, 0.5],
+            [-0.5, -0.5, 0.5],
+        ],
+        [0.0, -1.0, 0.0],
+    ),
+];
+
 /// 把场景立方体可见面追加进合并缓冲（含 AO；可剔除被遮挡面）
 pub(super) fn append_scene_cube_faces(
     positions: &mut Vec<[f32; 3]>,
@@ -95,69 +153,9 @@ pub(super) fn append_scene_cube_faces(
     origin: Vec3,
     cull_occluded_faces: bool,
 ) {
-    let min = Vec3::splat(-0.5);
-    let max = Vec3::splat(0.5);
     let center = crate::game::world::grid::grid_to_world(pos) - origin;
 
-    // 面顺序与 bake 脚本 / glb 约定一致：+Z -Z +X -X +Y -Y
-    let faces = [
-        (
-            [
-                [min.x, min.y, max.z],
-                [max.x, min.y, max.z],
-                [max.x, max.y, max.z],
-                [min.x, max.y, max.z],
-            ],
-            [0.0, 0.0, 1.0],
-        ),
-        (
-            [
-                [max.x, min.y, min.z],
-                [min.x, min.y, min.z],
-                [min.x, max.y, min.z],
-                [max.x, max.y, min.z],
-            ],
-            [0.0, 0.0, -1.0],
-        ),
-        (
-            [
-                [max.x, min.y, max.z],
-                [max.x, min.y, min.z],
-                [max.x, max.y, min.z],
-                [max.x, max.y, max.z],
-            ],
-            [1.0, 0.0, 0.0],
-        ),
-        (
-            [
-                [min.x, min.y, min.z],
-                [min.x, min.y, max.z],
-                [min.x, max.y, max.z],
-                [min.x, max.y, min.z],
-            ],
-            [-1.0, 0.0, 0.0],
-        ),
-        (
-            [
-                [min.x, max.y, max.z],
-                [max.x, max.y, max.z],
-                [max.x, max.y, min.z],
-                [min.x, max.y, min.z],
-            ],
-            [0.0, 1.0, 0.0],
-        ),
-        (
-            [
-                [min.x, min.y, min.z],
-                [max.x, min.y, min.z],
-                [max.x, min.y, max.z],
-                [min.x, min.y, max.z],
-            ],
-            [0.0, -1.0, 0.0],
-        ),
-    ];
-
-    for (face_index, (face_positions, normal)) in faces.into_iter().enumerate() {
+    for (face_index, (face_positions, normal)) in CUBE_FACES.into_iter().enumerate() {
         let outside = pos + SCENE_FACE_NEIGHBOR[face_index];
         if cull_occluded_faces && scene_block_occludes(world, assets, outside) {
             continue;

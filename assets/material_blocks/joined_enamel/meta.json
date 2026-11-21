@@ -1,0 +1,7 @@
+{
+  "$schema": "../../../schemas/material_block.meta.schema.json",
+  "id": "joined_enamel",
+  "connected_texture": {
+    "atlas": "connected.png"
+  }
+}

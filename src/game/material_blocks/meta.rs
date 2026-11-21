@@ -2,12 +2,15 @@
 
 use serde::Deserialize;
 
+use crate::game::connected_texture::ConnectedTextureConfig;
+
 /// 材料方块元数据（对应 schemas/material_block.meta.schema.json）
 #[derive(Debug, Deserialize)]
 pub struct MaterialBlockMetaFile {
     #[serde(rename = "$schema")]
     pub _schema: Option<String>,
     pub id: String,
+    pub(crate) connected_texture: Option<ConnectedTextureConfig>,
     #[serde(default)]
     pub fragile: bool,
     #[serde(default)]

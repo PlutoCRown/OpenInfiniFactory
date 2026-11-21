@@ -2,6 +2,8 @@ pub mod audio;
 pub mod block_editing;
 pub mod blocks;
 pub mod cameras;
+/// 场景块和材料块的连接纹理配置。
+mod connected_texture;
 pub mod debug;
 pub mod edit_history;
 pub mod input;
