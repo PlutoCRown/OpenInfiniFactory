@@ -253,7 +253,8 @@ fn standard_material_from_gltf(
 ) -> StandardMaterial {
     let pbr = gltf_material.pbr_metallic_roughness();
     let factor = pbr.base_color_factor();
-    let base_color = Color::srgba(factor[0], factor[1], factor[2], factor[3]);
+    // glTF 的底色系数已经在线性空间，只有颜色贴图需要在采样时解码 sRGB。
+    let base_color = Color::linear_rgba(factor[0], factor[1], factor[2], factor[3]);
     #[cfg(target_os = "android")]
     let is_glass_material = gltf_material
         .name()
@@ -302,13 +303,6 @@ fn standard_material_from_gltf(
         let e = gltf_material.emissive_factor();
         LinearRgba::new(e[0], e[1], e[2], 1.0)
     };
-    // Bevy：有 metallicRoughness 贴图时，scalar 是乘子；必须为 1 才「只用贴图」。
-    // 无贴图时用 glTF factor 作常量金属度/粗糙度。
-    let (metallic, perceptual_roughness) = if metallic_roughness_texture.is_some() {
-        (1.0, 1.0)
-    } else {
-        (pbr.metallic_factor(), pbr.roughness_factor())
-    };
     StandardMaterial {
         base_color,
         base_color_texture,
@@ -316,8 +310,8 @@ fn standard_material_from_gltf(
         metallic_roughness_texture,
         occlusion_texture,
         emissive,
-        perceptual_roughness,
-        metallic,
+        perceptual_roughness: pbr.roughness_factor(),
+        metallic: pbr.metallic_factor(),
         // 非金属高光；金属主要靠 IBL，略提高以免整体发闷
         reflectance: 0.5,
         alpha_mode,
@@ -436,5 +430,42 @@ fn sampler_descriptor_from_gltf(sampler: &gltf::texture::Sampler<'_>) -> ImageSa
         address_mode_v: address(sampler.wrap_t()),
         address_mode_w: address(sampler.wrap_s()),
         ..default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 确保带参数贴图的 glTF 材质仍按原线性底色、金属度和粗糙度参与着色。
+    #[test]
+    fn gltf_material_preserves_linear_factors_with_textures() {
+        let source = br#"{
+            "asset": {"version":"2.0"},
+            "images": [{"uri":"orm.png"}],
+            "textures": [{"source":0}],
+            "materials": [{"pbrMetallicRoughness":{
+                "baseColorFactor":[0.92,0.42,0.08,0.75],
+                "metallicRoughnessTexture":{"index":0},
+                "metallicFactor":0.25, "roughnessFactor":0.7
+            }}]
+        }"#;
+        let doc = gltf::Gltf::from_slice(source).unwrap();
+        let orm = gltf::image::Data {
+            pixels: vec![255, 128, 64, 255],
+            format: gltf::image::Format::R8G8B8A8,
+            width: 1,
+            height: 1,
+        };
+        let mut images = Assets::default();
+        let material =
+            standard_material_from_gltf(&doc.materials().next().unwrap(), &[orm], &mut images);
+        assert_eq!(
+            material.base_color.to_linear(),
+            LinearRgba::new(0.92, 0.42, 0.08, 0.75)
+        );
+        assert!(material.metallic_roughness_texture.is_some());
+        assert_eq!(material.metallic, 0.25);
+        assert_eq!(material.perceptual_roughness, 0.7);
     }
 }

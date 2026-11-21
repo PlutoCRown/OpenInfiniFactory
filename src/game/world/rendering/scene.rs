@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use super::components::{AimFaceHighlight, GameplayScene, HoverMarker, PlacementPreview};
 use super::depth_bias;
 use super::goal_ghost::GoalGhostMaterial;
-use super::lighting::transform_for_sun_direction;
+use super::lighting::{direct_illuminance, transform_for_sun_direction};
 use super::portal_material::PortalMaterial;
 use super::shadow_proxy_material::ShadowProxyMaterial;
 use crate::game::world::render_assets::WorldRenderAssets;
@@ -66,7 +66,7 @@ pub fn setup_scene(
         .depth_bias = depth_bias::GIZMO_OVERLAY;
     commands.spawn((
         DirectionalLight {
-            illuminance: lighting.illuminance,
+            illuminance: direct_illuminance(&lighting),
             color: lighting.color,
             shadow_maps_enabled: config.shadows_enabled,
             ..default()

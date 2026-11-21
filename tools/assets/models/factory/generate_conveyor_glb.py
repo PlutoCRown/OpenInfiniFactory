@@ -26,6 +26,7 @@ if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 from common.paths import REPO_ROOT
 from common.ao_bake import bake_occlusion_texture
+from common.factory_design import SURFACES
 from common.bpy_util import (
     apply_mat,
     apply_transforms,
@@ -45,7 +46,7 @@ import math
 
 import bpy
 import bmesh
-from mathutils import Euler, Vector
+from mathutils import Color, Euler, Vector
 
 OUT_DIR = REPO_ROOT / "assets" / "factory_blocks" / "conveyor"
 OUT_GLB = OUT_DIR / "model.glb"
@@ -381,6 +382,12 @@ def build_chassis(mat_orange: bpy.types.Material) -> bpy.types.Object:
     )
     boolean_diff(body, bottom_cutter)
     apply_mat(body, mat_orange)
+    # 带孔的机壳面在烘焙和导出时使用同一组三角形，避免图集中出现错位的黑块。
+    bm = bmesh.new()
+    bm.from_mesh(body.data)
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
+    bm.to_mesh(body.data)
+    bm.free()
     return body
 
 
@@ -514,9 +521,9 @@ def main() -> None:
     normal_img = load_image(normal_path, is_data=True)
     normal_img.pack()
 
-    mat_orange = make_mat(
-        "Orange", (0.92, 0.42, 0.08, 1.0), metallic=0.06, roughness=0.42
-    )
+    orange = SURFACES["orange"]
+    paint = Color(tuple(c / 255 for c in orange.color_srgb)).from_srgb_to_scene_linear()
+    mat_orange = make_mat("Orange", (*paint, 1.0), metallic=orange.metallic, roughness=orange.roughness)
     mat_belt = make_mat(
         "Belt",
         (0.08, 0.08, 0.09, 1.0),
@@ -550,9 +557,9 @@ def main() -> None:
     join_by_material()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    # 游戏只对间接光应用 AO，以约三倍槽深烘出能读清的接触渐变。
+    # 从槽壁向整块凹板烘焙柔和的接触阴影，槽口和箭头仍使用硬法线。
     bake_occlusion_texture(
-        bpy.data.objects["Part_Orange"], size=512, distance=3 * PANEL_DEPTH, strength=0.9
+        bpy.data.objects["Part_Orange"], size=512, distance=0.20, strength=0.72
     )
     export_glb(OUT_GLB)
     print(f"Wrote {OUT_GLB}", file=sys.stderr)

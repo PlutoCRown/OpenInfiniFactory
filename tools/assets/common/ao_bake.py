@@ -198,7 +198,8 @@ def bake_occlusion_texture(
     bpy.ops.object.mode_set(mode="EDIT")
     try:
         bpy.ops.mesh.select_all(action="SELECT")
-        bpy.ops.uv.smart_project(island_margin=0.035, margin_method="FRACTION")
+        # 两个 UV 岛之间留出两侧各八像素的扩边，其余面积留给窄槽侧壁。
+        bpy.ops.uv.smart_project(island_margin=16 / size, margin_method="FRACTION")
     finally:
         bpy.ops.object.mode_set(mode="OBJECT")
 
@@ -225,7 +226,7 @@ def bake_occlusion_texture(
     try:
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
-        scene.cycles.samples = 64
+        scene.cycles.samples = 256
         scene.world.light_settings.distance = distance
         bake.target = "IMAGE_TEXTURES"
         # 保留 UV 岛外的白底，缩小采样时空白区域仍表示无遮挡。
@@ -247,7 +248,9 @@ def bake_occlusion_texture(
     pixels = np.empty(size * size * 4, dtype=np.float32)
     image.pixels.foreach_get(pixels)
     rgb = pixels.reshape((-1, 4))[:, :3]
-    rgb[:] = 1.0 - (1.0 - np.clip(rgb, 0.0, 1.0)) * strength
+    # 抬起最深的接触阴影，同时让浅遮蔽向外衰减的区域在游戏里也读得出来。
+    blocked = 1.0 - np.clip(rgb, 0.0, 1.0)
+    rgb[:] = 1.0 - strength * np.sqrt(blocked)
     image.pixels.foreach_set(pixels)
     image.update()
     image.pack()

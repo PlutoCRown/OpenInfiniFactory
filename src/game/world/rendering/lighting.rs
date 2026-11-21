@@ -36,6 +36,16 @@ pub fn resolved_sun_direction(dir: Option<Vec3>) -> Vec3 {
         .unwrap_or_else(|| Vec3::new(-0.78, 0.94, 0.34).normalize())
 }
 
+/// 将白昼照度分给太阳与天空，环境光为零的关卡保留纯直射光。
+fn sky_illuminance(lighting: &PuzzleLighting) -> f32 {
+    (lighting.illuminance * 0.60).min(lighting.ambient_brightness * 20.0)
+}
+
+/// 直接投影的太阳照度，天空分量交给能读取烘焙遮蔽的环境漫射。
+pub(crate) fn direct_illuminance(lighting: &PuzzleLighting) -> f32 {
+    lighting.illuminance - sky_illuminance(lighting)
+}
+
 /// 将均匀补光限定在游玩相机，方向性的环境漫反射由探针提供。
 pub(crate) fn gameplay_ambient_light(lighting: &PuzzleLighting) -> AmbientLight {
     AmbientLight {
@@ -45,16 +55,16 @@ pub(crate) fn gameplay_ambient_light(lighting: &PuzzleLighting) -> AmbientLight 
     }
 }
 
-/// 利用现有 IBL 采样提供冷色顶部和暖色地面反射，随粗糙度扩大高光。
+/// 以侧向漫射补光为基准设置天空和地面的亮度，高光使用独立的预过滤反射图。
 pub fn environment_map_light(
     images: &mut Assets<Image>,
     lighting: &PuzzleLighting,
 ) -> EnvironmentMapLight {
     let mut light = EnvironmentMapLight::hemispherical_gradient(
         images,
-        Color::linear_rgb(0.39, 0.46, 0.55),
-        Color::linear_rgb(0.19, 0.22, 0.27),
-        Color::linear_rgb(0.075, 0.063, 0.055),
+        Color::linear_rgb(1.40, 1.52, 1.68),
+        Color::linear_rgb(0.83, 0.90, 1.00),
+        Color::linear_rgb(0.40, 0.34, 0.28),
     );
     light.specular_map = images.add(specular_environment());
     sync_environment(&mut light, lighting);
@@ -121,7 +131,9 @@ fn specular_environment() -> Image {
 
 /// 环境反射跟随关卡补光，零补光时不额外抬亮暗面。
 fn sync_environment(env: &mut EnvironmentMapLight, lighting: &PuzzleLighting) {
-    env.intensity = lighting.ambient_brightness * 1.25;
+    // 漫射半球的照度除以 π 得到亮度，与 Bevy 的环境探针单位一致。
+    env.intensity = lighting.ambient_brightness * 1.25
+        + sky_illuminance(lighting) * std::f32::consts::FRAC_1_PI;
 }
 
 /// 把 PuzzleLighting 同步到平行光、环境光、贴图天空亮度与程序化天空
@@ -140,7 +152,7 @@ pub(super) fn sync_puzzle_lighting(
     let tf = transform_for_sun_direction(lighting.direction);
     for (mut light_tf, mut light) in &mut lights {
         *light_tf = tf;
-        light.illuminance = lighting.illuminance;
+        light.illuminance = direct_illuminance(&lighting);
         light.color = lighting.color;
         light.shadow_maps_enabled = config.shadows_enabled;
     }

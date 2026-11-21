@@ -232,7 +232,11 @@ mod tests {
             );
         let camera = app
             .world_mut()
-            .spawn((Camera::default(), GameplayCamera))
+            .spawn((
+                Camera::default(),
+                GameplayCamera,
+                bevy::light::EnvironmentMapLight::default(),
+            ))
             .id();
         let light = app
             .world_mut()
@@ -250,7 +254,14 @@ mod tests {
         );
         let light_data = app.world().get::<DirectionalLight>(light).unwrap();
         assert!(!light_data.shadow_maps_enabled);
-        assert_eq!(light_data.illuminance, 1234.0);
+        let environment = app
+            .world()
+            .get::<bevy::light::EnvironmentMapLight>(camera)
+            .unwrap();
+        let ambient = app.world().resource::<PuzzleLighting>().ambient_brightness * 1.25;
+        let sky_lux = (environment.intensity - ambient) * std::f32::consts::PI;
+        assert!(sky_lux > 0.0 && light_data.illuminance > 0.0);
+        assert!((light_data.illuminance + sky_lux - 1234.0).abs() < 0.001);
         let sun = app.world().get::<Transform>(light).unwrap().rotation * Vec3::Z;
         assert!(sun.abs_diff_eq(Vec3::Y, 0.0001));
     }

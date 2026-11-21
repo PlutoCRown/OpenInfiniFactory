@@ -409,7 +409,10 @@ fn setup_start_menu_showcase(
     let camera_position = Vec3::from_array(playback.camera_position);
     let camera_target = Vec3::from_array(playback.camera_target);
     let (title_key, subtitle_key) = scene.text_keys();
-    let studio_lighting = PuzzleLighting::default();
+    let studio_lighting = PuzzleLighting {
+        illuminance: 14_000.0,
+        ..default()
+    };
 
     commands.spawn((
         Camera3d::default(),
@@ -439,7 +442,7 @@ fn setup_start_menu_showcase(
     ));
     commands.spawn((
         DirectionalLight {
-            illuminance: 14_000.0,
+            illuminance: crate::game::world::rendering::direct_illuminance(&studio_lighting),
             color: Color::srgb(1.0, 0.94, 0.84),
             shadow_maps_enabled: config.shadows_enabled,
             ..default()
