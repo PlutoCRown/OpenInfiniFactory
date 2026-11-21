@@ -222,25 +222,72 @@ impl WorldRenderAssets {
             );
         }
 
-        let world_textures: HashMap<_, _> = scene_registry
+        let mut world_textures = HashMap::new();
+        let world_packs = scene_registry
             .ordered()
-            .filter_map(|p| Some((BlockKind::Scene(p.id), p.world_texture?)))
-            .chain(
-                material_registry
-                    .ordered()
-                    .filter_map(|p| Some((BlockKind::Material(p.id), p.world_texture?))),
-            )
-            .collect();
-        for (kind, texture) in &world_textures {
-            if let Some(mut material) = materials.get_mut(block_materials[kind].base()) {
-                if let Some(roughness) = texture.roughness {
+            .filter_map(|p| {
+                Some((
+                    BlockKind::Scene(p.id),
+                    p.world_texture.as_ref()?,
+                    p.texture_path.as_deref()?,
+                    None,
+                ))
+            })
+            .chain(material_registry.ordered().filter_map(|p| {
+                Some((
+                    BlockKind::Material(p.id),
+                    p.world_texture.as_ref()?,
+                    p.texture_path.as_deref()?,
+                    p.normal_path.as_deref(),
+                ))
+            }));
+        for (kind, config, path, normal) in world_packs {
+            let Some(BlockMaterial::Pack { base, atlas }) = block_materials.get_mut(&kind) else {
+                continue;
+            };
+            if let Some(mut material) = materials.get_mut(&*base) {
+                if let Some(roughness) = config.roughness {
                     material.perceptual_roughness = roughness;
                     material.reflectance = 0.5;
                 }
-                if let Some(reflectance) = texture.reflectance {
+                if let Some(reflectance) = config.reflectance {
                     material.reflectance = reflectance;
                 }
             }
+            let mut layout = config.layout();
+            if !config.variants.is_empty() {
+                use crate::game::scene_blocks::variant_atlas::read_variant_textures;
+                let dir = path.parent().expect("block texture belongs to a pack");
+                match read_variant_textures(dir, &config.variants, layout.grid, normal) {
+                    Ok((color, normal)) => {
+                        let color = images.add(color);
+                        let normal = normal.map(|image| images.add(image));
+                        let mut surface = materials
+                            .get(&*base)
+                            .expect("registered pack material")
+                            .clone();
+                        surface.base_color_texture = Some(color.clone());
+                        surface.normal_map_texture = normal.clone();
+                        *atlas = Some(materials.add(surface));
+                        preview_materials.insert(
+                            kind,
+                            materials.add(materials::preview_block_material(
+                                kind,
+                                Some(color),
+                                normal,
+                            )),
+                        );
+                        if kind.is_material() {
+                            scene_meshes.insert(kind, meshes.add(layout.preview_mesh()));
+                        }
+                    }
+                    Err(error) => {
+                        warn!("{}: {error}; using base world texture", path.display());
+                        layout.use_base_texture();
+                    }
+                }
+            }
+            world_textures.insert(kind, layout);
         }
 
         let connected_packs = scene_registry
@@ -687,8 +734,8 @@ impl WorldRenderAssets {
     pub(crate) fn world_texture(
         &self,
         kind: BlockKind,
-    ) -> Option<crate::game::world::rendering::world_texture::WorldTexture> {
-        self.world_textures.get(&kind).copied()
+    ) -> Option<&crate::game::world::rendering::world_texture::WorldTexture> {
+        self.world_textures.get(&kind)
     }
 
     /// 获取方块使用的连接图集。

@@ -143,21 +143,24 @@ fn load_one_material(
         return Err(format!("missing {META_FILE} in {}", dir.display()));
     }
     let model_path = optional_file(dir, MODEL_FILE);
-    let texture_path = optional_file(dir, TEXTURE_FILE);
-    if model_path.is_none() && texture_path.is_none() {
-        return Err(format!(
-            "missing {MODEL_FILE} and {TEXTURE_FILE} in {}",
-            dir.display()
-        ));
-    }
-
     let text = asset_io::read_to_string(&meta_path)
         .map_err(|e| format!("read {}: {e}", meta_path.display()))?;
     let meta: MaterialBlockMetaFile =
         serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", meta_path.display()))?;
-    if let Some(texture) = meta.world_texture {
+    if let Some(texture) = &meta.world_texture {
         texture.validate(dir, model_path.is_some(), meta.connected_texture.is_some())?;
     }
+    let texture_path = optional_file(dir, TEXTURE_FILE).or_else(|| {
+        let variant = meta.world_texture.as_ref()?.variants.first()?;
+        optional_file(dir, &variant.texture)
+    });
+    if model_path.is_none() && texture_path.is_none() {
+        return Err(format!(
+            "missing {MODEL_FILE}, {TEXTURE_FILE} or a world texture variant in {}",
+            dir.display()
+        ));
+    }
+
     if meta.id.is_empty() {
         return Err(format!("{}: id must not be empty", meta_path.display()));
     }

@@ -10,7 +10,8 @@ pub struct SceneBlockMetaFile {
     #[serde(rename = "$schema")]
     pub _schema: Option<String>,
     pub id: String,
-    pub(crate) world_texture: Option<crate::game::world::rendering::world_texture::WorldTexture>,
+    pub(crate) world_texture:
+        Option<crate::game::world::rendering::world_texture::WorldTextureConfig>,
     pub(crate) connected_texture: Option<ConnectedTextureConfig>,
     /// 该场景方块是否向其他物体投下阴影。
     #[serde(default = "default_true")]

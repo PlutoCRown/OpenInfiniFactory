@@ -10,7 +10,8 @@ pub struct MaterialBlockMetaFile {
     #[serde(rename = "$schema")]
     pub _schema: Option<String>,
     pub id: String,
-    pub(crate) world_texture: Option<crate::game::world::rendering::world_texture::WorldTexture>,
+    pub(crate) world_texture:
+        Option<crate::game::world::rendering::world_texture::WorldTextureConfig>,
     pub(crate) connected_texture: Option<ConnectedTextureConfig>,
     #[serde(default)]
     pub fragile: bool,

@@ -2,8 +2,6 @@
 
 use std::collections::HashSet;
 
-use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use crate::game::blocks::BlockData;
@@ -143,26 +141,7 @@ impl ConnectedTexture {
 
     /// 六面完整材料立方体保留公共边，分离动画可以立刻显示侧面。
     pub fn mesh_for(&self, tiles: FaceTiles) -> Mesh {
-        let positions: Vec<_> = CUBE_FACES
-            .into_iter()
-            .flat_map(|(corners, _)| corners)
-            .collect();
-        let normals: Vec<_> = CUBE_FACES
-            .into_iter()
-            .flat_map(|(_, normal)| [normal; 4])
-            .collect();
-        let uvs: Vec<_> = tiles.into_iter().flat_map(|tile| self.uv(tile)).collect();
-        let indices: Vec<_> = (0..6)
-            .flat_map(|face| [0, 1, 2, 0, 2, 3].map(|i| face * 4 + i))
-            .collect();
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_indices(Indices::U32(indices))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        super::scene_mesh::cube_with_uvs(self.world_uvs(tiles, Facing::North))
     }
 
     /// 将一个面片格投影为左下、右下、右上、左上的四个 UV。

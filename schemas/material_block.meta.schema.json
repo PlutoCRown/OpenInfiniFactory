@@ -70,7 +70,7 @@
     },
     "world_texture": {
       "type": "object",
-      "description": "以世界原点为基准平铺 texture.png，限标准立方体。",
+      "description": "标准立方体按世界坐标平铺，支持单张底图或多张加权变体。",
       "additionalProperties": false,
       "required": [
         "size"
@@ -97,6 +97,38 @@
           "minimum": 0,
           "maximum": 1,
           "description": "非金属高光强度；标准釉面取 0.5。"
+        },
+        "variant_scope": {
+          "type": "string",
+          "enum": [
+            "tile",
+            "cell"
+          ],
+          "default": "tile",
+          "description": "tile 让同一平面内 size 覆盖的整幅纹理共用花色；cell 按世界格选花色，六面共用。"
+        },
+        "variants": {
+          "type": "array",
+          "description": "同目录、同尺寸的 PNG 列表。每种外观的概率为其权重除以总权重。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "texture",
+              "weight"
+            ],
+            "properties": {
+              "texture": {
+                "type": "string",
+                "pattern": "^[^/\\\\:]+\\.png$"
+              },
+              "weight": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            }
+          }
         }
       }
     }

@@ -19,7 +19,8 @@ pub struct SceneBlockPresentation {
     /// 无 model 时用 PNG 贴默认立方体
     pub texture_path: Option<PathBuf>,
     /// 世界纹理的格数及可选表面参数。
-    pub(crate) world_texture: Option<crate::game::world::rendering::world_texture::WorldTexture>,
+    pub(crate) world_texture:
+        Option<crate::game::world::rendering::world_texture::WorldTextureConfig>,
     /// 可选连接纹理图集，放在当前资源包内。
     pub(crate) connected_texture: Option<crate::game::connected_texture::ConnectedTexturePack>,
     pub collision_model_path: Option<PathBuf>,

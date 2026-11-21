@@ -231,3 +231,26 @@ pub(super) fn scene_block_mesh(
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
 }
+
+/// 生成按标准六面顶点顺序采样图集的完整立方体。
+pub(super) fn cube_with_uvs(uvs: [[f32; 2]; 24]) -> Mesh {
+    let positions: Vec<_> = CUBE_FACES
+        .into_iter()
+        .flat_map(|(corners, _)| corners)
+        .collect();
+    let normals: Vec<_> = CUBE_FACES
+        .into_iter()
+        .flat_map(|(_, normal)| [normal; 4])
+        .collect();
+    let indices: Vec<_> = (0..6)
+        .flat_map(|face| [0, 1, 2, 0, 2, 3].map(|i| face * 4 + i))
+        .collect();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_indices(Indices::U32(indices))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs.to_vec())
+}

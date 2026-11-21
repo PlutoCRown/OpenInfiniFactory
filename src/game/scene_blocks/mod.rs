@@ -5,6 +5,8 @@ mod load;
 mod meta;
 mod mipmaps;
 mod registry;
+/// 加载世界纹理的加权花色图集。
+pub(crate) mod variant_atlas;
 
 #[cfg(all(feature = "native-tools", not(target_arch = "wasm32")))]
 pub mod bake_icons;
