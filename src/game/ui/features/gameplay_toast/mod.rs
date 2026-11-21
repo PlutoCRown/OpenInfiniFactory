@@ -119,13 +119,28 @@ pub fn toast_on_hotbar_select(
     }
 }
 
+/// 写入失败时告知玩家快照仍待保存，后端会按序重试。
+fn show_storage_error(
+    failed: Option<Res<crate::shared::persistent_storage::StorageWriteError>>,
+    locale: Res<I18n>,
+    mut toast: ResMut<GameplayToast>,
+) {
+    if failed.is_some_and(|failed| failed.is_changed() && failed.0) {
+        toast.show(locale.t("toast.storage_write_failed"));
+    }
+}
+
 pub struct GameplayToastPlugin;
 
 impl Plugin for GameplayToastPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GameplayToast>().add_systems(
             Update,
-            (toast_on_hotbar_select, update_gameplay_toast)
+            (
+                toast_on_hotbar_select,
+                show_storage_error,
+                update_gameplay_toast,
+            )
                 .chain()
                 .run_if(|mode: Res<State<GameMode>>| *mode.get() == GameMode::Playing)
                 .in_set(crate::game::schedule::GameSet::UiFeat),

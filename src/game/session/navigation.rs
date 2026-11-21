@@ -7,9 +7,7 @@ use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::shared::save::SaveState;
 
 use super::busy::SessionBusy;
-#[cfg(not(target_arch = "wasm32"))]
-use super::cover::{CoverScreenshotComplete, begin_cover_capture};
-use super::cover::{DeferredMainMenuExit, PendingMainMenuExit, should_capture_cover};
+use super::cover::{DeferredMainMenuExit, PendingMainMenuExit, PendingSnapshot};
 use super::messages::ExitToMenu;
 use super::world_access::{PlayingWorldParams, SessionStateParams};
 use super::world_ops::{
@@ -60,8 +58,24 @@ pub fn process_deferred_main_menu_exit(
     mut busy: ResMut<SessionBusy>,
     #[cfg(not(target_arch = "wasm32"))] view_image: Option<Res<GameplayViewImage>>,
 ) {
-    if pending_exit.waiting_cover {
-        return;
+    if let Some(checkpoint) = &pending_exit.checkpoint {
+        use crate::shared::persistent_storage::WriteStatus;
+        match checkpoint.status() {
+            WriteStatus::Pending => return,
+            WriteStatus::Failed => {
+                pending_exit.checkpoint = None;
+                pending_exit.save_list = None;
+                *busy = SessionBusy::None;
+                return;
+            }
+            WriteStatus::Committed => {
+                pending_exit.checkpoint = None;
+                edit_history.clear();
+                exit_to_main_menu(&mut playing, &mut session, &mut next_state);
+                pending_exit.release_busy_after_menu = true;
+                return;
+            }
+        }
     }
     let Some(mut deferred) = pending_exit.deferred else {
         return;
@@ -97,7 +111,7 @@ pub fn process_deferred_main_menu_exit(
                     &session.simulation,
                     player_save,
                 ),
-                SaveCurrentWorldResult::Saved
+                SaveCurrentWorldResult::Queued
             )
         };
         if !saved {
@@ -105,49 +119,19 @@ pub fn process_deferred_main_menu_exit(
             *busy = SessionBusy::None;
             return;
         }
-        // 封面只在本次真正写档后更新；不保存退出沿用磁盘上的旧封面
-        if should_capture_cover(session.save_state.current.as_ref()) {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(view_image) = view_image.as_ref() {
-                begin_cover_capture(
-                    &mut playing.commands,
-                    session.save_state.current.as_ref().unwrap(),
-                    view_image,
-                );
-                pending_exit.waiting_cover = true;
-                *busy = SessionBusy::Saving;
-                return;
-            }
-        }
+        let snapshot = PendingSnapshot::new(session.solution_state.save_checkpoint);
+        #[cfg(not(target_arch = "wasm32"))]
+        let snapshot = snapshot.with_cover(
+            &mut playing.commands,
+            session.save_state.current.as_ref(),
+            view_image.as_deref(),
+        );
+        pending_exit.checkpoint = Some(snapshot);
+        return;
     }
     edit_history.clear();
     exit_to_main_menu(&mut playing, &mut session, &mut next_state);
-    if deferred.save_first {
-        // OnExit(Playing) 拆景在下一帧；等回 StartMenu 后再清 busy
-        pending_exit.release_busy_after_menu = true;
-    } else {
-        *busy = SessionBusy::None;
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn finish_pending_main_menu_exit(
-    mut complete: MessageReader<CoverScreenshotComplete>,
-    mut playing: PlayingWorldParams,
-    mut session: SessionStateParams,
-    mut next_state: ResMut<NextState<GameMode>>,
-    mut pending_exit: ResMut<PendingMainMenuExit>,
-    mut edit_history: ResMut<EditHistory>,
-) {
-    if !pending_exit.waiting_cover {
-        return;
-    }
-    for _ in complete.read() {
-        pending_exit.waiting_cover = false;
-        edit_history.clear();
-        exit_to_main_menu(&mut playing, &mut session, &mut next_state);
-        pending_exit.release_busy_after_menu = true;
-    }
+    *busy = SessionBusy::None;
 }
 
 /// 拆景后回到刚离开的存档或关卡列表，并在存档仍存在时恢复选中项。

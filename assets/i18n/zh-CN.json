@@ -269,6 +269,7 @@
   "inventory.tab.material": "材料",
   "inventory.title": "背包 - {mode} 模式",
   "item.light_panel": "灯面板",
+  "toast.storage_write_failed": "存档写入失败，正在重试。",
   "toast.cannot_place_on_surface": "该表面不可放置 {item}",
   "toast.selection_empty": "没有选区",
   "toast.selection_pick_end": "请选择选区终点",

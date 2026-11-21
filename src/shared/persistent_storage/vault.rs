@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// 待写入/删除的持久化任务
 #[derive(Clone, Debug)]
 pub enum PersistOp {
-    Put { key: String, value: Vec<u8> },
+    Put { key: String, value: Arc<[u8]> },
     Remove { key: String },
     RemovePrefix { prefix: String },
 }
@@ -16,6 +16,10 @@ pub enum PersistOp {
 pub struct MemoryVault {
     pub entries: HashMap<String, Arc<[u8]>>,
     pub ready: bool,
+    /// 后端已经确认的操作序号，用于判断某次存档是否完成。
+    pub confirmed: u64,
+    /// 最近一次失败的批次尚未成功重试。
+    pub write_failed: bool,
     pub persist_queue: VecDeque<PersistOp>,
 }
 
@@ -33,7 +37,8 @@ impl MemoryVault {
         if self.get(&key) == Some(value.as_slice()) {
             return;
         }
-        self.entries.insert(key.clone(), Arc::from(value.clone()));
+        let value: Arc<[u8]> = value.into();
+        self.entries.insert(key.clone(), value.clone());
         self.persist_queue.push_back(PersistOp::Put { key, value });
     }
 
@@ -69,16 +74,18 @@ impl MemoryVault {
                     .map(|rest| (format!("{new_prefix}{rest}"), value.clone()))
             })
             .collect();
-        if pairs.is_empty() {
+        if pairs.is_empty() || new_prefix.starts_with(old_prefix) {
             return false;
         }
         if self.entries.keys().any(|key| key.starts_with(new_prefix)) {
             return false;
         }
-        self.remove_prefix(old_prefix);
+        // 先写目标再删源，原生端写新目录失败时仍可读取原存档。
         for (key, value) in pairs {
-            self.put(key, value.to_vec());
+            self.entries.insert(key.clone(), value.clone());
+            self.persist_queue.push_back(PersistOp::Put { key, value });
         }
+        self.remove_prefix(old_prefix);
         true
     }
 
@@ -102,8 +109,16 @@ impl MemoryVault {
         self.ready = true;
     }
 
-    pub fn drain_persist(&mut self) -> Vec<PersistOp> {
-        self.persist_queue.drain(..).collect()
+    /// 此刻提交的所有操作在此序号确认后都已写入后端。
+    pub fn checkpoint(&self) -> u64 {
+        self.confirmed + self.persist_queue.len() as u64
+    }
+
+    /// 仅移除后端已确认的队首批次；期间追加的编辑留给下一批。
+    pub fn confirm(&mut self, count: usize) {
+        self.persist_queue.drain(..count);
+        self.confirmed += count as u64;
+        self.write_failed = false;
     }
 }
 
@@ -149,7 +164,8 @@ mod tests {
         let first = vault.entries["sky.png"].clone();
         vault.put("sky.png".into(), vec![1, 2, 3]);
         assert!(Arc::ptr_eq(&first, &vault.entries["sky.png"]));
-        assert_eq!(vault.drain_persist().len(), 1);
+        assert_eq!(vault.persist_queue.len(), 1);
+        vault.confirm(1);
         vault.put("sky.png".into(), vec![4, 5, 6]);
         assert!(!Arc::ptr_eq(&first, &vault.entries["sky.png"]));
         assert_eq!(&*first, &[1, 2, 3]);
@@ -160,6 +176,6 @@ mod tests {
         assert!(vault.get("new.png").is_none());
         vault.replace_all(HashMap::from([("sky.png".into(), vec![7])]));
         assert_eq!(vault.get("sky.png"), Some([7].as_slice()));
-        assert!(vault.drain_persist().is_empty());
+        assert!(vault.persist_queue.is_empty());
     }
 }

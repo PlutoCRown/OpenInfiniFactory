@@ -7,9 +7,7 @@ use crate::game::world::grid::WorldBlocks;
 use crate::shared::save::{SaveKind, SaveState, save_puzzle_as};
 
 use super::busy::SessionBusy;
-#[cfg(not(target_arch = "wasm32"))]
-use super::cover::begin_cover_capture;
-use super::cover::should_capture_cover;
+use super::cover::PendingSnapshot;
 use super::messages::{
     ExportAsPuzzle, SaveCurrentWorld, SaveCurrentWorldInvalidateSolutions, SaveWorldAsNewPuzzle,
 };
@@ -24,8 +22,8 @@ pub struct PendingSave {
     pub hold_frames: u8,
     pub invalidate_solutions: bool,
     pub active: bool,
-    /// 局内保存：已写档，等封面截图回调后再清 SessionBusy
-    pub waiting_cover: bool,
+    /// 正在等待后端确认的世界快照。
+    pub checkpoint: Option<PendingSnapshot>,
 }
 
 pub fn handle_save_current_world(
@@ -37,7 +35,6 @@ pub fn handle_save_current_world(
         *busy = SessionBusy::Saving;
         pending.active = true;
         pending.invalidate_solutions = false;
-        pending.waiting_cover = false;
         pending.hold_frames = 2;
     }
 }
@@ -51,7 +48,6 @@ pub fn handle_save_current_world_invalidate_solutions(
         *busy = SessionBusy::Saving;
         pending.active = true;
         pending.invalidate_solutions = true;
-        pending.waiting_cover = false;
         pending.hold_frames = 2;
     }
 }
@@ -66,10 +62,20 @@ pub fn process_pending_save(
     mut save_state: ResMut<SaveState>,
     mut solution_state: ResMut<SolutionState>,
     simulation: Res<SimulationState>,
-    mut commands: Commands,
+    #[cfg(not(target_arch = "wasm32"))] mut commands: Commands,
     #[cfg(not(target_arch = "wasm32"))] view_image: Option<Res<GameplayViewImage>>,
 ) {
-    if pending.waiting_cover || !pending.active {
+    if let Some(checkpoint) = &pending.checkpoint {
+        use crate::shared::persistent_storage::WriteStatus;
+        match checkpoint.status() {
+            WriteStatus::Pending => return,
+            WriteStatus::Failed | WriteStatus::Committed => {
+                pending.checkpoint = None;
+                *busy = SessionBusy::None;
+            }
+        }
+    }
+    if !pending.active {
         return;
     }
     if pending.hold_frames > 0 {
@@ -101,43 +107,27 @@ pub fn process_pending_save(
                 &simulation,
                 player_save,
             ),
-            crate::game::session::SaveCurrentWorldResult::Saved
+            crate::game::session::SaveCurrentWorldResult::Queued
         )
     };
-    if saved && should_capture_cover(save_state.current.as_ref()) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(view_image) = view_image.as_ref() {
-            begin_cover_capture(
-                &mut commands,
-                save_state.current.as_ref().unwrap(),
-                view_image,
-            );
-            pending.waiting_cover = true;
-            return;
-        }
-    }
-    *busy = SessionBusy::None;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// 局内保存的封面截到后关掉「保存中」
-pub fn on_save_cover_captured(
-    _: On<bevy::render::view::screenshot::ScreenshotCaptured>,
-    mut pending: ResMut<PendingSave>,
-    mut busy: ResMut<SessionBusy>,
-) {
-    if !pending.waiting_cover {
+    if !saved {
+        *busy = SessionBusy::None;
         return;
     }
-    pending.waiting_cover = false;
-    if *busy == SessionBusy::Saving {
-        *busy = SessionBusy::None;
-    }
+    let snapshot = PendingSnapshot::new(solution_state.save_checkpoint);
+    #[cfg(not(target_arch = "wasm32"))]
+    let snapshot = snapshot.with_cover(
+        &mut commands,
+        save_state.current.as_ref(),
+        view_image.as_deref(),
+    );
+    pending.checkpoint = Some(snapshot);
 }
 
 pub fn handle_save_world_as_new_puzzle(
     mut requests: MessageReader<SaveWorldAsNewPuzzle>,
-    mut commands: Commands,
+    mut pending_exit: ResMut<super::cover::PendingMainMenuExit>,
+    mut busy: ResMut<SessionBusy>,
     world: Res<WorldBlocks>,
     inventory: Res<InventoryItems>,
     player: Query<(&FlyCamera, &Transform)>,
@@ -161,14 +151,16 @@ pub fn handle_save_world_as_new_puzzle(
         ) {
             save_state.current = Some(slot);
             save_state.current_kind = Some(SaveKind::Puzzle);
-            solution_state.dirty = false;
+            solution_state.save_queued();
             solution_state.puzzle_id = None;
             solution_state.puzzle_snapshot = None;
             save_state.refresh();
             if request.return_to_list {
-                commands.queue(|world: &mut World| {
-                    super::exit_to_save_list_in_world(world, false, false)
-                });
+                pending_exit.save_list =
+                    Some((save_state.current_collection(), save_state.current.clone()));
+                pending_exit.checkpoint =
+                    Some(PendingSnapshot::new(solution_state.save_checkpoint));
+                *busy = SessionBusy::Saving;
             }
         }
     }

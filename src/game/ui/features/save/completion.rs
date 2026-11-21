@@ -26,6 +26,8 @@ pub(super) struct CompletionDialog {
     count: u32,
     next: Option<&'static str>,
     saved: bool,
+    /// 等待落盘的快照和玩家当时选择的操作。
+    pending_save: Option<(crate::shared::persistent_storage::SaveCheckpoint, Choice)>,
     save_failed: bool,
 }
 
@@ -117,6 +119,7 @@ pub(super) fn check_level_completion(
                 count,
                 next: LEVELS.get(index + 1).map(|level| level.id),
                 saved: false,
+                pending_save: None,
                 save_failed: false,
             },
         ));
@@ -129,10 +132,10 @@ pub(super) fn sync_dialog(
     saves: Res<SaveState>,
     ui_context: crate::game::ui::access::UiContext,
     language: Res<I18n>,
-    dialogs: Query<(Entity, &ChildOf, Ref<CompletionDialog>)>,
+    mut dialogs: Query<(Entity, &ChildOf, &mut CompletionDialog)>,
     mut commands: Commands,
 ) {
-    for (entity, parent, dialog) in &dialogs {
+    for (entity, parent, mut dialog) in &mut dialogs {
         let page = navigation.modal();
         if !matches!(
             page,
@@ -146,6 +149,27 @@ pub(super) fn sync_dialog(
             navigation.close_modal();
             commands.entity(parent.parent()).despawn();
             continue;
+        }
+        if let Some((checkpoint, choice)) = dialog.pending_save {
+            use crate::shared::persistent_storage::WriteStatus;
+            match checkpoint.status() {
+                WriteStatus::Pending => {}
+                WriteStatus::Committed => {
+                    dialog.pending_save = None;
+                    dialog.saved = true;
+                    if choice == Choice::SaveAndNext
+                        && page == Some(UiModal::ConfirmNextLevel)
+                        && let Some(next) = dialog.next
+                    {
+                        open_next_level(next, &mut commands, &mut navigation);
+                        continue;
+                    }
+                }
+                WriteStatus::Failed => {
+                    dialog.pending_save = None;
+                    dialog.save_failed = true;
+                }
+            }
         }
         if !dialog.is_changed() && !navigation.is_changed() && !language.is_changed() {
             continue;
@@ -201,7 +225,7 @@ pub(super) fn sync_dialog(
                                         choice,
                                     },
                                 ));
-                                if disabled {
+                                if disabled || dialog.pending_save.is_some() {
                                     button.insert(DisabledButton);
                                 }
                                 button.with_child((
@@ -244,6 +268,9 @@ pub(super) fn handle_completion_choice(
     {
         return;
     }
+    if dialog.pending_save.is_some() {
+        return;
+    }
     match button.choice {
         Choice::Close => {
             navigation.close_modal();
@@ -281,24 +308,30 @@ pub(super) fn handle_completion_choice(
             dialog.save_failed = true;
             return;
         }
-        dialog.saved = true;
         dialog.save_failed = false;
-        solution.dirty = false;
+        solution.save_queued();
+        dialog.pending_save = Some((solution.save_checkpoint, button.choice));
         saves.refresh();
+        return;
     }
     if button.choice == Choice::Save {
         return;
     }
     if let Some(next) = dialog.next {
-        if let Some(slot) = latest_solution(next) {
-            session::load_world(&mut commands, slot, WorldEntryMode::PlaySolution);
-        } else {
-            commands.queue(move |world: &mut World| {
-                session::create_new_solution_in_world(world, next.into())
-            });
-        }
-        navigation.close_modal();
+        open_next_level(next, &mut commands, &mut navigation);
     }
+}
+
+/// 存档确认后载入下一关已有方案，或为它创建新方案。
+fn open_next_level(next: &'static str, commands: &mut Commands, navigation: &mut UiNavigation) {
+    if let Some(slot) = latest_solution(next) {
+        session::load_world(commands, slot, WorldEntryMode::PlaySolution);
+    } else {
+        commands.queue(move |world: &mut World| {
+            session::create_new_solution_in_world(world, next.into())
+        });
+    }
+    navigation.close_modal();
 }
 
 /// 无窗口测试覆盖真实交付和玩家对保存、关闭与跳关的选择。

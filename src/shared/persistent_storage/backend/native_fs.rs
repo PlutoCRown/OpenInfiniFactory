@@ -39,39 +39,41 @@ fn load_directory(root: &Path, config_path: &Path) -> HashMap<String, Vec<u8>> {
 }
 
 /// 异步落盘一批变更
-pub fn apply_ops(ops: &[PersistOp]) {
+pub fn apply_ops(ops: &[PersistOp]) -> Result<(), String> {
     for op in ops {
-        match op {
+        let (path, result) = match op {
             PersistOp::Put { key, value } => {
                 let path = key_to_path(key);
-                if let Some(parent) = path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if let Err(error) = fs::write(&path, value) {
-                    bevy::log::warn!("storage put failed `{key}`: {error}");
-                }
+                let result = path
+                    .parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .and_then(|()| fs::write(&path, value));
+                (path, result)
             }
             PersistOp::Remove { key } => {
-                if let Err(error) = fs::remove_file(key_to_path(key)) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        bevy::log::warn!("storage remove `{key}`: {error}");
-                    }
-                }
+                let path = key_to_path(key);
+                let result = allow_missing(fs::remove_file(&path));
+                (path, result)
             }
             PersistOp::RemovePrefix { prefix } => {
-                if let Some(relative) = prefix.strip_prefix(SAVE_PREFIX) {
-                    let relative = relative.trim_end_matches('/');
-                    let path = saves_directory().join(relative);
-                    if path.is_dir() {
-                        if let Err(error) = fs::remove_dir_all(&path) {
-                            bevy::log::warn!("storage remove_prefix `{prefix}`: {error}");
-                        }
-                    }
-                } else {
-                    bevy::log::warn!("storage remove_prefix unsupported shape `{prefix}`");
-                }
+                let relative = prefix
+                    .strip_prefix(SAVE_PREFIX)
+                    .ok_or_else(|| format!("invalid save prefix: {prefix}"))?;
+                let path = saves_directory().join(relative);
+                let result = allow_missing(fs::remove_dir_all(&path));
+                (path, result)
             }
-        }
+        };
+        result.map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// 重试删除操作时，已删除的文件或目录也算成功。
+fn allow_missing(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -146,6 +148,36 @@ mod tests {
         fs::remove_dir_all(base).unwrap();
     }
 
+    /// 模拟文件阻挡目标目录，失败批次和随后提交的修改必须按原顺序恢复。
+    #[test]
+    fn retry_keeps_failed_writes_and_later_edits_in_order() {
+        use crate::shared::persistent_storage::vault::MemoryVault;
+        let root = std::env::temp_dir().join(format!("oif-storage-retry-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let blocker = root.join("slot");
+        fs::write(&blocker, b"blocking file").unwrap();
+        let key = blocker.join("world").to_string_lossy().into_owned();
+        let mut vault = MemoryVault::default();
+        vault.put_text(key.clone(), "first");
+        let first = vault.checkpoint();
+        let ops = vault.persist_queue.iter().cloned().collect::<Vec<_>>();
+        assert!(apply_ops(&ops).is_err());
+        vault.put_text(key.clone(), "second");
+        let second = vault.checkpoint();
+        assert_eq!(vault.confirmed, 0);
+        fs::remove_file(&blocker).unwrap();
+        apply_ops(&ops).unwrap();
+        vault.confirm(ops.len());
+        assert_eq!(vault.confirmed, first);
+        assert_eq!(fs::read_to_string(&key).unwrap(), "first");
+        let ops = vault.persist_queue.iter().cloned().collect::<Vec<_>>();
+        apply_ops(&ops).unwrap();
+        vault.confirm(ops.len());
+        assert_eq!(vault.confirmed, second);
+        assert_eq!(fs::read_to_string(&key).unwrap(), "second");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// 写入后删除单个附件，保留同目录的其他文件和目录本身。
     #[test]
     fn remove_attachment_preserves_other_files() {
@@ -158,10 +190,11 @@ mod tests {
         let key = sky.to_string_lossy().into_owned();
         apply_ops(&[PersistOp::Put {
             key: key.clone(),
-            value: vec![1, 2, 3],
-        }]);
+            value: vec![1, 2, 3].into(),
+        }])
+        .unwrap();
         assert!(sky.exists());
-        apply_ops(&[PersistOp::Remove { key }]);
+        apply_ops(&[PersistOp::Remove { key }]).unwrap();
         assert!(!sky.exists());
         assert_eq!(fs::read(&meta).unwrap(), b"metadata");
         fs::remove_dir_all(directory).unwrap();

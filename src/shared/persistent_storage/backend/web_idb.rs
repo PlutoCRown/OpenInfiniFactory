@@ -43,39 +43,68 @@ pub fn begin_hydrate(on_done: impl FnOnce(HashMap<String, Vec<u8>>) + 'static) {
     });
 }
 
-/// 把一批变更写入 IndexedDB（fire-and-forget）
-pub fn begin_apply_ops(ops: Vec<PersistOp>) {
-    if ops.is_empty() {
-        return;
-    }
+/// 仅在 IndexedDB 事务完整提交后向会话确认这一批操作。
+pub fn begin_apply_ops(ops: Vec<PersistOp>, result: std::sync::mpsc::Sender<Result<(), String>>) {
     open_db(move |db| {
         let Some(db) = db else {
+            let _ = result.send(Err("IndexedDB unavailable".into()));
             return;
         };
-        let Ok(tx) = db.transaction_with_str_and_mode(STORE_NAME, IdbTransactionMode::Readwrite)
-        else {
-            bevy::log::warn!("IndexedDB: open write transaction failed");
+        let transaction =
+            db.transaction_with_str_and_mode(STORE_NAME, IdbTransactionMode::Readwrite);
+        let Ok(tx) = transaction else {
+            let _ = result.send(Err("IndexedDB write transaction unavailable".into()));
             return;
         };
-        let Ok(store) = tx.object_store(STORE_NAME) else {
-            return;
-        };
-        for op in ops {
-            match op {
-                PersistOp::Put { key, value } => {
-                    let bytes = Uint8Array::new_with_length(value.len() as u32);
-                    bytes.copy_from(&value);
-                    let _ = store.put_with_key(&bytes, &JsValue::from_str(&key));
-                }
-                PersistOp::Remove { key } => {
-                    let _ = store.delete(&JsValue::from_str(&key));
-                }
-                PersistOp::RemovePrefix { prefix } => {
-                    delete_prefix(&store, &prefix);
-                }
+        if let Err(error) = tx
+            .object_store(STORE_NAME)
+            .and_then(|store| enqueue_ops(&store, ops))
+        {
+            let _ = tx.abort();
+            let _ = result.send(Err(format!("IndexedDB write: {error:?}")));
+        } else {
+            let completion = js_sys::Promise::new(&mut |resolve, reject| {
+                tx.set_oncomplete(Some(&resolve));
+                tx.set_onabort(Some(&reject));
+            });
+            wasm_bindgen_futures::spawn_local(async move {
+                let committed = wasm_bindgen_futures::JsFuture::from(completion)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| "IndexedDB transaction aborted".to_string());
+                let _ = result.send(committed);
+            });
+        }
+        db.close();
+    });
+}
+
+/// 同一事务按队列顺序提交所有写入，目录前缀以斜线结尾。
+fn enqueue_ops(store: &IdbObjectStore, ops: Vec<PersistOp>) -> Result<(), JsValue> {
+    for op in ops {
+        match op {
+            PersistOp::Put { key, value } => {
+                store.put_with_key(&Uint8Array::from(value.as_ref()), &key.into())?;
+            }
+            PersistOp::Remove { key } => {
+                store.delete(&key.into())?;
+            }
+            PersistOp::RemovePrefix { prefix } => {
+                let directory = prefix
+                    .strip_suffix('/')
+                    .ok_or(JsValue::from_str("invalid save prefix"))?;
+                let upper = format!("{directory}0");
+                let range = web_sys::IdbKeyRange::bound_with_lower_open_and_upper_open(
+                    &prefix.into(),
+                    &upper.into(),
+                    false,
+                    true,
+                )?;
+                store.delete(&range)?;
             }
         }
-    });
+    }
+    Ok(())
 }
 
 fn open_db(on_open: impl FnOnce(Option<IdbDatabase>) + 'static) {
@@ -206,35 +235,6 @@ fn read_all(db: &IdbDatabase, on_done: impl FnOnce(HashMap<String, Vec<u8>>) + '
     }) as Box<dyn FnMut(_)>);
     request.set_onerror(Some(error.as_ref().unchecked_ref()));
     error.forget();
-}
-
-fn delete_prefix(store: &IdbObjectStore, prefix: &str) {
-    let Ok(request) = store.open_cursor() else {
-        return;
-    };
-    let prefix = prefix.to_string();
-    let success = Closure::wrap(Box::new(move |event: web_sys::Event| {
-        let Some(req) = event.target().and_then(|t| t.dyn_into::<IdbRequest>().ok()) else {
-            return;
-        };
-        let Ok(result) = req.result() else {
-            return;
-        };
-        if result.is_null() {
-            return;
-        }
-        let Ok(cursor) = result.dyn_into::<web_sys::IdbCursorWithValue>() else {
-            return;
-        };
-        if let Some(key) = cursor.key().ok().and_then(|k| k.as_string()) {
-            if key.starts_with(&prefix) {
-                let _ = cursor.delete();
-            }
-        }
-        let _ = cursor.continue_();
-    }) as Box<dyn FnMut(_)>);
-    request.set_onsuccess(Some(success.as_ref().unchecked_ref()));
-    success.forget();
 }
 
 fn migrate_local_storage(db: &IdbDatabase, then: impl FnOnce(IdbDatabase) + 'static) {

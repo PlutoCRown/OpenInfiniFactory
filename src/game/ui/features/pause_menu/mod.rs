@@ -196,7 +196,7 @@ fn return_to_save_list(
     mut commands: Commands,
 ) {
     let _scope = view.enter();
-    if solution.dirty {
+    if solution.has_unsaved_changes() {
         ui.open_confirm_then(
             &mut commands,
             return_to_save_list_spec(saves.current_collection()),

@@ -715,8 +715,8 @@ pub fn save_status_json(save_state: &SaveState, solution_state: &SolutionState) 
             WorldEntryMode::Free => "free",
         },
         "puzzle_id": solution_state.puzzle_id,
-        "dirty": solution_state.dirty,
-        "exit_requires_save": solution_state.dirty,
+        "dirty": solution_state.has_unsaved_changes(),
+        "exit_requires_save": solution_state.has_unsaved_changes(),
     })
 }
 

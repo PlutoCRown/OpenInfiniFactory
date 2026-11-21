@@ -12,8 +12,9 @@ use crate::shared::save::{
 
 use super::world_access::{PlayingWorldParams, SessionStateParams};
 
+/// 世界快照是否进入持久化队列，落盘结果由存档序号确认。
 pub enum SaveCurrentWorldResult {
-    Saved,
+    Queued,
     NeedsPuzzleConfirm,
     Failed,
 }
@@ -46,7 +47,7 @@ pub fn save_current_world(
         false,
         player,
     ) {
-        SaveCurrentWorldResult::Saved
+        SaveCurrentWorldResult::Queued
     } else {
         SaveCurrentWorldResult::Failed
     }
@@ -130,10 +131,13 @@ fn commit_save_current_world(
     };
     if saved {
         let ms = started.elapsed().as_secs_f64() * 1000.0;
-        bevy::log::info!("saved `{}` ({kind:?}) in {ms:.1}ms", slot.storage_path());
+        bevy::log::info!(
+            "queued save `{}` ({kind:?}) in {ms:.1}ms",
+            slot.storage_path()
+        );
         save_state.current = Some(slot);
         save_state.current_kind = Some(kind);
-        solution_state.dirty = false;
+        solution_state.save_queued();
         save_state.refresh();
     }
     saved
@@ -253,6 +257,7 @@ pub fn load_world_into_session(
 
     session.solution_state.entry = entry;
     session.solution_state.dirty = false;
+    session.solution_state.save_checkpoint = Default::default();
     *session.free_inventory_tab = FreeInventoryTab::default();
     session.solution_state.puzzle_id = loaded.puzzle_id;
     session.solution_state.solution_spawn = loaded.solution_spawn;
@@ -295,6 +300,7 @@ pub fn clear_loaded_world(playing: &mut PlayingWorldParams, session: &mut Sessio
     session.solution_state.solution_hotbar = None;
     session.solution_state.factory_block_filter = None;
     session.solution_state.dirty = false;
+    session.solution_state.save_checkpoint = Default::default();
     session.solution_state.entry = WorldEntryMode::EditPuzzle;
     playing.reset_simulation_state();
     playing.rebuild_scene();

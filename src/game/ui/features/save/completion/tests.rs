@@ -38,6 +38,17 @@ fn click(app: &mut App, choice: Choice) {
         count: 1,
         duration: std::time::Duration::from_millis(100),
     });
+    // 此界面测试使用内存存档；先验证提交不会提前显示成功，再模拟后端确认。
+    for mut dialog in app
+        .world_mut()
+        .query::<&mut CompletionDialog>()
+        .iter_mut(app.world_mut())
+    {
+        if let Some((_, action)) = dialog.pending_save {
+            assert!(!dialog.saved);
+            dialog.pending_save = Some((Default::default(), action));
+        }
+    }
     app.update();
 }
 

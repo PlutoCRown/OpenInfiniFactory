@@ -31,6 +31,7 @@ required-features = ["native-tools"]
 # 内置分词模型支持中日韩文案，避免缺失模型时反复输出 ICU 错误。
 bevy = { version = "0.20.1", features = ["wav", "complex_script_segmentation"] }
 gltf = "1.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 inventory = "0.3"
 oif-sim = { path = "crates/oif-sim" }
 paste = "1"
@@ -58,6 +59,7 @@ web-sys = { version = "0.3", features = [
     "IdbTransaction",
     "IdbTransactionMode",
     "IdbObjectStore",
+    "IdbKeyRange",
     "IdbRequest",
     "IdbCursor",
     "IdbCursorWithValue",
@@ -69,7 +71,6 @@ web-sys = { version = "0.3", features = [
 android-activity = { version = "0.6", features = ["game-activity"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
 tiny_http = "0.12"
 
 [features]

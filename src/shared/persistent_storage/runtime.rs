@@ -2,11 +2,14 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use bevy::platform::time::Instant;
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::tasks::IoTaskPool;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::backend;
-use super::vault::{is_ready, lock_vault};
+use super::vault::lock_vault;
 
 /// 存储层已完成首次加载，可读配置/存档列表
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +26,7 @@ impl Plugin for StoragePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StorageReady>()
             .init_resource::<PersistFlushState>()
+            .init_resource::<StorageWriteError>()
             .add_systems(PreStartup, begin_storage_hydrate)
             .add_systems(PreUpdate, poll_storage_hydrate)
             .add_systems(
@@ -32,10 +36,15 @@ impl Plugin for StoragePlugin {
     }
 }
 
+/// 最近一次写入失败时通知表现层，后续成功会清除提示状态。
+#[derive(Resource, Default, PartialEq, Eq)]
+pub struct StorageWriteError(pub bool);
+
 /// 当前后台刷盘任务，退出前等待其完成以保证写入顺序。
 #[derive(Resource, Default)]
 pub(crate) struct PersistFlushState {
-    task: Option<Task<()>>,
+    batch: Option<(usize, Mutex<Receiver<Result<(), String>>>)>,
+    retry_after: Option<Instant>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -75,41 +84,75 @@ fn poll_storage_hydrate(mut ready: ResMut<StorageReady>) {
 /// 平时异步刷盘，正常退出时等待已有任务并同步写完剩余变更。
 pub(crate) fn flush_persist_queue(
     mut state: ResMut<PersistFlushState>,
+    mut error: ResMut<StorageWriteError>,
     #[cfg(not(target_arch = "wasm32"))] mut exit: MessageReader<AppExit>,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
     let exiting = exit.read().next().is_some();
-    #[cfg(not(target_arch = "wasm32"))]
-    if exiting && let Some(task) = state.task.take() {
-        bevy::tasks::block_on(task);
-    }
-    if let Some(task) = state.task.as_mut() {
-        if !task.is_finished() {
-            return;
-        }
-        state.task = None;
-    }
-
-    if !is_ready() {
-        return;
-    }
-    let ops = lock_vault().drain_persist();
-    if ops.is_empty() {
-        return;
-    }
-
     #[cfg(target_arch = "wasm32")]
-    {
-        backend::web_idb::begin_apply_ops(ops);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if exiting {
-            backend::native_fs::apply_ops(&ops);
+    let exiting = false;
+    if let Some((count, receiver)) = &mut state.batch {
+        let rx = receiver.get_mut().expect("exclusive storage receiver");
+        let result = if exiting {
+            rx.recv().unwrap_or_else(|e| Err(e.to_string()))
         } else {
-            state.task = Some(IoTaskPool::get().spawn(async move {
-                backend::native_fs::apply_ops(&ops);
-            }));
+            match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        let count = *count;
+        state.batch = None;
+        error.set_if_neq(StorageWriteError(result.is_err()));
+        record_write_result(&mut state, count, result);
+    }
+
+    if !exiting
+        && state
+            .retry_after
+            .is_some_and(|deadline| Instant::now() < deadline)
+    {
+        return;
+    }
+    let vault = lock_vault();
+    if !vault.ready || vault.persist_queue.is_empty() {
+        return;
+    }
+    let ops: Vec<_> = vault.persist_queue.iter().cloned().collect();
+    drop(vault);
+    let count = ops.len();
+    #[cfg(not(target_arch = "wasm32"))]
+    if exiting {
+        record_write_result(&mut state, count, backend::native_fs::apply_ops(&ops));
+        return;
+    }
+    let (sender, receiver) = mpsc::channel();
+    state.batch = Some((count, Mutex::new(receiver)));
+    #[cfg(target_arch = "wasm32")]
+    backend::web_idb::begin_apply_ops(ops, sender);
+    #[cfg(not(target_arch = "wasm32"))]
+    IoTaskPool::get()
+        .spawn(async move {
+            let _ = sender.send(backend::native_fs::apply_ops(&ops));
+        })
+        .detach();
+}
+
+/// 成功才从队首移除；失败时延后重试，保持新旧编辑顺序。
+fn record_write_result(state: &mut PersistFlushState, count: usize, result: Result<(), String>) {
+    let mut vault = lock_vault();
+    match result {
+        Ok(()) => {
+            vault.confirm(count);
+            state.retry_after = None;
+        }
+        Err(error) => {
+            if !vault.write_failed {
+                bevy::log::error!("storage write failed, retrying: {error}");
+            }
+            vault.write_failed = true;
+            state.retry_after = Some(Instant::now() + std::time::Duration::from_secs(2));
         }
     }
 }

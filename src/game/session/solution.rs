@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use crate::game::edit_history::EditHistory;
 use crate::game::player::controller::{FlyCamera, capture_player_save};
 
+use super::busy::SessionBusy;
 use super::messages::{BeginSolutionPlay, ResetSolution, SwitchToEditMode};
 use super::world_access::{PlayingWorldParams, SessionStateParams};
 use super::world_ops::{
@@ -10,6 +11,7 @@ use super::world_ops::{
 };
 use crate::game::state::{BuilderMode, WorldEntryMode};
 use crate::game::world::grid::WorldBlocks;
+use crate::shared::persistent_storage::{SaveCheckpoint, WriteStatus};
 use crate::shared::save::{SaveKind, SaveSlot, next_named_save, solution_names_for_puzzle};
 
 /// 将编辑中的谜题投影为新的方案游玩会话。
@@ -75,21 +77,40 @@ pub fn handle_switch_to_edit_mode(
     mut session: SessionStateParams,
     player: Query<(&FlyCamera, &Transform)>,
     mut edit_history: ResMut<EditHistory>,
+    mut busy: ResMut<SessionBusy>,
+    mut pending: Local<Option<(SaveSlot, SaveCheckpoint)>>,
 ) {
-    for request in requests.read() {
-        if session
-            .save_state
-            .current
-            .as_ref()
-            .is_some_and(|slot| crate::shared::levels::is_builtin(&slot.puzzle))
-        {
-            continue;
+    let request = requests.read().last();
+    if let Some((slot, checkpoint)) = pending.as_ref() {
+        let status = checkpoint.status();
+        if session.save_state.current.as_ref() == Some(slot) {
+            if status == WriteStatus::Pending {
+                return;
+            }
+            if status == WriteStatus::Committed {
+                edit_history.clear();
+                switch_to_edit_mode_and_rebuild(&mut playing, &mut session);
+            }
         }
-        if request.save_first {
-            let player_save = player
-                .single()
-                .ok()
-                .map(|(camera, transform)| capture_player_save(camera, transform));
+        *pending = None;
+        *busy = SessionBusy::None;
+        return;
+    }
+    let Some(request) = request else {
+        return;
+    };
+    let Some(slot) = session.save_state.current.clone() else {
+        return;
+    };
+    if crate::shared::levels::is_builtin(&slot.puzzle) {
+        return;
+    }
+    if request.save_first {
+        let player_save = player
+            .single()
+            .ok()
+            .map(|(camera, transform)| capture_player_save(camera, transform));
+        if matches!(
             save_current_world(
                 &playing.world,
                 &session.inventory,
@@ -97,9 +118,14 @@ pub fn handle_switch_to_edit_mode(
                 &mut session.solution_state,
                 &session.simulation,
                 player_save,
-            );
+            ),
+            super::SaveCurrentWorldResult::Queued
+        ) {
+            *pending = Some((slot, session.solution_state.save_checkpoint));
+            *busy = SessionBusy::Saving;
         }
-        edit_history.clear();
-        switch_to_edit_mode_and_rebuild(&mut playing, &mut session);
+        return;
     }
+    edit_history.clear();
+    switch_to_edit_mode_and_rebuild(&mut playing, &mut session);
 }

@@ -228,12 +228,30 @@ pub struct SolutionState {
     pub puzzle_snapshot: Option<crate::game::world::grid::WorldBlocks>,
     pub puzzle_id: Option<String>,
     pub entry: WorldEntryMode,
+    /// 自上次提交以来尚未排队的编辑。
     pub dirty: bool,
+    /// 最近一次游戏存档在后台队列中的位置。
+    pub save_checkpoint: crate::shared::persistent_storage::SaveCheckpoint,
     pub save_list_entry: WorldEntryMode,
     pub solution_spawn: Option<crate::shared::save::PlayerSave>,
     pub factory_block_filter: Option<crate::shared::save::FactoryBlockFilter>,
     /// 从当前谜题进入新方案时使用的初始快捷栏。
     pub solution_hotbar: Option<crate::shared::save::SavedHotbar>,
+}
+
+impl SolutionState {
+    /// 记录已排队的快照，此后的编辑仍能独立触发保存提醒。
+    pub fn save_queued(&mut self) {
+        self.save_checkpoint = crate::shared::persistent_storage::SaveCheckpoint::current();
+        self.dirty = false;
+    }
+
+    /// 按最新快照是否落盘和提交后的编辑判断是否应提醒保存。
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.dirty
+            || self.save_checkpoint.status()
+                != crate::shared::persistent_storage::WriteStatus::Committed
+    }
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]

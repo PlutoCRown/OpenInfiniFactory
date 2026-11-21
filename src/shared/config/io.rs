@@ -21,9 +21,7 @@ pub fn save_config(config: &GameConfig) {
     let key = persistent_storage::config_key();
     match ron::ser::to_string_pretty(config, PrettyConfig::default()) {
         Ok(serialized) => {
-            if !persistent_storage::write(key, &serialized) {
-                warn!("Failed to write config");
-            }
+            persistent_storage::write(key, &serialized);
         }
         Err(error) => warn!("Failed to serialize config: {error}"),
     }

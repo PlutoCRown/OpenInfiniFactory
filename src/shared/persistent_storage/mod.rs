@@ -8,11 +8,13 @@ mod vault;
 pub use keys::CONFIG_KEY;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub(crate) use runtime::flush_persist_queue;
-pub use runtime::{StoragePlugin, StorageReady};
+pub use runtime::{StoragePlugin, StorageReady, StorageWriteError};
 pub use vault::is_ready;
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 
 use keys::{META_FILE, SAVE_PREFIX, save_file_key, save_folder_prefix};
 use vault::lock_vault;
@@ -49,9 +51,43 @@ pub fn read(key: &str) -> Option<String> {
     lock_vault().get_text(key)
 }
 
-pub fn write(key: &str, value: &str) -> bool {
+/// 将配置变更加入有序写入队列。
+pub fn write(key: &str, value: &str) {
     lock_vault().put_text(key.to_string(), value);
-    true
+}
+
+/// 会话等待此序号及之前的全部写入完成。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SaveCheckpoint(u64);
+
+/// 提交在持久化后端的当前状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteStatus {
+    Pending,
+    Committed,
+    Failed,
+}
+
+impl SaveCheckpoint {
+    /// 获取当前入队位置，后续编辑不影响此存档的确认。
+    pub fn current() -> Self {
+        Self(lock_vault().checkpoint())
+    }
+
+    /// 返回是否已落盘；失败的操作仍留在队列中重试。
+    pub fn status(self) -> WriteStatus {
+        if self.0 == 0 {
+            return WriteStatus::Committed;
+        }
+        let vault = lock_vault();
+        if self.0 <= vault.confirmed {
+            WriteStatus::Committed
+        } else if vault.write_failed {
+            WriteStatus::Failed
+        } else {
+            WriteStatus::Pending
+        }
+    }
 }
 
 pub fn read_save_bytes(save_name: &str, file: &str) -> Option<Vec<u8>> {
