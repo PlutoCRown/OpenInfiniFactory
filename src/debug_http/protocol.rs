@@ -1,5 +1,19 @@
 use std::sync::mpsc;
 
+/// 两种调试入口共用的方块筛选条件。
+#[derive(Debug)]
+pub struct BlocksQuery {
+    pub kind: Option<String>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub z: Option<i32>,
+    pub x1: Option<i32>,
+    pub y1: Option<i32>,
+    pub z1: Option<i32>,
+    pub radius: Option<i32>,
+    pub limit: usize,
+}
+
 /// Debug HTTP 命令枚举
 #[derive(Debug)]
 pub enum DebugHttpCommand {
@@ -9,17 +23,7 @@ pub enum DebugHttpCommand {
         z: Option<i32>,
         block_id: Option<u64>,
     },
-    GetBlocks {
-        kind: Option<String>,
-        x: Option<i32>,
-        y: Option<i32>,
-        z: Option<i32>,
-        x1: Option<i32>,
-        y1: Option<i32>,
-        z1: Option<i32>,
-        radius: Option<i32>,
-        limit: usize,
-    },
+    GetBlocks(BlocksQuery),
     GetStructure {
         x: Option<i32>,
         y: Option<i32>,
@@ -106,7 +110,7 @@ pub fn parse_http_request(request: &tiny_http::Request) -> DebugHttpCommand {
                 block_id: params.get("id").and_then(|v| v.parse().ok()),
             }
         }
-        ("GET", "/blocks") | ("GET", "/blocklist") => DebugHttpCommand::GetBlocks {
+        ("GET", "/blocks") | ("GET", "/blocklist") => DebugHttpCommand::GetBlocks(BlocksQuery {
             kind: params.get("kind").cloned(),
             x: params.get("x").and_then(|v| v.parse().ok()),
             y: params.get("y").and_then(|v| v.parse().ok()),
@@ -120,7 +124,7 @@ pub fn parse_http_request(request: &tiny_http::Request) -> DebugHttpCommand {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100)
                 .clamp(1, 1000),
-        },
+        }),
         ("GET", "/getstructure") | ("GET", "/structure") => DebugHttpCommand::GetStructure {
             x: params.get("x").and_then(|v| v.parse().ok()),
             y: params.get("y").and_then(|v| v.parse().ok()),

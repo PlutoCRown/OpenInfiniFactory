@@ -487,40 +487,8 @@ fn handle_embedded_debug_command(
                 }
             }
         }
-        DebugHttpCommand::GetBlocks {
-            kind,
-            x,
-            y,
-            z,
-            x1,
-            y1,
-            z1,
-            radius,
-            limit,
-        } => {
-            let kind = match kind.as_deref() {
-                Some(name) => match parse_block_kind_exact(name) {
-                    Some(kind) => Some(kind),
-                    None => return json_error(&format!("unknown block kind `{name}`")),
-                },
-                None => None,
-            };
-            match blocks_json(
-                &playing.world,
-                Some(&playing.structure_state),
-                kind,
-                x,
-                y,
-                z,
-                x1,
-                y1,
-                z1,
-                radius,
-                limit,
-            ) {
-                Ok(blocks) => json_ok(blocks),
-                Err(error) => json_error(&error),
-            }
+        DebugHttpCommand::GetBlocks(query) => {
+            blocks_json(&playing.world, &playing.structure_state, query)
         }
         DebugHttpCommand::GetStructure {
             x,

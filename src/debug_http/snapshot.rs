@@ -290,18 +290,40 @@ pub fn resolve_pos_query(
 
 /// 按方块种类、范围或距离查询世界中的方块实例
 pub fn blocks_json(
-    world: &oif_sim::WorldBlocks,
-    structures: Option<&oif_sim::simulation::structure_state::StructureState>,
-    kind: Option<BlockKind>,
-    x: Option<i32>,
-    y: Option<i32>,
-    z: Option<i32>,
-    x1: Option<i32>,
-    y1: Option<i32>,
-    z1: Option<i32>,
-    radius: Option<i32>,
-    limit: usize,
+    world: &WorldBlocks,
+    structures: &oif_sim::simulation::structure_state::StructureState,
+    query: super::protocol::BlocksQuery,
+) -> String {
+    match filtered_blocks(world, structures, query) {
+        Ok(blocks) => super::protocol::json_ok(blocks),
+        Err(error) => super::protocol::json_error(&error),
+    }
+}
+
+/// 校验方块种类和范围，并生成符合条件的实例列表。
+fn filtered_blocks(
+    world: &WorldBlocks,
+    structures: &oif_sim::simulation::structure_state::StructureState,
+    query: super::protocol::BlocksQuery,
 ) -> Result<Value, String> {
+    let super::protocol::BlocksQuery {
+        kind,
+        x,
+        y,
+        z,
+        x1,
+        y1,
+        z1,
+        radius,
+        limit,
+    } = query;
+    let kind = kind
+        .map(|name| {
+            super::world_ops::parse_block_kind_exact(&name)
+                .ok_or_else(|| format!("unknown block kind `{name}`"))
+        })
+        .transpose()?;
+    let structures = Some(structures);
     let center = match (x, y, z) {
         (Some(x), Some(y), Some(z)) => Some(IVec3::new(x, y, z)),
         (None, None, None) => None,
