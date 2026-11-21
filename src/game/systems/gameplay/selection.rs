@@ -8,7 +8,7 @@ use crate::game::blocks::{BlockData, BlockId};
 use crate::game::edit_history::{
     build_cell_patch, build_relocate_patch, capture_welds_for_ids, weld_diff,
 };
-use crate::game::local_player::LocalPlayer;
+use crate::game::local_player::HoverPlayerMut;
 use crate::game::state::{
     BuilderMode, EditGestureKind, PlacementState, SelectionBounds, SelectionDrag,
     SelectionSnapshot, WorldEntryMode,
@@ -19,9 +19,7 @@ use crate::game::ui::features::GameplayToast;
 use crate::game::world::animation::BlockAnimation;
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{
-    BlockEntityLayer, DeleteBoundsOverlay, DeleteBoundsPart, SelectionBoundsOverlay,
-    SelectionBoundsPart, WorldRenderAssets, spawn_block_with_animation,
-    update_delete_bounds_overlay, update_selection_bounds_overlay,
+    BlockEntityLayer, EditBounds, EditBoundsOverlay, spawn_block_with_animation,
 };
 use crate::scene::{WorldEditScene, refresh_edit_changes};
 use crate::shared::config::{ConfigChord, ConfigSelectionMode, GameConfig};
@@ -544,16 +542,20 @@ fn spawn_selection_result(
     }
 }
 
-/// 根据当前框选状态算出选区包围盒显示参数（min, max, include_frame, valid）
-pub(super) fn selection_bounds_show(
+/// 按当前框选和拖动状态计算选区叠层。
+fn selection_bounds_show(
     placement: &PlacementState,
     world: &WorldBlocks,
     builder_mode: BuilderMode,
     entry: WorldEntryMode,
     force_place: bool,
-) -> Option<(IVec3, IVec3, bool, bool)> {
+) -> Option<EditBounds> {
     if let Some(first) = placement.selection.first_corner {
-        return Some((first, first, false, true));
+        return Some(EditBounds::new(
+            SelectionBounds::from_corners(first, first),
+            EditBounds::SELECTION_COLOR,
+            1.0,
+        ));
     }
 
     let bounds = placement.selection.bounds?;
@@ -578,7 +580,12 @@ pub(super) fn selection_bounds_show(
                 force_place,
             )
     };
-    Some((moved.min, moved.max, true, valid))
+    let tint = if valid {
+        EditBounds::SELECTION_COLOR
+    } else {
+        EditBounds::DELETE_COLOR
+    };
+    Some(EditBounds::new(moved, tint, 1.0))
 }
 
 /// 按点/线/面模式展开起止格之间的选区位置
@@ -638,82 +645,91 @@ fn min_max(a: i32, b: i32) -> (i32, i32) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// 每帧同步全局选区/删除包围盒（平移与显隐，不重建实体）
-pub fn sync_edit_bounds_overlays(
+/// 将当前编辑框的边界同步给游玩相机，取消或离开编辑时卸下叠层。
+pub(super) fn sync_edit_bounds_overlays(
     gate: GameplayPlayGate,
-    player: LocalPlayer,
+    mut player: HoverPlayerMut,
     solution_state: Res<crate::game::state::SolutionState>,
     config: Res<GameConfig>,
     world: Res<WorldBlocks>,
     keys: Res<ButtonInput<KeyCode>>,
-    render_assets: Option<Res<WorldRenderAssets>>,
-    mut selection_parts: Query<
-        (
-            &SelectionBoundsPart,
-            &mut Transform,
-            &mut Visibility,
-            &mut MeshMaterial3d<StandardMaterial>,
-        ),
-        (With<SelectionBoundsOverlay>, Without<DeleteBoundsOverlay>),
-    >,
-    mut delete_parts: Query<
-        (&DeleteBoundsPart, &mut Transform, &mut Visibility),
-        (With<DeleteBoundsOverlay>, Without<SelectionBoundsOverlay>),
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+    cameras: Query<
+        (Entity, Option<&EditBoundsOverlay>),
+        With<crate::game::cameras::GameplayCamera>,
     >,
 ) {
-    let Some(assets) = render_assets.as_ref() else {
+    let Ok((camera, previous)) = cameras.single() else {
         return;
     };
-
-    if !gate.allows_world_edit() {
-        update_selection_bounds_overlay(&mut selection_parts, assets, None);
-        update_delete_bounds_overlay(&mut delete_parts, None);
-        return;
-    }
-
     let selection_tool = player.inventory.hotbar[player.placement.selected]
         .and_then(|item| item.area())
         == Some(AreaKind::Selection);
-
-    if selection_tool {
+    let editing = gate.allows_world_edit();
+    let edit = if !editing {
+        None
+    } else if selection_tool {
         let force_place = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        let show = selection_bounds_show(
+        selection_bounds_show(
             &player.placement,
             &world,
             *player.builder_mode,
             solution_state.entry,
             force_place,
-        );
-        update_selection_bounds_overlay(&mut selection_parts, assets, show);
-        update_delete_bounds_overlay(&mut delete_parts, None);
-        return;
-    }
-
-    update_selection_bounds_overlay(&mut selection_parts, assets, None);
-
-    let delete_show = player.placement.edit_gesture.as_ref().and_then(|gesture| {
-        if gesture.canceled {
+        )
+    } else {
+        player.placement.edit_gesture.as_ref().and_then(|gesture| {
+            if gesture.canceled {
+                return None;
+            }
+            match gesture.kind {
+                EditGestureKind::Delete => {
+                    let end = player
+                        .placement
+                        .target
+                        .map(|target| target.pos)
+                        .unwrap_or(gesture.start);
+                    let positions =
+                        selection_positions(config.delete_selection_mode, gesture.start, end);
+                    let deletable: Vec<IVec3> = positions
+                        .into_iter()
+                        .filter(|pos| {
+                            can_delete_at(*pos, *player.builder_mode, solution_state.entry, &world)
+                        })
+                        .collect();
+                    SelectionBounds::from_positions(&deletable)
+                        .map(|bounds| EditBounds::new(bounds, EditBounds::DELETE_COLOR, 1.0))
+                }
+                _ => None,
+            }
+        })
+    };
+    let copy = player.placement.copied_machine.and_then(|source| {
+        let opacity = source.opacity(time.elapsed());
+        if opacity <= 0.0
+            || !world
+                .system_blocks()
+                .get(&source.pos)
+                .is_some_and(|block| block.kind == source.kind)
+        {
+            player.placement.copied_machine = None;
             return None;
         }
-        match gesture.kind {
-            EditGestureKind::Delete => {
-                let end = player
-                    .placement
-                    .target
-                    .map(|target| target.pos)
-                    .unwrap_or(gesture.start);
-                let positions =
-                    selection_positions(config.delete_selection_mode, gesture.start, end);
-                let deletable: Vec<IVec3> = positions
-                    .into_iter()
-                    .filter(|pos| {
-                        can_delete_at(*pos, *player.builder_mode, solution_state.entry, &world)
-                    })
-                    .collect();
-                SelectionBounds::from_positions(&deletable).map(|bounds| (bounds.min, bounds.max))
-            }
-            _ => None,
-        }
+        editing.then(|| {
+            EditBounds::new(
+                SelectionBounds::from_corners(source.pos, source.pos),
+                EditBounds::COPY_COLOR,
+                opacity,
+            )
+        })
     });
-    update_delete_bounds_overlay(&mut delete_parts, delete_show);
+    let overlay = EditBoundsOverlay::new(edit, copy);
+    if previous != overlay.as_ref() {
+        if let Some(bounds) = overlay {
+            commands.entity(camera).insert(bounds);
+        } else {
+            commands.entity(camera).remove::<EditBoundsOverlay>();
+        }
+    }
 }

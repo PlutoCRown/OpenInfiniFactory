@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 use crate::game::cameras::{GameplayCamera, PlayingUiCamera, UiCamera};
 use crate::game::edit_history::EditHistory;
-use crate::game::state::{BuilderMode, GameMode, WorldEntryMode};
+use crate::game::state::{GameMode, WorldEntryMode};
 use crate::game::ui::InventoryItems;
 use crate::game::world::rendering::SceneFrameReady;
 use crate::shared::save::{
@@ -225,42 +225,46 @@ pub(super) fn handle_create_new_free(
     }
 }
 
+/// 为指定谜题分配默认方案名，并直接进入游玩。
 pub(super) fn handle_create_new_solution(
     mut requests: MessageReader<CreateNewSolution>,
     mut playing: PlayingWorldParams,
     mut session: SessionStateParams,
     mut edit_history: ResMut<EditHistory>,
     mode: Res<State<GameMode>>,
+    language: Res<crate::shared::i18n::I18n>,
     mut next_state: ResMut<NextState<GameMode>>,
     mut presentation: ResMut<SimulationPresentationState>,
     mut packs: SessionBlockPacks,
 ) {
-    for request in requests.read() {
+    if let Some(request) = requests.read().last() {
         let previous_scope = packs.scope();
         let puzzle_slot = SaveSlot::puzzle(&request.puzzle);
         let Some((loaded, puzzle_packs_changed)) = packs.decode(&puzzle_slot) else {
-            continue;
+            return;
         };
-        let inventory = InventoryItems::for_entry_with_filter(
-            WorldEntryMode::PlaySolution,
-            BuilderMode::Play,
+        let inventory = InventoryItems::for_solution(
             loaded.factory_block_filter.as_ref(),
+            loaded.solution_hotbar,
         );
+        let name = session
+            .save_state
+            .default_solution_name(&request.puzzle, language.t("save.kind.solution"));
         let Some(solution_slot) = save_solution_as(
             &loaded.world,
             &request.puzzle,
-            &request.name,
+            &name,
             &inventory.to_saved_hotbar(),
             None,
         ) else {
             packs.restore(previous_scope.as_deref());
-            continue;
+            return;
         };
         // 马上进 Playing，不必 refresh 列表（会触发存档页无意义重建）
         edit_history.clear();
         let Some((loaded, packs_changed)) = packs.decode(&solution_slot) else {
             packs.restore(previous_scope.as_deref());
-            continue;
+            return;
         };
         load_world_into_session(
             &mut playing,

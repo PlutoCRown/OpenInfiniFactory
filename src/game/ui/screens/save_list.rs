@@ -312,14 +312,17 @@ fn spawn_preview_header(detail: &mut ChildSpawnerCommands, icons: &UiIconAssets)
         });
 }
 
-/// 方案占满封面下方宽度，小方块单行横排并支持横向滚动。
+/// 方案卡片在封面下方单行横排，空间不足时可横向滚动。
 fn spawn_solution_strip(detail: &mut ChildSpawnerCommands, heading: String, icons: &UiIconAssets) {
     detail
         .spawn((
             Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(180.0),
-                flex_shrink: 0.0,
+                height: Val::Px(270.0),
+                max_height: Val::Vh(40.0),
+                min_height: Val::ZERO,
+                flex_shrink: 1.0,
+                overflow: Overflow::clip(),
                 padding: UiRect::all(Val::Px(12.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(8.0),
@@ -379,7 +382,7 @@ fn spawn_solution_strip(detail: &mut ChildSpawnerCommands, heading: String, icon
                         Node {
                             height: Val::Percent(100.0),
                             flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
+                            align_items: AlignItems::Stretch,
                             column_gap: Val::Px(8.0),
                             padding: UiRect::all(Val::Px(6.0)),
                             flex_shrink: 0.0,
@@ -570,23 +573,25 @@ pub fn spawn_save_puzzle_row(parent: &mut ChildSpawnerCommands, storage: String)
         });
 }
 
-/// 方案恢复为横向排列的小方块，名字与最近游玩时间分两行显示。
-pub fn spawn_save_solution_card(parent: &mut ChildSpawnerCommands, storage: Option<String>) {
-    let action = storage
-        .map(SaveListAction::SelectSolution)
+/// 方案卡片以上部图案区分状态，下部显示名称与最近游玩时间。
+pub fn spawn_save_solution_card(
+    parent: &mut ChildSpawnerCommands,
+    solution: Option<(String, bool)>,
+) {
+    let completed = solution.as_ref().is_some_and(|(_, completed)| *completed);
+    let new_card = solution.is_none();
+    let action = solution
+        .map(|(name, _)| SaveListAction::SelectSolution(name))
         .unwrap_or(SaveListAction::NewSolution);
     parent
         .spawn((
             styled_button(
                 Node {
-                    width: Val::Px(88.0),
-                    height: Val::Px(88.0),
-                    padding: UiRect::all(Val::Px(6.0)),
+                    width: Val::Px(234.0),
+                    padding: UiRect::all(Val::Px(10.0)),
                     border: button_border(),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
+                    row_gap: Val::Px(5.0),
                     flex_shrink: 0.0,
                     overflow: Overflow::clip(),
                     ..default()
@@ -594,11 +599,113 @@ pub fn spawn_save_solution_card(parent: &mut ChildSpawnerCommands, storage: Opti
                 raised_border(),
                 BUTTON_BG,
             ),
+            ButtonSkin {
+                kind: if completed {
+                    ButtonKind::CompletedSolution
+                } else {
+                    ButtonKind::Standard
+                },
+                ..default()
+            },
             action,
         ))
         .with_children(|card| {
-            card.spawn((save_row_label("", 12.0), SaveListRowName));
-            card.spawn((save_row_label("", 10.0), SaveListRowMeta));
+            card.spawn((
+                Node {
+                    flex_grow: 1.0,
+                    min_height: Val::ZERO,
+                    overflow: Overflow::clip(),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(6.0),
+                    ..default()
+                },
+                BackgroundColor(if completed {
+                    Color::srgb_u8(32, 73, 53)
+                } else {
+                    LIST_BG
+                }),
+                Pickable::IGNORE,
+            ))
+            .with_children(|face| {
+                spawn_solution_symbol(face, new_card, completed);
+                if completed {
+                    face.spawn((
+                        text("", 10.0, Color::srgb_u8(205, 245, 212)),
+                        SaveListRowKind,
+                        PreserveButtonTextColor,
+                        Pickable::IGNORE,
+                    ));
+                }
+            });
+            card.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(55.0),
+                    flex_shrink: 0.0,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(2.0),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|caption| {
+                caption.spawn((save_row_label("", 16.0), SaveListRowName, Pickable::IGNORE));
+                if !new_card {
+                    caption.spawn((save_row_label("", 10.0), SaveListRowMeta, Pickable::IGNORE));
+                }
+            });
+        });
+}
+
+/// 用界面线段绘制勾号、加号或图纸，让卡片图标与字体无关。
+fn spawn_solution_symbol(parent: &mut ChildSpawnerCommands, new_card: bool, completed: bool) {
+    let ink = if completed {
+        Color::srgb_u8(174, 238, 182)
+    } else {
+        HEADING_COLOR
+    };
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(40.0),
+                height: Val::Px(36.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|icon| {
+            let mut stroke = |left, top, width, height, angle| {
+                icon.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(left),
+                        top: Val::Px(top),
+                        width: Val::Px(width),
+                        height: Val::Px(height),
+                        ..default()
+                    },
+                    UiTransform::from_rotation(Rot2::degrees(angle)),
+                    BackgroundColor(ink),
+                    Pickable::IGNORE,
+                ));
+            };
+            if completed {
+                stroke(2.0, 20.0, 15.0, 5.0, 45.0);
+                stroke(10.0, 15.0, 29.0, 5.0, -45.0);
+            } else if new_card {
+                stroke(5.0, 16.0, 30.0, 4.0, 0.0);
+                stroke(18.0, 3.0, 4.0, 30.0, 0.0);
+            } else {
+                stroke(6.0, 2.0, 28.0, 2.0, 0.0);
+                stroke(6.0, 32.0, 28.0, 2.0, 0.0);
+                stroke(6.0, 4.0, 2.0, 28.0, 0.0);
+                stroke(32.0, 4.0, 2.0, 28.0, 0.0);
+                stroke(12.0, 12.0, 16.0, 2.0, 0.0);
+                stroke(12.0, 20.0, 10.0, 2.0, 0.0);
+            }
         });
 }
 

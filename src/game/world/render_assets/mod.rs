@@ -55,6 +55,8 @@ pub struct WorldRenderAssets {
     has_connected_materials: bool,
     /// 合并 mesh 时可作为实心遮挡邻面的场景种类（不透明立方体）
     scene_face_occluders: HashSet<BlockKind>,
+    /// 资源包指定只受光、不投影的场景块。
+    shadowless_scene_blocks: HashSet<BlockKind>,
     /// 工厂块 GLB 外观（无则回退程序化零件）
     factory_models: HashMap<BlockKind, FactoryVisual>,
     /// 当前是否用游玩态验收器外观（由 BuilderMode 驱动）
@@ -94,23 +96,8 @@ pub struct WorldRenderAssets {
     pub(crate) shadow_proxy_material: Handle<crate::game::world::rendering::ShadowProxyMaterial>,
     /// 钻头阴影代理圆锥（8 边，沿局部 +Y；spawn 时转到 -Z）
     pub(crate) shadow_proxy_drill_cone: Handle<Mesh>,
-    delete_preview_material: Handle<StandardMaterial>,
-    /// 选区包围盒半透明填充
-    selection_fill_material: Handle<StandardMaterial>,
-    /// 选区包围盒边线 / 角块
-    selection_edge_material: Handle<StandardMaterial>,
-    /// 选区不可放置时的填充
-    selection_invalid_fill_material: Handle<StandardMaterial>,
-    /// 选区不可放置时的边线 / 角块
-    selection_invalid_edge_material: Handle<StandardMaterial>,
     active_factory_debug_material: Handle<StandardMaterial>,
     inactive_factory_debug_material: Handle<StandardMaterial>,
-}
-
-/// 编辑预览种类（删除 / 选区）
-pub enum EditPreviewKind {
-    Delete,
-    Selection,
 }
 
 impl WorldRenderAssets {
@@ -156,13 +143,15 @@ impl WorldRenderAssets {
         let mut scene_meshes = HashMap::new();
         let mut scene_face_uvs = HashMap::new();
         let mut scene_block_materials = HashMap::new();
+        let mut shadowless_scene_blocks = HashSet::new();
         let mut connected_textures = HashMap::new();
         let mut block_materials = block_materials;
         let mut preview_materials = preview_materials;
-        for kind in all_blocks().into_iter().filter(|kind| kind.is_scene()) {
-            let Some(presentation) = scene_registry.get_kind(kind) else {
-                continue;
-            };
+        for presentation in scene_registry.ordered() {
+            let kind = BlockKind::Scene(presentation.id);
+            if !presentation.casts_shadow {
+                shadowless_scene_blocks.insert(kind);
+            }
             packs::insert_configured_pack(
                 kind,
                 presentation.model_path.as_deref(),
@@ -332,7 +321,7 @@ impl WorldRenderAssets {
             let opaque = materials
                 .get(handle)
                 .is_none_or(|mat| matches!(mat.alpha_mode, AlphaMode::Opaque));
-            if opaque {
+            if opaque && !shadowless_scene_blocks.contains(kind) {
                 scene_face_occluders.insert(*kind);
             }
         }
@@ -426,6 +415,7 @@ impl WorldRenderAssets {
             has_connected_materials: connected_textures.keys().any(|kind| kind.is_material()),
             connected_textures,
             scene_face_occluders,
+            shadowless_scene_blocks,
             factory_models,
             goal_play_visual: false,
             goal_play_visual_initialized: false,
@@ -502,45 +492,6 @@ impl WorldRenderAssets {
                 .resolution(8)
                 .build(),
             ),
-            delete_preview_material: materials.add(StandardMaterial {
-                base_color: Color::srgba(1.0, 0.08, 0.04, 0.38),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                ..default()
-            }),
-            // 配色对齐 assets/factory_blocks/selection_box/face_albedo.png
-            selection_fill_material: materials.add(StandardMaterial {
-                base_color: Color::srgba(150.0 / 255.0, 210.0 / 255.0, 205.0 / 255.0, 58.0 / 255.0),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                cull_mode: None,
-                depth_bias: crate::game::world::rendering::depth_bias::OVERLAY,
-                ..default()
-            }),
-            selection_edge_material: materials.add(StandardMaterial {
-                base_color: Color::srgb(180.0 / 255.0, 240.0 / 255.0, 225.0 / 255.0),
-                emissive: LinearRgba::new(0.35, 0.55, 0.48, 1.0),
-                alpha_mode: AlphaMode::Opaque,
-                unlit: true,
-                depth_bias: crate::game::world::rendering::depth_bias::OVERLAY,
-                ..default()
-            }),
-            selection_invalid_fill_material: materials.add(StandardMaterial {
-                base_color: Color::srgba(1.0, 0.12, 0.08, 0.38),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                cull_mode: None,
-                depth_bias: crate::game::world::rendering::depth_bias::OVERLAY,
-                ..default()
-            }),
-            selection_invalid_edge_material: materials.add(StandardMaterial {
-                base_color: Color::srgb(1.0, 0.28, 0.18),
-                emissive: LinearRgba::new(0.55, 0.08, 0.04, 1.0),
-                alpha_mode: AlphaMode::Opaque,
-                unlit: true,
-                depth_bias: crate::game::world::rendering::depth_bias::OVERLAY,
-                ..default()
-            }),
             active_factory_debug_material: materials.add(StandardMaterial {
                 base_color: Color::srgba(0.12, 0.90, 0.22, 0.38),
                 alpha_mode: AlphaMode::Blend,
@@ -588,29 +539,6 @@ impl WorldRenderAssets {
 
     pub(crate) fn inactive_factory_debug_material(&self) -> Handle<StandardMaterial> {
         self.inactive_factory_debug_material.clone()
-    }
-
-    pub(crate) fn edit_preview_material(&self, kind: EditPreviewKind) -> Handle<StandardMaterial> {
-        match kind {
-            EditPreviewKind::Delete => self.delete_preview_material.clone(),
-            EditPreviewKind::Selection => self.selection_fill_material.clone(),
-        }
-    }
-
-    pub(crate) fn selection_fill_material(&self) -> Handle<StandardMaterial> {
-        self.selection_fill_material.clone()
-    }
-
-    pub(crate) fn selection_edge_material(&self) -> Handle<StandardMaterial> {
-        self.selection_edge_material.clone()
-    }
-
-    pub(crate) fn selection_invalid_fill_material(&self) -> Handle<StandardMaterial> {
-        self.selection_invalid_fill_material.clone()
-    }
-
-    pub(crate) fn selection_invalid_edge_material(&self) -> Handle<StandardMaterial> {
-        self.selection_invalid_edge_material.clone()
     }
 
     pub(crate) fn block_preview_material(&self, kind: BlockKind) -> Handle<StandardMaterial> {
@@ -709,6 +637,11 @@ impl WorldRenderAssets {
     /// 没有连接材料包时跳过动态纹理更新。
     pub(crate) fn has_connected_materials(&self) -> bool {
         self.has_connected_materials
+    }
+
+    /// 按资源包的投影设置分组场景网格。
+    pub(crate) fn scene_casts_shadows(&self, kind: BlockKind) -> bool {
+        !self.shadowless_scene_blocks.contains(&kind)
     }
 
     /// 合并场景 mesh 时邻格是否按实心遮挡此面（玻璃/异形块为 false）

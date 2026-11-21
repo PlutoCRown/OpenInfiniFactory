@@ -151,13 +151,17 @@ pub(super) fn append_scene_cube_faces(
     assets: &WorldRenderAssets,
     face_uvs: &[[f32; 2]; 24],
     origin: Vec3,
-    cull_occluded_faces: bool,
+    cull_neighbors_of: Option<crate::game::blocks::BlockKind>,
 ) {
     let center = crate::game::world::grid::grid_to_world(pos) - origin;
 
     for (face_index, (face_positions, normal)) in CUBE_FACES.into_iter().enumerate() {
         let outside = pos + SCENE_FACE_NEIGHBOR[face_index];
-        if cull_occluded_faces && scene_block_occludes(world, assets, outside) {
+        if cull_neighbors_of.is_some_and(|kind| {
+            world.blocks().get(&outside).is_some_and(|neighbor| {
+                neighbor.kind == kind || assets.scene_occludes_faces(neighbor.kind)
+            })
+        }) {
             continue;
         }
         let base = positions.len() as u32;
@@ -214,7 +218,7 @@ pub(super) fn scene_block_mesh(
         assets,
         face_uvs,
         crate::game::world::grid::grid_to_world(pos),
-        false,
+        None,
     );
 
     Mesh::new(

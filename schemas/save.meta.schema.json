@@ -62,6 +62,11 @@
       "minimum": 0,
       "description": "玩家最近进入世界的时间（unix 秒），进入 Solution 时所属 Puzzle 也同步更新；旧档可省略。"
     },
+    "completed": {
+      "type": "boolean",
+      "default": false,
+      "description": "该关卡方案是否曾完成验收目标。"
+    },
     "favorite": {
       "type": "boolean",
       "default": false,
@@ -89,6 +94,10 @@
         }
       ],
       "description": "玩家相机位姿。null/省略表示使用默认出生点。"
+    },
+    "solution_hotbar": {
+      "$ref": "#/properties/hotbar",
+      "description": "Puzzle 新方案及试玩的初始九格快捷栏，省略时使用游戏默认排布。"
     },
     "solution_spawn": {
       "oneOf": [
@@ -174,11 +183,6 @@
             5500,
             7500
           ]
-        },
-        "render_style": {
-          "type": "string",
-          "enum": ["industrial", "painterly"],
-          "description": "关卡画面风格，分别调整调色、补光和远景雾。"
         },
         "sky_preset": {
           "type": "string",

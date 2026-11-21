@@ -11,6 +11,7 @@ pub struct SaveCurrentWorldInvalidateSolutions;
 #[derive(Clone, Message)]
 pub struct SaveWorldAsNewPuzzle {
     pub name: String,
+    pub return_to_levels: bool,
 }
 
 /// Free：把场景+系统层导出为新谜题，不切换当前会话
@@ -19,8 +20,10 @@ pub struct ExportAsPuzzle {
     pub name: String,
 }
 
+/// 退出当前世界，可在返回菜单时直接打开关卡列表。
 #[derive(Clone, Message)]
-pub struct ExitToMainMenu {
+pub struct ExitToMenu {
+    pub open_level_list: bool,
     pub save_first: bool,
     /// 保存谜题时使关联方案失效（退出前专用）
     pub invalidate_solutions: bool,
@@ -54,8 +57,8 @@ pub struct CreateNewFree {
     pub name: String,
 }
 
+/// 指定新方案所属谜题，由会话层分配名称。
 #[derive(Clone, Message)]
 pub struct CreateNewSolution {
-    pub name: String,
     pub puzzle: String,
 }

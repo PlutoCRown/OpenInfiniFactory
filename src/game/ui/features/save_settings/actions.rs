@@ -12,6 +12,7 @@ use crate::game::ui::core::text_input::primary_click;
 use crate::game::ui::screens::{
     MAX_LIGHT_INTENSITY, SaveSettingsLightSlider, SaveSettingsNumberField,
 };
+use crate::game::ui::types::{HOTBAR_SLOTS, InventoryItems};
 use crate::shared::save::{
     FactoryBlockFilterMode, PlayerSave, PuzzleLighting, SaveSettingsData, SkyPreset,
     write_save_settings, write_save_skybox,
@@ -150,7 +151,6 @@ pub fn dispatch_save_settings_actions(
         state.status.clear();
         state.status_error = false;
         match message.kind {
-            SaveSettingsAction::SetRenderStyle(style) => state.data.render_style = style,
             SaveSettingsAction::ApplySkyPreset(preset) => {
                 let (direction, intensity) = match preset {
                     SkyPreset::Clouds => (Vec3::new(-0.78, 0.94, 0.34), 9500.0),
@@ -233,6 +233,30 @@ pub fn dispatch_save_settings_actions(
                     state.data.factory_block_filter.kinds.push(kind);
                 }
             }
+            SaveSettingsAction::SelectHotbarSlot(index) => {
+                if state.edit_mode && index < HOTBAR_SLOTS {
+                    state.selected_hotbar_slot = index;
+                }
+            }
+            SaveSettingsAction::AssignHotbarItem(item) => {
+                if !state.edit_mode
+                    || item
+                        .and_then(|item| item.block())
+                        .is_some_and(|kind| !state.data.factory_block_filter.allows(kind))
+                {
+                    continue;
+                }
+                let index = state.selected_hotbar_slot;
+                let hotbar = state.data.solution_hotbar.get_or_insert_with(|| {
+                    InventoryItems::for_solution(None, None).to_saved_hotbar()
+                });
+                hotbar[index] = item.map(Into::into);
+            }
+            SaveSettingsAction::ResetHotbar => {
+                if state.edit_mode {
+                    state.data.solution_hotbar = None;
+                }
+            }
             SaveSettingsAction::ClearSkybox => {
                 state.skybox_bytes = None;
                 state.skybox_dirty = true;
@@ -305,9 +329,9 @@ pub fn dispatch_save_settings_actions(
                 lighting.direction = next.light_direction;
                 lighting.illuminance = next.light_intensity;
                 lighting.sky_preset = next.sky_preset;
-                lighting.render_style = next.render_style;
                 if state.edit_mode {
                     solution.solution_spawn = next.solution_spawn.clone();
+                    solution.solution_hotbar = next.solution_hotbar;
                     solution.factory_block_filter = Some(next.factory_block_filter.clone());
                 }
                 state.data = next;

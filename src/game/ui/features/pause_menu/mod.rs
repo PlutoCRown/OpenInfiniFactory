@@ -20,8 +20,8 @@ use crate::shared::save::{SaveKind, SaveState};
 use super::playing_overlays::sync_playing_overlay_mounts;
 
 use confirm::{
-    on_reset_solution, on_return_to_main, on_save_before_edit, reset_solution_spec,
-    return_to_main_spec, save_before_edit_spec,
+    on_reset_solution, on_return_to_level_list, on_save_before_edit, reset_solution_spec,
+    return_to_level_list_spec, save_before_edit_spec,
 };
 
 pub struct PauseMenuPlugin;
@@ -109,11 +109,11 @@ const PAUSE_MENU_BUTTONS: &[PauseMenuButton] = &[
         },
     },
     PauseMenuButton {
-        label_key: "button.back_to_main_menu",
+        label_key: "button.back_to_level_list",
         label: None,
         visible: None,
         on_click: |commands| {
-            commands.run_system_cached(return_to_main_menu);
+            commands.run_system_cached(return_to_level_list);
         },
     },
 ];
@@ -154,7 +154,7 @@ fn save_world(view: UiContext, save: Res<SaveState>, mut commands: Commands) {
 /// 为另存谜题按钮打开命名输入。
 fn save_as_puzzle(view: UiContext, mut commands: Commands) {
     let _scope = view.enter();
-    open_save_as_new_puzzle_prompt(&mut commands);
+    open_save_as_new_puzzle_prompt(&mut commands, false);
 }
 
 /// 为导出谜题按钮打开命名输入。
@@ -184,12 +184,17 @@ fn open_save_settings(root: Option<Res<PlayingUiRootEntity>>, mut commands: Comm
 }
 
 /// 返回按钮只读取未保存标记，保存和换档由会话层处理。
-fn return_to_main_menu(view: UiContext, solution: Res<SolutionState>, mut commands: Commands) {
+fn return_to_level_list(view: UiContext, solution: Res<SolutionState>, mut commands: Commands) {
     let _scope = view.enter();
     if solution.dirty {
-        ui.open_confirm_then(&mut commands, return_to_main_spec(), on_return_to_main);
+        ui.open_confirm_then(
+            &mut commands,
+            return_to_level_list_spec(),
+            on_return_to_level_list,
+        );
     } else {
-        session::exit_to_main_menu(&mut commands, false);
+        commands
+            .queue(|world: &mut World| session::exit_to_level_list_in_world(world, false, false));
     }
 }
 

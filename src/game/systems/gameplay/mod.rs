@@ -20,7 +20,6 @@ pub use hover::{
 pub use input::gameplay_input;
 pub use placement::placement_input;
 pub use play_gate::GameplayPlayGate;
-pub use selection::sync_edit_bounds_overlays;
 
 /// 玩法插件：拥有编辑输入、目标选择和玩家操作的资源与执行顺序。
 pub struct GameplayPlugin;
@@ -107,7 +106,7 @@ impl bevy::prelude::Plugin for GameplayPlugin {
             )
             .add_systems(
                 Update,
-                sync_edit_bounds_overlays
+                selection::sync_edit_bounds_overlays
                     .after(placement_input)
                     .in_set(crate::game::schedule::GameSet::Menus),
             )

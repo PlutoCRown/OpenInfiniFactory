@@ -269,66 +269,31 @@ mod tests {
         session.simulate_next_turn();
         assert_eq!(session.world.material_count, 0);
     }
-}
 
-#[cfg(test)]
-mod schedule_tests {
-    use super::*;
-    use crate::blocks::{BlockData, BlockKind};
-    use crate::world::Facing;
-    use glam::IVec3;
-
-    /// GUI 使用的持久执行器与无头会话应逐回合得到相同状态，回滚后可重复执行。
+    /// 已产生移动的机器回滚后恢复起始布局，再次开跑得到同样的第一回合。
     #[test]
-    fn shared_runner_matches_session_and_survives_rollback() {
-        let mut headless = SimSession::new();
-        headless
+    fn rollback_restores_the_layout_and_replays_the_first_turn() {
+        let mut session = SimSession::new();
+        session
             .world
             .insert(IVec3::Y, BlockData::new(BlockKind::Blocker, Facing::East));
-        headless.world.insert(
+        session.world.insert(
             IVec3::Y + IVec3::X,
             BlockData::new(BlockKind::Platform, Facing::North),
         );
-        headless.begin_simulation();
-        let mut world = headless.world.clone();
-        let mut structures = headless.structure_state.clone();
-        let mut pending = PendingTurnEffects::default();
-        let mut signals = SignalNetworkCache::default();
-        let mut history = MovementHistory::default();
-        let mut pushers = headless.pusher_state.clone();
-        let mut runner = TurnRunner::default();
-        let mut first_world = None;
-        for turn in 1..=4 {
-            let expected = headless.simulate_next_turn_with_logging(false);
-            let actual = runner.run(
-                &mut world,
-                &mut pending,
-                &mut signals,
-                turn,
-                &mut structures,
-                &mut history,
-                &mut pushers,
-                None,
-                None,
-            );
-            assert_eq!(world.blocks, headless.world.blocks);
-            assert_eq!(world.system_blocks, headless.world.system_blocks);
-            assert_eq!(actual.powered_wires, expected.powered_wires);
-            assert_eq!(actual.powered_devices, expected.powered_devices);
-            assert_eq!(
-                actual
-                    .animations
-                    .keys()
-                    .collect::<std::collections::HashSet<_>>(),
-                expected.animations.keys().collect()
-            );
-            if turn == 1 {
-                first_world = Some(headless.world.clone());
-            }
+        let initial = session.world.blocks.clone();
+        session.begin_simulation();
+        session.simulate_next_turn_with_logging(false);
+        let first_turn = session.world.blocks.clone();
+        assert_ne!(first_turn, initial, "机器必须实际移动才能验证回滚");
+        for _ in 0..3 {
+            session.simulate_next_turn_with_logging(false);
         }
-        headless.rollback();
-        headless.begin_simulation();
-        headless.simulate_next_turn_with_logging(false);
-        assert_eq!(headless.world.blocks, first_world.unwrap().blocks);
+        session.rollback();
+        assert_eq!(session.world.blocks, initial);
+        assert_eq!(session.control.turn, 0);
+        session.begin_simulation();
+        session.simulate_next_turn_with_logging(false);
+        assert_eq!(session.world.blocks, first_turn);
     }
 }

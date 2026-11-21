@@ -171,6 +171,20 @@ impl InventoryItem {
     }
 }
 
+/// 将游玩物品编码为存档中的快捷栏条目。
+impl From<InventoryItem> for SavedHotbarItem {
+    /// 保留方块种类和工具类型。
+    fn from(item: InventoryItem) -> Self {
+        match item {
+            InventoryItem::Block(kind) => SavedHotbarItem::Block(kind),
+            InventoryItem::Area(AreaKind::Selection) => {
+                SavedHotbarItem::Area(SavedAreaKind::Selection)
+            }
+            InventoryItem::LightPanel => SavedHotbarItem::LightPanel,
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct InventoryItems {
     pub hotbar: [Option<InventoryItem>; HOTBAR_SLOTS],
@@ -189,17 +203,22 @@ pub enum FreeInventoryTab {
 }
 
 impl InventoryItems {
+    /// 创建当前建造模式的默认物品栏。
     pub fn for_mode(mode: BuilderMode) -> Self {
         Self::for_mode_with_filter(mode, None)
     }
 
+    /// 用可用方块填充背包和初始快捷栏。
     fn for_mode_with_filter(
         mode: BuilderMode,
         factory_filter: Option<&FactoryBlockFilter>,
     ) -> Self {
-        let edit_blocks = edit_blocks();
+        let edit_catalog;
         let blocks: &[BlockKind] = match mode {
-            BuilderMode::Edit => &edit_blocks,
+            BuilderMode::Edit => {
+                edit_catalog = edit_blocks();
+                &edit_catalog
+            }
             BuilderMode::Play => &PLAY_BLOCKS,
         };
 
@@ -254,27 +273,22 @@ impl InventoryItems {
 
     /// 按进入模式构建物品栏（Free 用三页签默认 Edit 页签）
     pub fn for_entry(entry: WorldEntryMode, builder_mode: BuilderMode) -> Self {
-        Self::for_entry_with_filter(entry, builder_mode, None)
-    }
-
-    /// 按进入模式构建物品栏，并在 Solution 中应用 Puzzle 的工厂方块过滤。
-    pub fn for_entry_with_filter(
-        entry: WorldEntryMode,
-        builder_mode: BuilderMode,
-        factory_filter: Option<&FactoryBlockFilter>,
-    ) -> Self {
         if entry == WorldEntryMode::Free {
             let mut items = Self::for_mode(BuilderMode::Play);
             items.fill_free_backpack(FreeInventoryTab::Edit);
             items
         } else {
-            Self::for_mode_with_filter(
-                builder_mode,
-                (entry == WorldEntryMode::PlaySolution)
-                    .then_some(factory_filter)
-                    .flatten(),
-            )
+            Self::for_mode(builder_mode)
         }
+    }
+
+    /// 创建方案游玩物品栏，按谜题权限恢复指定槽位并保留空格。
+    pub fn for_solution(filter: Option<&FactoryBlockFilter>, hotbar: Option<SavedHotbar>) -> Self {
+        let mut inventory = Self::for_mode_with_filter(BuilderMode::Play, filter);
+        if let Some(hotbar) = hotbar {
+            inventory.apply_saved_solution_hotbar(hotbar);
+        }
+        inventory
     }
 
     /// 仅刷新 Free 背包页签内容，不改快捷栏
@@ -315,9 +329,13 @@ impl InventoryItems {
     }
 
     /// 编辑切游玩：暂存编辑快捷栏并换成游玩物品栏
-    pub fn begin_play_from_edit(&mut self, factory_filter: Option<&FactoryBlockFilter>) {
+    pub fn begin_play_from_edit(
+        &mut self,
+        factory_filter: Option<&FactoryBlockFilter>,
+        hotbar: Option<SavedHotbar>,
+    ) {
         let edit_hotbar = self.hotbar;
-        *self = Self::for_mode_with_filter(BuilderMode::Play, factory_filter);
+        *self = Self::for_solution(factory_filter, hotbar);
         self.stashed_edit_hotbar = Some(edit_hotbar);
     }
 
@@ -348,15 +366,7 @@ impl InventoryItems {
 
     /// 导出存档用快捷栏 DTO
     pub fn to_saved_hotbar(&self) -> SavedHotbar {
-        self.hotbar.map(|slot| {
-            slot.map(|item| match item {
-                InventoryItem::Block(kind) => SavedHotbarItem::Block(kind),
-                InventoryItem::Area(AreaKind::Selection) => {
-                    SavedHotbarItem::Area(SavedAreaKind::Selection)
-                }
-                InventoryItem::LightPanel => SavedHotbarItem::LightPanel,
-            })
-        })
+        self.hotbar.map(|slot| slot.map(SavedHotbarItem::from))
     }
 
     /// 恢复方案快捷栏时按当前背包权限清除旧存档中的禁用物品。
@@ -428,6 +438,23 @@ mod tests {
     use super::*;
     use crate::shared::save::FactoryBlockFilterMode;
 
+    /// 试玩采用谜题排布，空格和特殊工具保留原位，退出后恢复作者的快捷栏。
+    #[test]
+    fn playtest_uses_puzzle_hotbar_and_restores_editor_slots() {
+        let mut inventory = InventoryItems::for_mode(BuilderMode::Edit);
+        let editor_slots = inventory.hotbar;
+        let mut custom = [None; HOTBAR_SLOTS];
+        custom[7] = Some(SavedHotbarItem::LightPanel);
+        inventory.begin_play_from_edit(None, Some(custom));
+        assert_eq!(inventory.to_saved_hotbar(), custom);
+        inventory.return_to_edit();
+        assert_eq!(inventory.hotbar, editor_slots);
+        assert_eq!(
+            InventoryItems::for_solution(None, Some([None; HOTBAR_SLOTS])).hotbar,
+            [None; HOTBAR_SLOTS]
+        );
+    }
+
     /// 旧快捷栏可保留允许的传送带和选区工具，不能带入焊接器或系统方块。
     #[test]
     fn saved_solution_hotbar_respects_current_inventory_permissions() {
@@ -435,11 +462,7 @@ mod tests {
             mode: FactoryBlockFilterMode::Whitelist,
             kinds: vec![BlockKind::Conveyor],
         };
-        let mut inventory = InventoryItems::for_entry_with_filter(
-            WorldEntryMode::PlaySolution,
-            BuilderMode::Play,
-            Some(&filter),
-        );
+        let mut inventory = InventoryItems::for_solution(Some(&filter), None);
         let mut saved = [None; HOTBAR_SLOTS];
         saved[0] = Some(SavedHotbarItem::Block(BlockKind::Conveyor));
         saved[1] = Some(SavedHotbarItem::Block(BlockKind::Welder));

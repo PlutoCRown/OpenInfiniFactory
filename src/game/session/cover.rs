@@ -25,6 +25,8 @@ pub struct DeferredMainMenuExit {
 /// 退出主菜单的排队与封面截图等待
 #[derive(Resource, Default)]
 pub struct PendingMainMenuExit {
+    /// 拆除游玩界面后是否直接打开关卡列表。
+    pub open_level_list: bool,
     pub waiting_cover: bool,
     pub deferred: Option<DeferredMainMenuExit>,
     /// 回主菜单的 OnExit 拆景完成后再清 SessionBusy

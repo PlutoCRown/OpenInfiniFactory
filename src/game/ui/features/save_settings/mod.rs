@@ -13,9 +13,10 @@ use crate::game::ui::components::position_slider_thumb;
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::screens::SKY_PRESETS;
 use crate::game::ui::screens::{
-    MAX_LIGHT_INTENSITY, SaveSettingsBlockIcon, SaveSettingsFilterMark, SaveSettingsLightSlider,
+    MAX_LIGHT_INTENSITY, SaveSettingsFilterMark, SaveSettingsItemIcon, SaveSettingsLightSlider,
     SaveSettingsSkyboxPreview, SaveSettingsSliderPart, SaveSettingsValueText,
 };
+use crate::game::ui::types::{InventoryItem, InventoryItems};
 use crate::game::world::rendering::BlockIconAssets;
 use crate::shared::save::FactoryBlockFilterMode;
 use types::SaveSettingsAction;
@@ -54,7 +55,7 @@ pub fn update_save_settings_ui(
         Without<SaveSettingsFilterMark>,
     >,
     mut block_images: Query<
-        (Ref<SaveSettingsBlockIcon>, &mut ImageNode),
+        (Ref<SaveSettingsItemIcon>, &mut ImageNode),
         Without<SaveSettingsSkyboxPreview>,
     >,
     mut marks: Query<
@@ -65,6 +66,7 @@ pub fn update_save_settings_ui(
         Entity,
         &SaveSettingsAction,
         &mut Node,
+        &mut BorderColor,
         Has<bevy::ui::InteractionDisabled>,
     )>,
     mut slider_parts: Query<(&SaveSettingsSliderPart, &mut Node), Without<SaveSettingsAction>>,
@@ -167,19 +169,37 @@ pub fn update_save_settings_ui(
         }
     }
     let icons_changed = block_icons.as_ref().is_some_and(|icons| icons.is_changed());
-    for (marker, mut image) in &mut block_images {
-        if icons_changed || marker.is_added() {
-            *image = block_icons
-                .as_deref()
-                .and_then(|icons| icons.get(marker.0))
-                .map(ImageNode::new)
-                .unwrap_or(ImageNode {
-                    color: Color::NONE,
-                    ..default()
-                });
-        }
-    }
     let state_changed = state.is_changed();
+    let mut hotbar = None;
+    for (marker, mut image) in &mut block_images {
+        let item = match *marker {
+            SaveSettingsItemIcon::Item(item) if icons_changed || marker.is_added() => Some(item),
+            SaveSettingsItemIcon::Slot(index)
+                if state_changed || icons_changed || marker.is_added() =>
+            {
+                hotbar.get_or_insert_with(|| {
+                    InventoryItems::for_solution(
+                        Some(&state.data.factory_block_filter),
+                        state.data.solution_hotbar,
+                    )
+                    .hotbar
+                })[index]
+            }
+            _ => continue,
+        };
+        *image = block_icons
+            .as_deref()
+            .and_then(|icons| match item? {
+                InventoryItem::Block(kind) => icons.get(kind),
+                InventoryItem::Area(_) => icons.selection(),
+                InventoryItem::LightPanel => icons.light_panel(),
+            })
+            .map(ImageNode::new)
+            .unwrap_or(ImageNode {
+                color: Color::NONE,
+                ..default()
+            });
+    }
     let whitelist = state.data.factory_block_filter.mode == FactoryBlockFilterMode::Whitelist;
     for (marker, mut text, mut color) in &mut marks {
         if !state_changed && !marker.is_added() {
@@ -204,14 +224,6 @@ pub fn update_save_settings_ui(
             continue;
         }
         let next = match *marker {
-            SaveSettingsValueText::RenderStyle => {
-                use crate::shared::save::RenderStyle;
-                let label = match state.data.render_style {
-                    RenderStyle::Industrial => "save_settings.style_industrial",
-                    RenderStyle::Painterly => "save_settings.style_painterly",
-                };
-                format!("{} {}", i18n.t("save_settings.active_style"), i18n.t(label))
-            }
             SaveSettingsValueText::LightIntensity => format!(
                 "{:.0} lx  ·  0 – {:.0} lx",
                 state.data.light_intensity, MAX_LIGHT_INTENSITY
@@ -263,7 +275,29 @@ pub fn update_save_settings_ui(
             }));
         }
     }
-    for (entity, action, mut node, disabled) in &mut buttons {
+    for (entity, action, mut node, mut border, disabled) in &mut buttons {
+        match action {
+            SaveSettingsAction::SelectHotbarSlot(index) if state_changed || node.is_added() => {
+                border.set_if_neq(BorderColor::all(if state.selected_hotbar_slot == *index {
+                    Color::srgb(1.0, 0.8, 0.36)
+                } else {
+                    Color::srgb(0.19, 0.18, 0.18)
+                }));
+            }
+            SaveSettingsAction::AssignHotbarItem(Some(InventoryItem::Block(kind)))
+                if state_changed || node.is_added() =>
+            {
+                let display = if state.data.factory_block_filter.allows(*kind) {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                if node.display != display {
+                    node.display = display;
+                }
+            }
+            _ => {}
+        }
         if *action == SaveSettingsAction::ClearSkybox {
             let display = if state.skybox_bytes.is_some() {
                 Display::Flex
@@ -362,6 +396,8 @@ mod tests {
             persistent_storage::write_ephemeral_save(&path, name, bytes);
         }
         let data = read_save_settings(&slot).unwrap();
+        let original_light = data.light_intensity;
+        let original_illuminance = app.world().resource::<PuzzleLighting>().illuminance;
         *app.world_mut().resource_mut::<SaveSettingsUiState>() = SaveSettingsUiState {
             slot: Some(slot.clone()),
             data,
@@ -391,6 +427,30 @@ mod tests {
         assert_eq!(app.world().get::<Text>(mark).unwrap().0, "✕");
         action(&mut app, SaveSettingsAction::ToggleFactoryFilterMode);
         assert_eq!(app.world().get::<Text>(mark).unwrap().0, "✓");
+        action(&mut app, SaveSettingsAction::SelectHotbarSlot(4));
+        action(
+            &mut app,
+            SaveSettingsAction::AssignHotbarItem(Some(InventoryItem::LightPanel)),
+        );
+        action(&mut app, SaveSettingsAction::ResetHotbar);
+        assert!(
+            app.world()
+                .resource::<SaveSettingsUiState>()
+                .data
+                .solution_hotbar
+                .is_none()
+        );
+        action(
+            &mut app,
+            SaveSettingsAction::AssignHotbarItem(Some(InventoryItem::LightPanel)),
+        );
+        action(
+            &mut app,
+            SaveSettingsAction::AssignHotbarItem(Some(InventoryItem::Block(BlockKind::Welder))),
+        );
+        action(&mut app, SaveSettingsAction::SelectHotbarSlot(1));
+        action(&mut app, SaveSettingsAction::AssignHotbarItem(None));
+        assert!(read_save_settings(&slot).unwrap().solution_hotbar.is_none());
         app.world_mut().trigger(bevy::ui_widgets::ValueChange {
             source: slider,
             value: 12.0f32,
@@ -406,14 +466,20 @@ mod tests {
             read_save_settings(&slot).unwrap().factory_block_filter.mode,
             FactoryBlockFilterMode::Blacklist
         );
-        assert_eq!(read_save_settings(&slot).unwrap().light_intensity, 6500.0);
+        assert_eq!(
+            read_save_settings(&slot).unwrap().light_intensity,
+            original_light
+        );
         assert!(
             app.world()
                 .resource::<SolutionState>()
                 .factory_block_filter
                 .is_none()
         );
-        assert_eq!(app.world().resource::<PuzzleLighting>().illuminance, 9500.0);
+        assert_eq!(
+            app.world().resource::<PuzzleLighting>().illuminance,
+            original_illuminance
+        );
         action(&mut app, SaveSettingsAction::Save);
         let saved = read_save_settings(&slot).unwrap();
         assert_eq!(
@@ -422,24 +488,33 @@ mod tests {
         );
         assert_eq!(saved.factory_block_filter.kinds, vec![BlockKind::Conveyor]);
         assert!(!saved.factory_block_filter.allows(BlockKind::Welder));
+        let hotbar = saved.solution_hotbar.unwrap();
+        assert_eq!(
+            hotbar[4],
+            Some(crate::shared::save::SavedHotbarItem::LightPanel)
+        );
+        assert_eq!(hotbar[1], None);
+        assert_eq!(
+            app.world().resource::<SolutionState>().solution_hotbar,
+            Some(hotbar)
+        );
         assert_eq!(saved.light_intensity, 12000.0);
         assert!(persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_none());
         assert_eq!(
             app.world().resource::<PuzzleLighting>().illuminance,
             12000.0
         );
-        assert!(
-            app.world()
-                .resource::<SaveSettingsUiState>()
-                .status
-                .contains("saved")
-        );
+        let feedback = app.world().resource::<SaveSettingsUiState>();
+        assert!(!feedback.status_error && !feedback.status.is_empty());
         assert!(crate::shared::save::save_puzzle(
             &crate::game::world::grid::WorldBlocks::default(),
             &slot,
             &crate::shared::save::SavedHotbar::default(),
             None,
         ));
+        let loaded = crate::shared::save::load_world(&mut Default::default(), &slot).unwrap();
+        assert_eq!(loaded.solution_hotbar, Some(hotbar));
+        assert_ne!(loaded.hotbar, loaded.solution_hotbar);
         assert!(persistent_storage::read_save_asset(&path, SKYBOX_FILE).is_none());
         action(
             &mut app,
@@ -488,16 +563,7 @@ mod tests {
             is_final: true,
         });
         action(&mut app, SaveSettingsAction::Save);
-        action(
-            &mut app,
-            SaveSettingsAction::SetRenderStyle(crate::shared::save::RenderStyle::Painterly),
-        );
-        action(&mut app, SaveSettingsAction::Save);
         let saved = read_save_settings(&slot).unwrap();
-        assert_eq!(
-            saved.render_style,
-            crate::shared::save::RenderStyle::Painterly
-        );
         assert_eq!(saved.light_intensity, 7000.0);
         assert_eq!(saved.sky_preset, Some(SkyPreset::DeepSpace));
         assert_eq!(
@@ -548,7 +614,7 @@ mod tests {
         assert_eq!(before, app.world().get::<ImageNode>(preview).unwrap().image);
     }
 
-    /// 真实布局验证窄屏换行、4:3 预览、图标下方标记和始终可见的总保存按钮。
+    /// 真实布局验证窄屏换行、4:3 预览、图标上的过滤标记和始终可见的总保存按钮。
     #[test]
     fn responsive_form_keeps_preview_ratio_and_footer_visible() {
         use crate::game::ui::access::enter_ui_world;
@@ -610,6 +676,12 @@ mod tests {
                     ..default()
                 },
             ));
+            app.world_mut()
+                .resource_mut::<SaveSettingsUiState>()
+                .data
+                .factory_block_filter
+                .kinds
+                .push(BlockKind::Conveyor);
             let (panel_w, panel_h) = save_settings_panel_size(width as f32, height as f32, 1.0);
             let view = SaveSettingsSpawnCtx {
                 data: default(),
@@ -672,20 +744,33 @@ mod tests {
             assert!(node.size().y >= 30.0);
             assert!(transform.translation.y + node.size().y / 2.0 <= height as f32);
             assert!(transform.translation.y - node.size().y / 2.0 >= 0.0);
-            let mark = world
-                .query::<(&SaveSettingsFilterMark, &ComputedNode, &UiGlobalTransform)>()
+            let (mark, parent, mark_pos, mark_node) = world
+                .query::<(
+                    &SaveSettingsFilterMark,
+                    &ChildOf,
+                    &UiGlobalTransform,
+                    &bevy::ui::ComputedStackIndex,
+                )>()
                 .iter(world)
-                .next()
-                .map(|(mark, node, transform)| {
-                    (mark.0, transform.translation.y - node.size().y / 2.0)
+                .find(|(mark, ..)| mark.0 == BlockKind::Conveyor)
+                .unwrap();
+            let (kind, parent, center, mark_order) =
+                (mark.0, parent.parent(), mark_pos.translation, mark_node.0);
+            let (_, _, icon, icon_pos) = world
+                .query::<(
+                    &SaveSettingsItemIcon,
+                    &ChildOf,
+                    &bevy::ui::ComputedStackIndex,
+                    &UiGlobalTransform,
+                )>()
+                .iter(world)
+                .find(|(icon, owner, _, _)| {
+                    **icon == SaveSettingsItemIcon::Item(InventoryItem::Block(kind))
+                        && owner.parent() == parent
                 })
                 .unwrap();
-            let icon = world
-                .query::<(&SaveSettingsBlockIcon, &ComputedNode, &UiGlobalTransform)>()
-                .iter(world)
-                .find(|(icon, _, _)| icon.0 == mark.0)
-                .unwrap();
-            assert!(mark.1 >= icon.2.translation.y + icon.1.size().y / 2.0 - 1.0);
+            assert!(center.distance(icon_pos.translation) < 2.0);
+            assert!(mark_order > icon.0);
         }
     }
     /// GPU 回读真实表单，按环境变量导出顶部和底部画面供排版检查。
@@ -812,9 +897,12 @@ mod tests {
         // 使用项目现有的预烘焙图标，避免测试依赖整个世界场景初始化。
         let icons: Vec<_> = app
             .world_mut()
-            .query::<(Entity, &SaveSettingsBlockIcon)>()
+            .query::<(Entity, &SaveSettingsItemIcon)>()
             .iter(app.world())
-            .map(|(entity, marker)| (entity, marker.0))
+            .filter_map(|(entity, marker)| match marker {
+                SaveSettingsItemIcon::Item(InventoryItem::Block(kind)) => Some((entity, *kind)),
+                _ => None,
+            })
             .collect();
         app.update();
         for (entity, kind) in icons {

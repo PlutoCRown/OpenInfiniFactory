@@ -153,6 +153,7 @@ fn load_one_pack(
     presentations.push(SceneBlockPresentation {
         id,
         string_id: meta.id,
+        casts_shadow: meta.casts_shadow,
         model_path,
         texture_path,
         connected_texture,
@@ -166,4 +167,89 @@ fn load_one_pack(
 
 fn default_scene_color() -> ColorSpec {
     rgb(0.55, 0.55, 0.55)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{
+        blocks::{BlockData, BlockKind, SceneBlockId},
+        world::{
+            direction::Facing,
+            grid::WorldBlocks,
+            rendering::{SceneChunkMeshes, WorldRenderAssets, rebuild_all_scene_chunks},
+        },
+    };
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        light::{NotShadowCaster, NotShadowReceiver},
+        prelude::*,
+    };
+
+    /// 同一区块加载真实的玻璃和石头，验证其投影独立且都能接收阴影。
+    #[test]
+    fn glass_and_stone_keep_separate_shadow_roles_in_one_chunk() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/scene_blocks");
+        let mut catalog = SceneBlockCatalog::new();
+        let mut presentations = Vec::new();
+        for name in ["glass", "stone"] {
+            load_one_pack(&root.join(name), &mut catalog, &mut presentations).unwrap();
+        }
+        let mut registry = SceneBlockRegistry::default();
+        // 隔离测试使用的资源编号，避免其他测试切换全局目录时碰到兜底材质。
+        let [glass_id, stone_id] = [SceneBlockId(u16::MAX - 1), SceneBlockId(u16::MAX - 2)];
+        for (mut presentation, id) in presentations.into_iter().zip([glass_id, stone_id]) {
+            presentation.id = id;
+            registry.insert(presentation);
+        }
+        let mut meshes = Assets::default();
+        let assets = WorldRenderAssets::new(
+            &mut meshes,
+            &mut Assets::default(),
+            &mut Assets::default(),
+            &mut Assets::default(),
+            &registry,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        let mut world = WorldBlocks::default();
+        let glass = BlockKind::Scene(glass_id);
+        let stone = BlockKind::Scene(stone_id);
+        world.insert(IVec3::ZERO, BlockData::new(glass, Facing::North));
+        world.insert(IVec3::X, BlockData::new(stone, Facing::North));
+        let glass_material = assets.scene_material(glass).unwrap();
+        let stone_material = assets.scene_material(stone).unwrap();
+        let mut ecs = World::new();
+        ecs.insert_resource(meshes);
+        ecs.insert_resource(assets);
+        ecs.insert_resource(world);
+        ecs.run_system_once(
+            |mut commands: Commands,
+             mut meshes: ResMut<Assets<Mesh>>,
+             world: Res<WorldBlocks>,
+             assets: Res<WorldRenderAssets>| {
+                rebuild_all_scene_chunks(
+                    &mut commands,
+                    &mut meshes,
+                    &world,
+                    &assets,
+                    &mut SceneChunkMeshes::default(),
+                );
+            },
+        )
+        .unwrap();
+        let mut surfaces = ecs.query::<(
+            &MeshMaterial3d<StandardMaterial>,
+            Has<NotShadowCaster>,
+            Has<NotShadowReceiver>,
+        )>();
+        let roles: Vec<_> = surfaces
+            .iter(&ecs)
+            .map(|(m, c, r)| (m.0.id(), c, r))
+            .collect();
+        assert_eq!(roles.len(), 2);
+        assert!(roles.contains(&(glass_material.id(), true, false)));
+        assert!(roles.contains(&(stone_material.id(), false, false)));
+    }
 }

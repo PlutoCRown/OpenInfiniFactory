@@ -1,3 +1,4 @@
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -55,6 +56,7 @@ pub struct BlockEntity {
 
 /// 工厂活动调试半透明叠层（仅挂在鼠标指向的结构上）
 #[derive(Component)]
+#[require(NotShadowCaster)]
 pub struct FactoryDebugOverlay;
 
 /// 游玩场景根标记（灯光、准星等）
@@ -63,34 +65,12 @@ pub struct GameplayScene;
 
 /// 鼠标悬停方块线框
 #[derive(Component)]
+#[require(NotShadowCaster)]
 pub struct HoverMarker;
 
 /// 瞄准面高亮平面
 #[derive(Component)]
 pub struct AimFaceHighlight;
-
-/// 全局选区包围盒零件（唯一一套，靠显隐与 Transform 更新）
-#[derive(Component)]
-pub struct SelectionBoundsOverlay;
-
-/// 选区包围盒零件种类
-#[derive(Component, Clone, Copy)]
-pub enum SelectionBoundsPart {
-    Fill,
-    Edge(u8),
-    Corner(u8),
-}
-
-/// 全局删除包围盒零件（唯一一套，靠显隐与 Transform 更新）
-#[derive(Component)]
-pub struct DeleteBoundsOverlay;
-
-/// 删除包围盒零件种类
-#[derive(Component, Clone, Copy)]
-pub enum DeleteBoundsPart {
-    Fill,
-    Edge(u8),
-}
 
 /// 当前悬停结构的包围盒资源
 #[derive(Resource, Default, Clone, Copy)]
@@ -108,10 +88,12 @@ pub struct StructureBounds {
 
 /// 放置预览方块标记
 #[derive(Component)]
+#[require(NotShadowCaster)]
 pub struct PlacementPreview;
 
 /// 编辑操作预览标记
 #[derive(Component)]
+#[require(NotShadowCaster)]
 pub struct EditPreview;
 
 /// 待生成方块的半透明预览标记

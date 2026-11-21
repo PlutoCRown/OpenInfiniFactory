@@ -11,7 +11,6 @@ use super::depth_bias;
 use super::goal_ghost::GoalGhostMaterial;
 use super::lighting::transform_for_sun_direction;
 use super::portal_material::PortalMaterial;
-use super::previews::spawn_bounds_overlays;
 use super::shadow_proxy_material::ShadowProxyMaterial;
 use crate::game::world::render_assets::WorldRenderAssets;
 use crate::shared::save::PuzzleLighting;
@@ -96,7 +95,6 @@ pub fn setup_scene(
         &stamp_registry,
         &paint_registry,
     );
-    spawn_bounds_overlays(&mut commands, &render_assets);
     commands.insert_resource(render_assets);
 
     let marker_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));

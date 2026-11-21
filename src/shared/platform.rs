@@ -281,13 +281,12 @@ mod tests {
     }
 
     /// 发行构建的默认入口确实使用用户目录，而不是仅提供未接入的路径函数。
+    #[cfg(not(debug_assertions))]
     #[test]
     fn release_default_uses_the_user_data_resolver() {
-        if !cfg!(debug_assertions) {
-            let expected =
-                desktop_user_saves_directory(std::env::consts::OS, |name| std::env::var_os(name))
-                    .unwrap();
-            assert_eq!(desktop_saves_directory(), expected);
-        }
+        let expected =
+            desktop_user_saves_directory(std::env::consts::OS, |name| std::env::var_os(name))
+                .unwrap();
+        assert_eq!(desktop_saves_directory(), expected);
     }
 }

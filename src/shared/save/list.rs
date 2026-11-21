@@ -26,8 +26,17 @@ pub fn list_save_entries() -> Vec<SaveEntry> {
     entries
 }
 
+/// 继续下一关时优先打开最近游玩的方案，尚未游玩的方案按创建时间选择。
+pub fn latest_solution(puzzle: &str) -> Option<SaveSlot> {
+    persistent_storage::list_solution_names(puzzle)
+        .into_iter()
+        .map(|name| entry_from_slot(SaveSlot::solution(puzzle, &name), &name, SaveKind::Solution))
+        .max_by_key(|entry| (entry.last_play_time, entry.created_at))
+        .map(|entry| entry.slot)
+}
+
 fn entry_from_slot(slot: SaveSlot, fallback: &str, kind: SaveKind) -> SaveEntry {
-    let (name, created_at, updated_at, last_play_time, favorite) = read_save(&slot)
+    let (name, created_at, updated_at, last_play_time, favorite, completed) = read_save(&slot)
         .map(|save| {
             (
                 save.meta
@@ -38,9 +47,10 @@ fn entry_from_slot(slot: SaveSlot, fallback: &str, kind: SaveKind) -> SaveEntry 
                 save.meta.updated_at,
                 save.meta.last_play_time,
                 save.meta.favorite,
+                save.meta.completed,
             )
         })
-        .unwrap_or_else(|| (fallback.to_string(), None, None, None, false));
+        .unwrap_or_else(|| (fallback.to_string(), None, None, None, false, false));
     SaveEntry {
         slot,
         name,
@@ -49,6 +59,7 @@ fn entry_from_slot(slot: SaveSlot, fallback: &str, kind: SaveKind) -> SaveEntry 
         updated_at,
         last_play_time,
         favorite,
+        completed,
     }
 }
 
@@ -58,22 +69,6 @@ fn read_save_name(slot: &SaveSlot) -> Option<String> {
         .and_then(|save| save.meta.name)
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
-}
-
-/// 相对上次保存时间：`N min ago` / `N hr ago` / `N day ago`
-pub fn format_relative_saved_at(updated_at: u64, now: u64) -> String {
-    let secs = now.saturating_sub(updated_at);
-    let mins = secs / 60;
-    if mins < 60 {
-        format!("{mins} min ago")
-    } else {
-        let hrs = mins / 60;
-        if hrs < 24 {
-            format!("{hrs} hr ago")
-        } else {
-            format!("{} day ago", hrs / 24)
-        }
-    }
 }
 
 pub fn puzzle_names(entries: &[SaveEntry]) -> Vec<String> {

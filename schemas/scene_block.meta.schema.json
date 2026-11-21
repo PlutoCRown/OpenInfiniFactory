@@ -19,6 +19,11 @@
       "pattern": "^[a-z][a-z0-9_]*$",
       "description": "全局唯一字符串 ID。显示名走 i18n key `block.<id>`；未翻译时 UI 直接显示该 key。"
     },
+    "casts_shadow": {
+      "type": "boolean",
+      "default": true,
+      "description": "是否向其他物体投下阴影。玻璃可关闭投影，仍接受场景光照与阴影。"
+    },
     "collision": {
       "type": "boolean",
       "default": true,

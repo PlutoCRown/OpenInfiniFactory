@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::game::blocks::BlockData;
+use crate::game::blocks::{BlockData, BlockKind};
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::TargetHit;
 
@@ -11,6 +11,8 @@ pub struct PlacementState {
     pub preview_facing: Facing,
     pub edit_gesture: Option<EditGesture>,
     pub selection: SelectionState,
+    /// 最近一次成功复制配置的机器，仅用于当前世界的短暂高亮。
+    pub(crate) copied_machine: Option<CopiedMachine>,
     /// 放置/删除框选音效用：上一帧选区格数（变化时播轻微咔哒）
     pub gesture_audio_cells: Option<usize>,
 }
@@ -23,8 +25,26 @@ impl Default for PlacementState {
             preview_facing: Facing::North,
             edit_gesture: None,
             selection: SelectionState::default(),
+            copied_machine: None,
             gesture_audio_cells: None,
         }
+    }
+}
+
+/// 配置复制的来源格和复制时刻，独立于剪贴板内容与准星。
+#[derive(Clone, Copy)]
+pub(crate) struct CopiedMachine {
+    pub pos: IVec3,
+    pub kind: BlockKind,
+    pub copied_at: std::time::Duration,
+}
+
+impl CopiedMachine {
+    /// 高亮保持十秒，再用一秒平滑淡出。
+    pub fn opacity(self, now: std::time::Duration) -> f32 {
+        let age = now.saturating_sub(self.copied_at).as_secs_f32();
+        let t = (age - 10.0).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -203,6 +223,8 @@ pub use oif_sim::SimulationControl as SimulationState;
 
 #[derive(Resource, Default)]
 pub struct SolutionState {
+    /// 本轮达标的模拟身份，只有玩家明确保存时才写入方案。
+    pub completed_run: Option<oif_sim::session::SessionEpoch>,
     pub puzzle_snapshot: Option<crate::game::world::grid::WorldBlocks>,
     pub puzzle_id: Option<String>,
     pub entry: WorldEntryMode,
@@ -210,6 +232,8 @@ pub struct SolutionState {
     pub save_list_entry: WorldEntryMode,
     pub solution_spawn: Option<crate::shared::save::PlayerSave>,
     pub factory_block_filter: Option<crate::shared::save::FactoryBlockFilter>,
+    /// 从当前谜题进入新方案时使用的初始快捷栏。
+    pub solution_hotbar: Option<crate::shared::save::SavedHotbar>,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]

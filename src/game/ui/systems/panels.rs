@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use crate::game::blocks::BlockPresent;
 use crate::game::state::{GameMode, UiPanelId};
 use crate::game::ui::components::ui_logical_bounds;
-use crate::game::ui::core::StartMenuPage;
 use crate::game::ui::core::confirm_dialog::{ConfirmButtonId, ConfirmDialogState};
+use crate::game::ui::core::{StartMenuPage, UiModal};
 use crate::game::ui::types::{
     DropdownSurface, InlineTextEditState, OpenBlockPanelDropdown, OpenSettingsDropdown,
     PanelCloseButton, PanelDragState, PanelFlowLayout, PanelPosition, PanelTitleBar,
@@ -77,6 +77,17 @@ impl PanelCloseDeps<'_> {
 
     /// 关闭模态与 UiHost 面板（确认/输入/下拉/设置/方块）
     fn dismiss_modals_and_host_panels(&mut self, commands: &mut Commands) -> bool {
+        match self.ui_navigation.modal() {
+            Some(UiModal::LevelComplete) => {
+                self.ui_navigation.close_modal();
+                return true;
+            }
+            Some(UiModal::ConfirmNextLevel) => {
+                self.ui_navigation.open_modal(UiModal::LevelComplete);
+                return true;
+            }
+            _ => {}
+        }
         if self.text_prompt.is_open() {
             self.text_prompt.cancel();
             return true;

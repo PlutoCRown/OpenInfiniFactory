@@ -95,7 +95,7 @@ pub struct SaveListFavoriteStar;
 #[derive(Resource, Default)]
 pub struct SaveListRenderState {
     pub puzzle_keys: Vec<String>,
-    pub solution_keys: Vec<String>,
+    pub solution_keys: Vec<(String, bool)>,
     /// 行重建后下一帧再刷按钮样式/标签
     pub paint_buttons: bool,
     /// 本帧刚重建过行（样式系统勿清 paint_buttons）

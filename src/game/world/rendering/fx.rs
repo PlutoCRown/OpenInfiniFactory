@@ -300,21 +300,18 @@ mod tests {
         assert!(debris_lifetime(&world, origin, velocity) < free);
     }
 
-    /// 大量同步事件只显示固定数量的代表样本，每个 UV 网格只创建一次。
+    /// 稀疏事件应全部可见，密集事件应在预算内覆盖整条产线。
     #[test]
-    fn dense_bursts_use_fixed_budget_and_reusable_geometry() {
-        let events: Vec<_> = (0..128).collect();
-        let sampled: Vec<_> = sampled_bursts(&events).copied().collect();
-        assert_eq!(sampled.len(), MAX_BURSTS_PER_TURN);
-        assert_eq!(sampled.first(), Some(&0));
-        assert_eq!(sampled.last(), Some(&124));
+    fn dense_bursts_cover_the_line_within_budget() {
+        let sparse = [1, 2, 3];
+        assert_eq!(sampled_bursts(&sparse).copied().collect::<Vec<_>>(), sparse);
         assert_eq!(sampled_bursts::<u8>(&[]).count(), 0);
 
-        let mut meshes = Assets::<Mesh>::default();
-        let quads = debris_quads(&mut meshes);
-        assert_eq!(meshes.len(), 16);
-        for quad in quads {
-            assert_eq!(meshes.get(&quad).unwrap().count_vertices(), 4);
+        let events: Vec<_> = (0..MAX_BURSTS_PER_TURN * 4).collect();
+        let sampled: Vec<_> = sampled_bursts(&events).copied().collect();
+        assert!(sampled.len() <= MAX_BURSTS_PER_TURN);
+        for quarter in events.chunks_exact(events.len() / 4) {
+            assert!(sampled.iter().any(|event| quarter.contains(event)));
         }
     }
 }

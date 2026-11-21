@@ -25,6 +25,8 @@ pub struct OverlayClosed(pub UiOverlay);
 /// 当前唯一允许打开的模态框种类。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UiModal {
+    LevelComplete,
+    ConfirmNextLevel,
     Confirm,
     TextPrompt,
 }

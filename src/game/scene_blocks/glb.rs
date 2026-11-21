@@ -71,15 +71,7 @@ pub fn load_scene_glb(
         ));
     }
 
-    let face_uvs = if uvs.len() == 24 {
-        let mut arr = [[0.0; 2]; 24];
-        for (i, uv) in uvs.iter().enumerate() {
-            arr[i] = *uv;
-        }
-        Some(arr)
-    } else {
-        None
-    };
+    let face_uvs = <[[f32; 2]; 24]>::try_from(uvs.as_slice()).ok();
 
     let gltf_material = primitive.material();
     let has_normal = gltf_material.normal_texture().is_some();
@@ -96,6 +88,7 @@ pub fn load_scene_glb(
         let _ = mesh.generate_tangents();
     }
 
+    let face_uvs = face_uvs.filter(|_| crate::game::world::rendering::has_unit_cube_faces(&mesh));
     let material = standard_material_from_gltf(&gltf_material, &gltf_images, images);
 
     Ok(SceneGltfHandles {

@@ -45,6 +45,9 @@ class RunnerTests(unittest.TestCase):
         for actual in [None, {}, {"kind": "Wire"}]:
             with self.assertRaises(AssertionError):
                 assert_subset(actual, {"kind": "Platform"}, "block")
+        for actual, expected in [(True, 1), (0, False), ([True], [1])]:
+            with self.assertRaises(AssertionError):
+                assert_subset(actual, expected, "field")
         assert_subset({"kind": "Platform", "id": 123}, {"kind": "Platform"}, "block")
         self.assertEqual(resolve_field({"acceptors": [{"count": 2}]}, "acceptors.0.count"), 2)
 

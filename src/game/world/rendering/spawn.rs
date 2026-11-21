@@ -1,4 +1,5 @@
 use bevy::camera::visibility::RenderLayers;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use super::components::{
@@ -457,7 +458,7 @@ pub(crate) fn spawn_block_model(
     #[cfg(target_os = "android")]
     if data.kind.is_system_block() {
         // 移动端不依赖大 depth_bias，把系统壳轻微放大以避免与同格材料共面。
-        transform.scale *= 1.004;
+        transform.scale *= super::depth_bias::SYSTEM_SHELL_SCALE;
     }
     if let Some((origin, _)) = icon_render {
         transform.translation += origin;
@@ -480,6 +481,13 @@ pub(crate) fn spawn_block_model(
         goal_settings.map(|settings| BlockKind::material_block_kind(settings.material));
 
     // 根实体：验收器幽灵 / 零件壳 / 平台 / 场景或默认立方体
+    let children_only = data.kind == BlockKind::Wire
+        || data.kind == BlockKind::Teleport
+        || data.kind == BlockKind::Sign
+        || data.kind == BlockKind::WeldPoint
+        || data.kind == BlockKind::PusherHead
+        || data.kind == BlockKind::DrillHead
+        || has_factory_visual;
     let mut entity = if let Some(mat_kind) = goal_material_kind {
         if let Some(ghost) = assets.goal_ghost_material(mat_kind) {
             commands.spawn((
@@ -494,14 +502,7 @@ pub(crate) fn spawn_block_model(
                 transform,
             ))
         }
-    } else if data.kind == crate::game::blocks::BlockKind::Wire
-        || data.kind == BlockKind::Teleport
-        || data.kind == BlockKind::Sign
-        || data.kind == BlockKind::WeldPoint
-        || data.kind == BlockKind::PusherHead
-        || data.kind == BlockKind::DrillHead
-        || has_factory_visual
-    {
+    } else if children_only {
         // 传送只用子节点 Portal 立方体，勿再挂默认实心壳（否则会叠 1.05 壳）
         commands.spawn((transform, Visibility::default()))
     } else {
@@ -541,6 +542,18 @@ pub(crate) fn spawn_block_model(
             )),
         }
     };
+
+    // 连纹材料的网格由图集刷新系统管理；放置预览使用独立的静态模板。
+    if !children_only
+        && icon_render.is_none()
+        && connected_material.is_none()
+        && (is_preview || data.kind.is_material() || data.kind.is_transparent())
+    {
+        entity.insert(super::JoiningBlock {
+            kind: data.kind,
+            preview: is_preview || pending_generated_preview,
+        });
+    }
 
     if let Some(tiles) = tiles {
         entity.insert(ConnectedMaterialTiles(tiles));
@@ -605,7 +618,13 @@ pub(crate) fn spawn_block_model(
                 );
             }
             if data.kind == BlockKind::Teleport {
-                spawn_teleport_visual(parent, assets, pos, icon_render.map(|(_, layer)| layer));
+                spawn_teleport_visual(
+                    parent,
+                    assets,
+                    pos,
+                    icon_render.map(|(_, layer)| layer),
+                    is_preview,
+                );
             }
         });
 
@@ -869,5 +888,12 @@ pub(crate) fn spawn_block_model(
             }
         }
     });
+    // 预览与已放置的传送带都跳过阴影投射，传送带仍接收周围物体的阴影。
+    let conveyor = matches!(data.kind, BlockKind::Conveyor | BlockKind::ReverseConveyor);
+    if is_preview || pending_generated_preview || (with_block_entity && conveyor) {
+        entity.insert_recursive::<Children>(NotShadowCaster);
+    } else if with_block_entity && !assets.scene_casts_shadows(data.kind) {
+        entity.insert(NotShadowCaster);
+    }
     entity.id()
 }

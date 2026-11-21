@@ -114,8 +114,7 @@ pub fn register(app: &mut App) {
         )
         .add_systems(
             Update,
-            (flush_sign_visual_refresh, super::nametag::sync_sign_nametag)
-                .chain()
+            flush_sign_visual_refresh
                 .run_if(in_state(GameMode::Playing))
                 .in_set(crate::game::schedule::GameSet::Placement),
         );

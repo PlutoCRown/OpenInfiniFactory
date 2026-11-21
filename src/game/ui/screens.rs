@@ -12,7 +12,7 @@ pub use save_list::{
     spawn_save_solution_card,
 };
 pub use save_settings::{
-    MAX_LIGHT_INTENSITY, SaveSettingsBlockIcon, SaveSettingsFilterMark, SaveSettingsLightSlider,
+    MAX_LIGHT_INTENSITY, SaveSettingsFilterMark, SaveSettingsItemIcon, SaveSettingsLightSlider,
     SaveSettingsNumberField, SaveSettingsSkyboxPreview, SaveSettingsSliderPart,
     SaveSettingsSpawnCtx, SaveSettingsValueText, save_settings_panel_size,
     spawn_save_settings_panel,

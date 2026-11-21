@@ -7,6 +7,9 @@ pub(crate) mod connected_texture;
 mod connectors;
 pub(crate) mod depth_bias;
 mod directional_shadows;
+/// 按格子范围绘制选区和删除框。
+mod edit_bounds;
+pub(crate) use edit_bounds::{EditBounds, EditBoundsOverlay};
 mod frame_ready;
 mod fx;
 pub(crate) mod goal_ghost;
@@ -19,18 +22,18 @@ mod procedural_sky;
 mod scene;
 mod scene_chunks;
 mod scene_mesh;
-pub(crate) mod shadow_proxy;
+/// 按实际网格轮廓剔除同种方块的接触面。
+mod shared_faces;
+pub(crate) use shared_faces::{JoiningBlock, has_unit_cube_faces};
 pub(crate) mod shadow_proxy_material;
 mod skybox;
 pub(crate) mod spawn;
 mod ssao_background;
-mod style;
-pub(crate) use style::RenderStyleProfile;
 /// 持续显示焊接连接的动态电弧。
 mod weld_arc;
 mod world_rebuild;
 
-pub use crate::game::world::render_assets::{EditPreviewKind, WorldRenderAssets};
+pub use crate::game::world::render_assets::WorldRenderAssets;
 
 pub use block_icons::{
     LIGHT_PANEL_ICON_RELPATH, SELECTION_ICON_RELPATH, bakeable_block_icon_kinds,
@@ -42,9 +45,8 @@ pub(crate) use components::BlockIconRenderEntity;
 pub(crate) use components::GeneratorConfigMaterialPreview;
 pub use components::{
     AimFaceHighlight, BlockEntity, BlockEntityLayer, BlockIconAssets, BlockIconRenderRoot,
-    DeleteBoundsOverlay, DeleteBoundsPart, EditPreview, FactoryDebugOverlay, GameplayScene,
-    HoverMarker, HoverStructureBounds, PendingGeneratedPreview, PlacementPreview,
-    SelectionBoundsOverlay, SelectionBoundsPart, StructureBounds, block_face_highlight_transform,
+    EditPreview, FactoryDebugOverlay, GameplayScene, HoverMarker, HoverStructureBounds,
+    PendingGeneratedPreview, PlacementPreview, StructureBounds, block_face_highlight_transform,
 };
 pub(crate) use connectors::{light_panel_transform, signal_neighbor_offsets};
 pub use frame_ready::SceneFrameReady;
@@ -58,10 +60,7 @@ pub use icons::setup_block_icons;
 pub(crate) use lighting::gameplay_ambient_light;
 pub use lighting::{environment_map_light, resolved_sun_direction};
 pub use portal_material::{PortalFlashQueue, PortalMaterial, PortalMaterialPlugin};
-pub use previews::{
-    despawn_edit_previews, spawn_block_preview, spawn_edit_preview, update_delete_bounds_overlay,
-    update_selection_bounds_overlay,
-};
+pub use previews::{despawn_edit_previews, spawn_block_preview};
 pub use scene::{
     create_world_render_assets, gameplay_ssao, setup_scene, sync_ssao_settings,
     sync_vsync_settings, sync_window_mode_settings, teardown_playing_scene,
@@ -108,12 +107,17 @@ impl Plugin for WorldRenderingPlugin {
             .insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 })
             .add_plugins((
                 frame_ready::SceneReadinessPlugin,
+                edit_bounds::EditBoundsPlugin,
                 SkyboxPlugin,
                 GoalGhostPlugin,
                 PortalMaterialPlugin,
                 weld_arc::WeldArcPlugin,
                 bevy::pbr::MaterialPlugin::<ShadowProxyMaterial>::default(),
             ))
+            .add_systems(
+                PostUpdate,
+                shared_faces::sync_shared_faces.after(bevy::transform::TransformSystems::Propagate),
+            )
             .add_systems(
                 Startup,
                 load_scene_blocks_on_startup.in_set(crate::game::schedule::GameStartupSet::Content),

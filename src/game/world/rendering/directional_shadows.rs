@@ -1,9 +1,10 @@
-//! Bevy 0.20 兼容：纯 UI 相机不需要方向光阴影级联和世界网格剔除。
+//! 按相机类型和渲染层过滤方向光的阴影视锥。
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::{Cascades, DirectionalLight, SimulationLightSystems};
 use bevy::prelude::*;
 
-/// 在引擎建立级联后排除非 3D 相机，保留真实 3D 阴影的范围与分辨率。
+/// 在建立阴影视锥之前筛掉不使用这盏灯的相机。
 pub(super) fn install_3d_shadow_view_filter(app: &mut App) {
     app.add_systems(
         PostUpdate,
@@ -13,15 +14,19 @@ pub(super) fn install_3d_shadow_view_filter(app: &mut App) {
     );
 }
 
-/// 清除永远不会进入 PBR 阴影绘制的相机视角，避免为 UI 重复扫描全部网格。
+/// 仅为与灯光同层的 3D 相机保留级联，避免给 UI 和独立预览扫描世界网格。
 fn retain_3d_shadow_cascades(
-    cameras: Query<(), With<Camera3d>>,
-    mut lights: Query<&mut Cascades, With<DirectionalLight>>,
+    cameras: Query<Option<&RenderLayers>, With<Camera3d>>,
+    mut lights: Query<(&mut Cascades, Option<&RenderLayers>), With<DirectionalLight>>,
 ) {
-    for mut cascades in &mut lights {
-        cascades
-            .cascades
-            .retain(|camera, _| cameras.contains(*camera));
+    for (mut cascades, light_layers) in &mut lights {
+        cascades.cascades.retain(|camera, _| {
+            cameras.get(*camera).is_ok_and(|camera_layers| {
+                light_layers
+                    .unwrap_or_default()
+                    .intersects(camera_layers.unwrap_or_default())
+            })
+        });
     }
 }
 
@@ -33,9 +38,9 @@ mod tests {
     use bevy::light::cascade::build_directional_light_cascades;
     use bevy::light::{DirectionalLightShadowMap, update_directional_light_frusta};
 
-    /// 两个真实 3D 相机保留各自级联，UI 相机不会进入后续阴影视锥剔除。
+    /// 验证世界、离屏预览和 UI 相机只为各自可见的方向光剔除网格。
     #[test]
-    fn ui_cameras_do_not_create_shadow_culling_views() {
+    fn shadow_frusta_only_include_3d_cameras_on_the_light_layer() {
         let mut app = App::new();
         app.init_resource::<DirectionalLightShadowMap>();
         install_3d_shadow_view_filter(&mut app);
@@ -55,6 +60,10 @@ mod tests {
         let showcase_camera = app
             .world_mut()
             .spawn((Camera3d::default(), GlobalTransform::default()))
+            .id();
+        let preview_camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), RenderLayers::layer(7)))
             .id();
         let ui_camera = app
             .world_mut()
@@ -84,5 +93,16 @@ mod tests {
         }
         assert!(!cascades.cascades.contains_key(&ui_camera));
         assert!(!frusta.frusta.contains_key(&ui_camera));
+        assert!(!cascades.cascades.contains_key(&preview_camera));
+        assert!(!frusta.frusta.contains_key(&preview_camera));
+
+        // 切到预览层的灯仍可服务同层相机。
+        app.world_mut()
+            .entity_mut(light)
+            .insert(RenderLayers::layer(7));
+        app.update();
+        let frusta = app.world().get::<CascadesFrusta>(light).unwrap();
+        assert_eq!(frusta.frusta.len(), 1);
+        assert!(frusta.frusta.contains_key(&preview_camera));
     }
 }

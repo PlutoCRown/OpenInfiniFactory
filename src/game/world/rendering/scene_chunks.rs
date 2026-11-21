@@ -3,12 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
 use super::components::GameplayScene;
 use super::connected_texture::matching_face;
 use super::scene_mesh::append_scene_cube_faces;
+use super::shared_faces::SurfaceMesh;
 use crate::game::blocks::BlockData;
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
@@ -162,10 +164,9 @@ fn rebuild_one_chunk(
     let min = chunk * SCENE_CHUNK_SIZE;
     let max = min + IVec3::splat(SCENE_CHUNK_SIZE);
 
-    // material → 合并缓冲
-    let mut buckets: HashMap<AssetId<StandardMaterial>, MeshBucket> = HashMap::new();
-    let mut material_handles: HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>> =
-        HashMap::new();
+    // 共材质的方块仍须按投影设置分组，避免透光玻璃影响同区块的实体阴影。
+    let mut buckets: HashMap<(Handle<StandardMaterial>, bool), MeshBucket> = HashMap::new();
+    let mut shapes = HashMap::new();
 
     for x in min.x..max.x {
         for y in min.y..max.y {
@@ -180,12 +181,18 @@ fn rebuild_one_chunk(
                 let material = assets
                     .scene_material(data.kind)
                     .unwrap_or_else(|| assets.block_material(data.kind));
-                let id = material.id();
-                material_handles
-                    .entry(id)
-                    .or_insert_with(|| material.clone());
-                let bucket = buckets.entry(id).or_default();
-                append_scene_block(bucket, meshes, assets, world, pos, data, origin);
+                let casts_shadow = assets.scene_casts_shadows(data.kind);
+                let bucket = buckets.entry((material, casts_shadow)).or_default();
+                append_scene_block(
+                    bucket,
+                    &mut shapes,
+                    meshes,
+                    assets,
+                    world,
+                    pos,
+                    data,
+                    origin,
+                );
             }
         }
     }
@@ -195,26 +202,27 @@ fn rebuild_one_chunk(
     }
 
     let mut draws = Vec::with_capacity(buckets.len());
-    for (mat_id, bucket) in buckets {
-        if bucket.positions.is_empty() {
+    for ((material, casts_shadow), bucket) in buckets {
+        if bucket.indices.is_empty() {
             continue;
         }
-        let Some(material) = material_handles.remove(&mat_id) else {
-            continue;
-        };
         let mesh = meshes.add(bucket.into_mesh());
-        let entity = commands
-            .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform::from_translation(origin),
-                Visibility::default(),
-                SceneChunkMesh,
-                GameplayScene,
-                Pickable::IGNORE,
-            ))
-            .id();
-        draws.push(ChunkDraw { entity, mesh });
+        let mut entity = commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            Transform::from_translation(origin),
+            Visibility::default(),
+            SceneChunkMesh,
+            GameplayScene,
+            Pickable::IGNORE,
+        ));
+        if !casts_shadow {
+            entity.insert(NotShadowCaster);
+        }
+        draws.push(ChunkDraw {
+            entity: entity.id(),
+            mesh,
+        });
     }
     if !draws.is_empty() {
         scene_chunks.by_chunk.insert(chunk, draws);
@@ -244,8 +252,10 @@ impl MeshBucket {
     }
 }
 
+/// 把一个场景块可见的三角形加入所属区块。
 fn append_scene_block(
     bucket: &mut MeshBucket,
+    shapes: &mut HashMap<AssetId<Mesh>, SurfaceMesh>,
     meshes: &Assets<Mesh>,
     assets: &WorldRenderAssets,
     world: &WorldBlocks,
@@ -279,7 +289,7 @@ fn append_scene_block(
             assets,
             face_uvs,
             origin,
-            true,
+            Some(data.kind),
         );
         return;
     }
@@ -290,18 +300,39 @@ fn append_scene_block(
     let Some(template_mesh) = meshes.get(template.id()) else {
         return;
     };
-    let rotation = if data.kind.is_directional() {
-        Quat::from_rotation_y(data.facing.yaw())
-    } else {
-        Quat::IDENTITY
+    let rotation = |block: BlockData| {
+        if block.kind.is_directional() {
+            Quat::from_rotation_y(block.facing.yaw())
+        } else {
+            Quat::IDENTITY
+        }
     };
+    let shape = shapes
+        .entry(template.id())
+        .or_insert_with(|| SurfaceMesh::read(template_mesh));
+    let mask = shape.hidden_faces(rotation(data), |offset| {
+        world
+            .blocks()
+            .get(&(pos + offset))
+            .copied()
+            .filter(|neighbor| neighbor.kind == data.kind)
+            .map(rotation)
+    });
     let translation = grid_to_world(pos) - origin;
-    append_transformed_mesh(bucket, template_mesh, translation, rotation);
+    append_transformed_mesh(
+        bucket,
+        template_mesh,
+        shape.indices(mask),
+        translation,
+        rotation(data),
+    );
 }
 
+/// 保留异形块原本的网格属性，并合入经过邻面剔除的索引。
 fn append_transformed_mesh(
     bucket: &mut MeshBucket,
     template: &Mesh,
+    indices: impl Iterator<Item = u32>,
     translation: Vec3,
     rotation: Quat,
 ) {
@@ -318,12 +349,6 @@ fn append_transformed_mesh(
         Some(VertexAttributeValues::Float32x2(u)) => u.as_slice(),
         _ => &[],
     };
-    let src_indices: Vec<u32> = match template.indices() {
-        Some(Indices::U32(i)) => i.clone(),
-        Some(Indices::U16(i)) => i.iter().map(|&v| v as u32).collect(),
-        None => (0..src_pos.len() as u32).collect(),
-    };
-
     let base = bucket.positions.len() as u32;
     for (i, p) in src_pos.iter().enumerate() {
         let local = rotation * Vec3::from(*p) + translation;
@@ -337,7 +362,74 @@ fn append_transformed_mesh(
         bucket.uvs.push(uvs.get(i).copied().unwrap_or([0.0, 0.0]));
         bucket.colors.push([1.0, 1.0, 1.0, 1.0]);
     }
-    for idx in src_indices {
+    for idx in indices {
         bucket.indices.push(base + idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::blocks::{BlockKind, SceneBlockId};
+
+    /// 用玻璃网格跨区块拼接，确认两侧同时少一面、斜邻不剔除、拆开后补回。
+    #[test]
+    fn glass_removes_shared_faces_across_chunk_edges() {
+        let mut meshes = Assets::default();
+        let mut materials = Assets::default();
+        let mut images = Assets::default();
+        let assets = WorldRenderAssets::new(
+            &mut meshes,
+            &mut materials,
+            &mut Assets::default(),
+            &mut images,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        let glass = crate::game::scene_blocks::load_scene_glb(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/scene_blocks/glass/model.glb"),
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        )
+        .unwrap();
+        let uvs = glass.face_uvs.unwrap();
+        let kind = BlockKind::Scene(SceneBlockId(u16::MAX - 8));
+        let block = BlockData::new(kind, Facing::North);
+        let left = IVec3::new(15, 1, 0);
+        let right = left + IVec3::X;
+        let mut world = WorldBlocks::default();
+        world.insert(left, block);
+        world.insert(right, block);
+        world.insert(left + IVec3::Y + IVec3::Z, block);
+        let faces = |world: &WorldBlocks, pos| {
+            let mut bucket = MeshBucket::default();
+            append_scene_cube_faces(
+                &mut bucket.positions,
+                &mut bucket.normals,
+                &mut bucket.uvs,
+                &mut bucket.colors,
+                &mut bucket.indices,
+                pos,
+                world,
+                &assets,
+                &uvs,
+                chunk_origin(chunk_coord(pos)),
+                Some(kind),
+            );
+            bucket.indices.len() / 6
+        };
+        assert_ne!(chunk_coord(left), chunk_coord(right));
+        assert_eq!((faces(&world, left), faces(&world, right)), (5, 5));
+        world.remove(&right);
+        assert_eq!(faces(&world, left), 6);
+        world.insert(
+            right,
+            BlockData::new(BlockKind::Scene(SceneBlockId(u16::MAX - 9)), Facing::North),
+        );
+        assert_eq!(faces(&world, left), 6);
     }
 }

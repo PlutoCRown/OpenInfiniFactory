@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
-use super::style::RenderStyleProfile;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::light::Skybox;
-use bevy::pbr::DistanceFog;
+use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureViewDescriptor, TextureViewDimension};
 
@@ -14,7 +13,7 @@ use super::procedural_sky::{ProceduralSky, ProceduralSkyPlugin};
 use crate::game::cameras::{GameplayCamera, MENU_CLEAR};
 use crate::shared::config::GameConfig;
 use crate::shared::persistent_storage;
-use crate::shared::save::{PuzzleLighting, RenderStyle, SaveSlot, SaveState, SkyPreset};
+use crate::shared::save::{PuzzleLighting, SaveSlot, SaveState, SkyPreset};
 use crate::shared::save_format::SKYBOX_FILE;
 
 /// 根据存档贴图和设置选择相机的天空通道。
@@ -40,7 +39,6 @@ struct AppliedImageSkybox {
     camera: Option<Entity>,
     enabled: Option<bool>,
     preset: Option<SkyPreset>,
-    style: RenderStyle,
 }
 
 /// 配置开关时更新相机清屏色
@@ -98,7 +96,6 @@ fn sync_puzzle_image_skybox(
         && applied.enabled == Some(want_sky)
         && applied.puzzle == puzzle
         && applied.preset == lighting.sky_preset
-        && applied.style == lighting.render_style
         && same_source
     {
         return;
@@ -109,7 +106,6 @@ fn sync_puzzle_image_skybox(
     applied.puzzle = puzzle;
     applied.source = source.clone();
     applied.preset = lighting.sky_preset;
-    applied.style = lighting.render_style;
     let mut image_visible = false;
     if let Some(bytes) = source {
         match horizontal_cross_png_to_cubemap(&bytes) {
@@ -136,9 +132,15 @@ fn sync_puzzle_image_skybox(
         commands.entity(camera).remove::<ProceduralSky>();
     }
     if use_preset && lighting.sky_preset.unwrap_or_default() == SkyPreset::Clouds {
-        commands
-            .entity(camera)
-            .insert(RenderStyleProfile::resolve(lighting.render_style).fog);
+        commands.entity(camera).insert(DistanceFog {
+            color: Color::linear_rgba(0.29, 0.53, 0.80, 0.84),
+            directional_light_color: Color::NONE,
+            falloff: FogFalloff::Linear {
+                start: 28.0,
+                end: 150.0,
+            },
+            ..default()
+        });
     } else {
         commands.entity(camera).remove::<DistanceFog>();
     }

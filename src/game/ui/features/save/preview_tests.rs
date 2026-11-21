@@ -17,7 +17,7 @@ use crate::game::ui::core::{StartMenuPage, UiMountState, UiNavigation};
 use crate::game::ui::features::start_menu_mounts::sync_start_menu_mounts;
 use crate::game::ui::systems::{UiFont, apply_ui_font};
 use crate::shared::i18n::{I18n, Language};
-use crate::shared::save::{SaveKind, SaveState};
+use crate::shared::save::{SaveEntry, SaveSlot, SaveState};
 
 use super::{
     SaveListAction, SaveListRenderState, update_save_list_cover, update_save_list_rows,
@@ -132,8 +132,30 @@ fn menu_and_save_list_gpu_preview() {
         })
         .id();
     app.insert_resource(UiRootEntity(root));
-    // 只读取已有存档，不注册存储刷盘或存档修改系统。
-    app.world_mut().resource_mut::<SaveState>().refresh();
+    // 使用固定的谜题和方案，让无玩家存档的环境也能验证实际的选中态。
+    let puzzle = "preview-puzzle";
+    let solution = "solution-1";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    app.world_mut().resource_mut::<SaveState>().entries = [
+        (SaveSlot::puzzle(puzzle), "装配车间", false),
+        (SaveSlot::solution(puzzle, solution), "方案 1", true),
+        (SaveSlot::solution(puzzle, "solution-2"), "方案 2", false),
+    ]
+    .into_iter()
+    .map(|(slot, name, completed)| SaveEntry {
+        name: name.into(),
+        completed,
+        kind: slot.kind(),
+        slot,
+        created_at: None,
+        updated_at: None,
+        last_play_time: Some(now - 7200),
+        favorite: false,
+    })
+    .collect();
     for page in ["main", "saves", "selected", "hovered", "pressed"] {
         if page != "main" {
             app.world_mut()
@@ -141,20 +163,9 @@ fn menu_and_save_list_gpu_preview() {
                 .show_start_menu(StartMenuPage::SaveList);
         }
         if page == "selected" {
-            let puzzle = app
-                .world()
-                .resource::<SaveState>()
-                .entries
-                .iter()
-                .find(|entry| entry.kind == SaveKind::Puzzle)
-                .map(|entry| entry.slot.puzzle.clone());
             let mut state = app.world_mut().resource_mut::<SaveState>();
-            state.select_puzzle(puzzle);
-            let solution = state
-                .selected_puzzle_solutions()
-                .first()
-                .and_then(|entry| entry.slot.solution.clone());
-            state.select_solution(solution);
+            state.select_puzzle(Some(puzzle.into()));
+            state.select_solution(Some(solution.into()));
         }
         let mut rendered_ms = 0.0;
         let mut cpu_ms = 0.0;
@@ -228,13 +239,20 @@ fn menu_and_save_list_gpu_preview() {
         }
         if page == "selected" {
             assert_save_layout(app.world_mut());
-            let state = app.world().resource::<SaveState>();
-            if let Some(selected) = state.selected_puzzle.as_ref() {
-                let selected = selected.clone();
-                let skin = app.world_mut().query::<(&SaveListAction, &ButtonSkin)>()
-                    .iter(app.world()).find(|(action, _)| matches!(action, SaveListAction::SelectPuzzle(name) if name == &selected))
-                    .map(|(_, skin)| *skin).unwrap();
-                assert!(skin.selected && skin.kind == ButtonKind::List);
+            for selected in [
+                SaveListAction::SelectPuzzle(puzzle.into()),
+                SaveListAction::SelectSolution(solution.into()),
+            ] {
+                let (_, skin) = app
+                    .world_mut()
+                    .query::<(&SaveListAction, &ButtonSkin)>()
+                    .iter(app.world())
+                    .find(|(action, _)| **action == selected)
+                    .unwrap();
+                assert!(skin.selected, "{selected:?}");
+                if matches!(selected, SaveListAction::SelectSolution(_)) {
+                    assert!(skin.kind == ButtonKind::CompletedSolution);
+                }
             }
         }
         app.world_mut().resource_mut::<UiCapture>().0 = None;
@@ -284,7 +302,7 @@ fn menu_and_save_list_gpu_preview() {
     }
 }
 
-/// 用实际布局检查弹性按钮、标题栏操作对齐以及横排方案方块。
+/// 用实际布局检查弹性按钮、标题栏操作对齐以及横排方案卡片。
 fn assert_save_layout(world: &mut World) {
     use crate::game::ui::components::ui_logical_bounds;
     use crate::game::ui::types::{SaveListPreviewTitle, SaveListSolutionRows};
@@ -314,7 +332,17 @@ fn assert_save_layout(world: &mut World) {
         world.get::<UiGlobalTransform>(puzzle.2).unwrap(),
     );
     assert!((puzzle.1.width() - free.1.width()).abs() < 1.0);
-    assert!(((puzzle.1.min.x - parent.min.x) - (parent.max.x - free.1.max.x)).abs() < 1.0);
+    // 两侧边距各经一次物理像素取整，非整数 UI 缩放下可相差两个物理像素。
+    let left_margin = puzzle.1.min.x - parent.min.x;
+    let right_margin = parent.max.x - free.1.max.x;
+    let pixel = world
+        .get::<ComputedNode>(puzzle.2)
+        .unwrap()
+        .inverse_scale_factor();
+    assert!(
+        (left_margin - right_margin).abs() <= 2.0 * pixel + 0.001,
+        "{left_margin} vs {right_margin}"
+    );
     let edit = find(SaveListAction::EditSelectedPuzzle);
     for action in [
         SaveListAction::RenameSelectedPuzzle,
@@ -343,8 +371,15 @@ fn assert_save_layout(world: &mut World) {
         .unwrap();
     let mut cards: Vec<_> = buttons.iter().filter(|button| button.2 == host).collect();
     cards.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let row = ui_logical_bounds(
+        world.get::<ComputedNode>(host).unwrap(),
+        world.get::<UiGlobalTransform>(host).unwrap(),
+    );
+    assert!(cards.len() >= 2, "需要同时显示现有方案和新建方案卡片");
     for card in &cards {
-        assert!((card.1.width() - card.1.height()).abs() < 1.0);
+        assert!(card.1.width() > 0.0 && card.1.height() > 0.0);
+        assert!(card.1.height() >= row.height() * 0.8);
+        assert!((card.1.center().y - row.center().y).abs() <= 2.0 * pixel);
     }
     for pair in cards.windows(2) {
         assert!((pair[0].1.center().y - pair[1].1.center().y).abs() < 1.0);

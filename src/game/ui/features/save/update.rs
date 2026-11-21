@@ -83,7 +83,7 @@ pub fn update_save_list_rows(
         save_state
             .selected_puzzle_solutions()
             .iter()
-            .filter_map(|entry| entry.slot.solution.clone())
+            .filter_map(|entry| Some((entry.slot.solution.clone()?, entry.completed)))
             .collect::<Vec<_>>()
     };
 
@@ -158,8 +158,8 @@ pub fn update_save_list_rows(
             for entity in &solution_rows_query {
                 commands.entity(entity).despawn_related::<Children>();
                 commands.entity(entity).with_children(|parent| {
-                    for name in &solution_rows {
-                        spawn_save_solution_card(parent, Some(name.clone()));
+                    for solution in &solution_rows {
+                        spawn_save_solution_card(parent, Some(solution.clone()));
                     }
                     if !free_selected && save_state.selected_puzzle.is_some() {
                         spawn_save_solution_card(parent, None);

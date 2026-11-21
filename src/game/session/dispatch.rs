@@ -10,7 +10,7 @@ use crate::game::world::grid::WorldBlocks;
 use crate::shared::save::{SaveSlot, SaveState};
 
 use super::messages::{
-    CreateNewFree, CreateNewPuzzle, CreateNewSolution, ExitToMainMenu, ExportAsPuzzle, LoadWorld,
+    CreateNewFree, CreateNewPuzzle, CreateNewSolution, ExitToMenu, ExportAsPuzzle, LoadWorld,
     ResetSolution, SaveCurrentWorld, SaveCurrentWorldInvalidateSolutions, SaveWorldAsNewPuzzle,
     SwitchToEditMode,
 };
@@ -27,14 +27,23 @@ pub fn save_current_world(commands: &mut Commands) {
     });
 }
 
+/// 调试入口退出世界后返回主菜单。
 pub fn exit_to_main_menu(commands: &mut Commands, save_first: bool) {
-    commands.queue(move |world: &mut World| {
-        exit_to_main_menu_in_world(world, save_first, false);
+    commands.write_message(ExitToMenu {
+        open_level_list: false,
+        save_first,
+        invalidate_solutions: false,
     });
 }
 
-pub fn exit_to_main_menu_in_world(world: &mut World, save_first: bool, invalidate_solutions: bool) {
-    world.write_message(ExitToMainMenu {
+/// 暂停菜单确认退出后，待存档流程结束再返回关卡列表。
+pub fn exit_to_level_list_in_world(
+    world: &mut World,
+    save_first: bool,
+    invalidate_solutions: bool,
+) {
+    world.write_message(ExitToMenu {
+        open_level_list: true,
         save_first,
         invalidate_solutions,
     });
@@ -50,8 +59,12 @@ pub fn save_current_world_in_world(world: &mut World) {
     world.write_message(SaveCurrentWorld);
 }
 
-pub fn save_world_as_new_puzzle_in_world(world: &mut World, name: String) {
-    world.write_message(SaveWorldAsNewPuzzle { name });
+/// 将另存为操作和保存成功后的去向一并交给会话处理。
+pub fn save_world_as_new_puzzle_in_world(world: &mut World, name: String, return_to_levels: bool) {
+    world.write_message(SaveWorldAsNewPuzzle {
+        name,
+        return_to_levels,
+    });
 }
 
 pub fn export_as_puzzle_in_world(world: &mut World, name: String) {
@@ -78,8 +91,9 @@ pub fn create_new_free_in_world(world: &mut World, name: String) {
     world.write_message(CreateNewFree { name });
 }
 
-pub fn create_new_solution_in_world(world: &mut World, name: String, puzzle: String) {
-    world.write_message(CreateNewSolution { name, puzzle });
+/// 请求用默认名称创建方案并进入游戏。
+pub fn create_new_solution_in_world(world: &mut World, puzzle: String) {
+    world.write_message(CreateNewSolution { puzzle });
 }
 
 pub fn save_current_world_resources(

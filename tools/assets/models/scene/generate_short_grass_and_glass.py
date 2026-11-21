@@ -34,7 +34,12 @@ from mathutils import Vector
 
 
 def write_meta(
-    path: Path, block_id: str, connectable: list[bool], *, collision: bool = True
+    path: Path,
+    block_id: str,
+    connectable: list[bool],
+    *,
+    collision: bool = True,
+    casts_shadow: bool = True,
 ) -> None:
     """写 scene_block meta.json。"""
     meta = {
@@ -43,6 +48,8 @@ def write_meta(
         "collision": collision,
         "connectable": connectable,
     }
+    if not casts_shadow:
+        meta["casts_shadow"] = False
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {path}", file=sys.stderr)
@@ -228,7 +235,7 @@ def export_glass() -> None:
     out = ROOT / "glass"
     out.mkdir(parents=True, exist_ok=True)
     export_glb(out / "model.glb")
-    write_meta(out / "meta.json", "glass", [True] * 6, collision=True)
+    write_meta(out / "meta.json", "glass", [True] * 6, collision=True, casts_shadow=False)
 
 
 def main() -> None:

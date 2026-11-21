@@ -35,9 +35,15 @@ pub fn save_puzzle_as(
     name: &str,
     hotbar: &SavedHotbar,
     player: Option<PlayerSave>,
+    solution_hotbar: Option<SavedHotbar>,
+    factory_filter: Option<&FactoryBlockFilter>,
 ) -> Option<SaveSlot> {
     let slot = allocate_puzzle_slot(name)?;
     let mut save = SaveFile::puzzle(capture_puzzle_layer(world, hotbar), player);
+    save.meta.solution_hotbar = solution_hotbar;
+    if let Some(filter) = factory_filter {
+        save.meta.factory_block_filter = Some(filter.clone());
+    }
     save.meta.name = Some(name.trim().to_string());
     write_save(&slot, save).then_some(slot)
 }
@@ -269,11 +275,13 @@ fn load_template_bytes(file: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// 保存方案的建造布局，并在本轮达标时一并记录通关。
 pub fn save_solution(
     world: &WorldBlocks,
     slot: &SaveSlot,
     hotbar: &SavedHotbar,
     player: Option<PlayerSave>,
+    completed: bool,
 ) -> bool {
     let Some(solution) = slot.solution.as_deref() else {
         return false;
@@ -281,16 +289,15 @@ pub fn save_solution(
     if solution.is_empty() {
         return false;
     }
-    write_save(
-        slot,
-        SaveFile::solution(
-            &slot.puzzle,
-            capture_factory_blocks(world),
-            capture_wire_face_panels(world),
-            hotbar,
-            player,
-        ),
-    )
+    let mut save = SaveFile::solution(
+        &slot.puzzle,
+        capture_factory_blocks(world),
+        capture_wire_face_panels(world),
+        hotbar,
+        player,
+    );
+    save.meta.completed = completed;
+    write_save(slot, save)
 }
 
 /// 暂停菜单“存档设置”使用的可编辑配置快照。
@@ -299,8 +306,8 @@ pub struct SaveSettingsData {
     pub light_direction: Option<Vec3>,
     pub light_intensity: f32,
     pub sky_preset: Option<SkyPreset>,
-    pub render_style: RenderStyle,
     pub solution_spawn: Option<PlayerSave>,
+    pub solution_hotbar: Option<SavedHotbar>,
     pub factory_block_filter: FactoryBlockFilter,
 }
 
@@ -311,8 +318,8 @@ impl Default for SaveSettingsData {
             light_direction: lighting.direction,
             light_intensity: lighting.illuminance,
             sky_preset: lighting.sky_preset,
-            render_style: lighting.render_style,
             solution_spawn: None,
+            solution_hotbar: None,
             factory_block_filter: FactoryBlockFilter::default(),
         }
     }
@@ -340,8 +347,8 @@ pub fn read_save_settings(slot: &SaveSlot) -> Option<SaveSettingsData> {
         light_direction: lighting.direction,
         light_intensity: lighting.illuminance,
         sky_preset: lighting.sky_preset,
-        render_style: lighting.render_style,
         solution_spawn: settings_save.meta.solution_spawn,
+        solution_hotbar: settings_save.meta.solution_hotbar,
         factory_block_filter: settings_save.meta.factory_block_filter.unwrap_or_default(),
     })
 }
@@ -358,10 +365,10 @@ pub fn write_save_settings(slot: &SaveSlot, settings: &SaveSettingsData) -> bool
     sun.direction = settings.light_direction.map(|value| value.to_array());
     sun.illuminance = Some(settings.light_intensity.max(0.0));
     sun.sky_preset = settings.sky_preset;
-    sun.render_style = Some(settings.render_style);
     save.meta.sun = Some(sun);
     if save.meta.kind == SaveMetaKind::Puzzle {
         save.meta.solution_spawn = settings.solution_spawn.clone();
+        save.meta.solution_hotbar = settings.solution_hotbar;
         save.meta.factory_block_filter = Some(settings.factory_block_filter.clone());
     }
     save.meta.updated_at = Some(unix_now_secs());

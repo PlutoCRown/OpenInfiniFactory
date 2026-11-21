@@ -11,7 +11,10 @@ pub struct SceneBlockMetaFile {
     pub _schema: Option<String>,
     pub id: String,
     pub(crate) connected_texture: Option<ConnectedTextureConfig>,
-    #[serde(default = "default_collision")]
+    /// 该场景方块是否向其他物体投下阴影。
+    #[serde(default = "default_true")]
+    pub casts_shadow: bool,
+    #[serde(default = "default_true")]
     pub collision: bool,
     #[serde(default = "default_connectable")]
     pub connectable: [bool; 6],
@@ -20,7 +23,8 @@ pub struct SceneBlockMetaFile {
     pub directional: bool,
 }
 
-fn default_collision() -> bool {
+/// 普通场景块默认参与投影与碰撞。
+fn default_true() -> bool {
     true
 }
 

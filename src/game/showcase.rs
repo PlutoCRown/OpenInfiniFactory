@@ -12,7 +12,9 @@ use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
 use serde::Deserialize;
 
-use crate::game::cameras::{MENU_CLEAR, WorldViewCamera, new_gameplay_view_image};
+use crate::game::cameras::{
+    MENU_CLEAR, WorldViewCamera, gameplay_color_grading, new_gameplay_view_image,
+};
 use crate::game::schedule::GameSet;
 use crate::game::session::SessionBusy;
 use crate::game::simulation::markers::refresh_static_generated_markers;
@@ -24,10 +26,9 @@ use crate::game::ui::core::host::UiRootEntity;
 use crate::game::ui::{LocalizedText, UiNavigation};
 use crate::game::world::animation::AnimationTiming;
 use crate::game::world::rendering::{
-    BlockEntity, GoalGhostMaterial, PortalFlashQueue, PortalMaterial, RenderStyleProfile,
-    SceneChunkMeshes, SceneEffect, ShadowProxyMaterial, WorldRenderAssets,
-    create_world_render_assets, despawn_world, environment_map_light, gameplay_ambient_light,
-    rebuild_world_with_runtime_animations,
+    BlockEntity, GoalGhostMaterial, PortalFlashQueue, PortalMaterial, SceneChunkMeshes,
+    SceneEffect, ShadowProxyMaterial, WorldRenderAssets, create_world_render_assets, despawn_world,
+    environment_map_light, gameplay_ambient_light, rebuild_world_with_runtime_animations,
 };
 use crate::scene::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
 use crate::shared::config::GameConfig;
@@ -430,7 +431,7 @@ fn setup_start_menu_showcase(
         Msaa::Off,
         Tonemapping::TonyMcMapface,
         DebandDither::Enabled,
-        RenderStyleProfile::resolve(studio_lighting.render_style).grading,
+        gameplay_color_grading(),
         environment_map_light(&mut assets.images, &studio_lighting),
         gameplay_ambient_light(&studio_lighting),
         StartMenuShowcaseCamera,

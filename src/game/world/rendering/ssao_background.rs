@@ -60,15 +60,26 @@ mod tests {
     /// 安装一次背景分支后，正深度几何代码与导入信息保持原样。
     #[test]
     fn ssao_patch_preserves_geometry_source_and_imports() {
-        let source = format!(
-            "import bevy_render::view::View;\nfn ssao() {{\n    var pixel_depth = calculate_neighboring_depth_differences(pixel_coordinates);\n{DEPTH_BIAS_NEEDLE}\n    let pixel_position = reconstruct_view_space_position(pixel_depth, uv);\n}}\n"
-        );
-        let shader = Shader::from_wesl(source.clone(), "embedded://bevy_pbr/ssao/ssao.wesl");
+        use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy::pbr::ScreenSpaceAmbientOcclusionPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_asset_loader::<bevy::shader::ShaderLoader>()
+            .add_plugins(ScreenSpaceAmbientOcclusionPlugin)
+            .add_systems(Update, patch_ssao_background);
+        let path = "bevy_pbr/ssao/ssao.wesl";
+        let asset = app
+            .world()
+            .resource::<EmbeddedAssetRegistry>()
+            .remove_asset(std::path::Path::new(path))
+            .expect("缺少引擎实际使用的 SSAO 着色器");
+        let source = std::str::from_utf8(asset.value()).unwrap();
+        let shader = Shader::from_wesl(source.to_owned(), format!("embedded://{path}"));
         let import_path = shader.import_path.clone();
         let imports = shader.imports.clone();
-        let mut app = App::new();
-        app.init_resource::<Assets<Shader>>()
-            .add_systems(Update, patch_ssao_background);
         let handle = app.world_mut().resource_mut::<Assets<Shader>>().add(shader);
         app.update();
         app.update();

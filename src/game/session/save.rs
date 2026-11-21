@@ -137,6 +137,7 @@ pub fn on_save_cover_captured(
 
 pub fn handle_save_world_as_new_puzzle(
     mut requests: MessageReader<SaveWorldAsNewPuzzle>,
+    mut commands: Commands,
     world: Res<WorldBlocks>,
     inventory: Res<InventoryItems>,
     player: Query<(&FlyCamera, &Transform)>,
@@ -155,6 +156,8 @@ pub fn handle_save_world_as_new_puzzle(
             &request.name,
             &inventory.to_saved_hotbar(),
             player_save,
+            solution_state.solution_hotbar,
+            solution_state.factory_block_filter.as_ref(),
         ) {
             save_state.current = Some(slot);
             save_state.current_kind = Some(SaveKind::Puzzle);
@@ -162,6 +165,11 @@ pub fn handle_save_world_as_new_puzzle(
             solution_state.puzzle_id = None;
             solution_state.puzzle_snapshot = None;
             save_state.refresh();
+            if request.return_to_levels {
+                commands.queue(|world: &mut World| {
+                    super::exit_to_level_list_in_world(world, false, false)
+                });
+            }
         }
     }
 }
@@ -186,6 +194,8 @@ pub fn handle_export_as_puzzle(
             &request.name,
             &inventory.to_saved_hotbar(),
             player_save,
+            None,
+            None,
         )
         .is_some()
         {

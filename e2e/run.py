@@ -65,7 +65,12 @@ def assert_subset(actual, expected, context):
             if key not in actual:
                 raise AssertionError(f"{context}: missing field {key}")
             assert_subset(actual[key], value, f"{context}.{key}")
-    elif actual != expected:
+    elif isinstance(expected, list):
+        if not isinstance(actual, list) or actual != expected:
+            raise AssertionError(f"{context}: expected array {expected!r}, got {actual!r}")
+        for index, (item, wanted) in enumerate(zip(actual, expected)):
+            assert_subset(item, wanted, f"{context}[{index}]")
+    elif isinstance(actual, bool) != isinstance(expected, bool) or actual != expected:
         raise AssertionError(f"{context}: expected {expected!r}, got {actual!r}")
 
 

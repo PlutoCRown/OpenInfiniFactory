@@ -7,12 +7,12 @@ use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
-use bevy::render::view::{DebandDither, Tonemapping};
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, DebandDither, Tonemapping};
 use bevy::window::PrimaryWindow;
 
 use crate::game::player::controller::{EYE_HEIGHT, FlyCamera};
 use crate::game::world::rendering::{
-    GameplayScene, RenderStyleProfile, environment_map_light, gameplay_ambient_light, gameplay_ssao,
+    GameplayScene, environment_map_light, gameplay_ambient_light, gameplay_ssao,
 };
 use crate::shared::config::{ConfigGameplayRenderRate, GameConfig};
 use crate::shared::launch::LaunchOptions;
@@ -49,6 +49,17 @@ pub struct GameplayViewImage(pub Handle<Image>);
 
 pub const MENU_CLEAR: Color = Color::srgb(0.58, 0.68, 0.76);
 const INITIAL_PLAYER_EYE_Y: f32 = 1.0 + EYE_HEIGHT + 0.08 + 1.2;
+
+/// 游玩和橱窗相机共用的工业画面调色。
+pub(crate) fn gameplay_color_grading() -> ColorGrading {
+    ColorGrading {
+        global: ColorGradingGlobal {
+            post_saturation: 0.88,
+            ..default()
+        },
+        ..default()
+    }
+}
 
 /// 统一玩法泛光预设，空场景恢复首个网格时沿用完全相同的视觉参数。
 pub(crate) fn gameplay_bloom() -> Bloom {
@@ -118,7 +129,7 @@ pub fn spawn_player(
             Hdr,
             Msaa::Off,
             Tonemapping::TonyMcMapface,
-            RenderStyleProfile::resolve(lighting.render_style).grading,
+            gameplay_color_grading(),
             DebandDither::Enabled,
             ShadowFilteringMethod::Temporal,
         ))

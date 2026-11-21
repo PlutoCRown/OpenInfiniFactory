@@ -7,7 +7,6 @@ use crate::game::world::animation::{
 };
 use crate::game::world::render_assets::{FactoryPartHandles, FactoryVisual, WorldRenderAssets};
 use crate::game::world::rendering::BlockIconRenderEntity;
-use crate::game::world::rendering::shadow_proxy::uses_shadow_proxy;
 
 /// 生成方块模型零件（工厂 GLB）
 pub fn spawn_model_parts(
@@ -27,16 +26,18 @@ pub fn spawn_model_parts(
             parts,
             local_rotation,
         } => {
-            spawn_factory_static(
-                parent,
-                assets,
-                kind,
-                parts,
-                *local_rotation,
-                block_id,
-                icon_layer,
-                preview,
-            );
+            for part in parts {
+                spawn_factory_part(
+                    parent,
+                    assets,
+                    kind,
+                    part,
+                    Transform::from_rotation(*local_rotation),
+                    Some(block_id),
+                    icon_layer,
+                    preview,
+                );
+            }
         }
         FactoryVisual::Drill { body, head } => {
             spawn_factory_drill(parent, assets, body, head, icon_layer, preview);
@@ -56,71 +57,6 @@ pub fn spawn_model_parts(
         // 电线在 spawn 连通逻辑里按面生成
         FactoryVisual::Wire { .. } => {}
     }
-}
-
-/// 生成静态工厂 GLB 零件（可选额外局部旋转）
-fn spawn_factory_static(
-    parent: &mut ChildSpawnerCommands,
-    assets: &WorldRenderAssets,
-    kind: crate::game::blocks::BlockKind,
-    parts: &[FactoryPartHandles],
-    local_rotation: Quat,
-    block_id: crate::game::blocks::BlockId,
-    icon_layer: Option<&RenderLayers>,
-    preview: bool,
-) {
-    let world_proxy = icon_layer.is_none() && uses_shadow_proxy(kind);
-    if local_rotation == Quat::IDENTITY {
-        for part in parts {
-            spawn_factory_part(
-                parent,
-                assets,
-                kind,
-                part,
-                Transform::default(),
-                Some(block_id),
-                icon_layer,
-                preview,
-            );
-        }
-        if world_proxy {
-            // 传送带：整格立方体投影（预览与落地共用）
-            parent.spawn((
-                Mesh3d(assets.shadow_proxy_cube()),
-                MeshMaterial3d(assets.shadow_proxy_material.clone()),
-                Transform::default(),
-            ));
-        }
-        return;
-    }
-    let mut root = parent.spawn((
-        Transform::from_rotation(local_rotation),
-        Visibility::default(),
-    ));
-    if let Some(icon_layer) = icon_layer {
-        root.insert((icon_layer.clone(), BlockIconRenderEntity));
-    }
-    root.with_children(|parent| {
-        for part in parts {
-            spawn_factory_part(
-                parent,
-                assets,
-                kind,
-                part,
-                Transform::default(),
-                Some(block_id),
-                icon_layer,
-                preview,
-            );
-        }
-        if world_proxy {
-            parent.spawn((
-                Mesh3d(assets.shadow_proxy_cube()),
-                MeshMaterial3d(assets.shadow_proxy_material.clone()),
-                Transform::default(),
-            ));
-        }
-    });
 }
 
 /// 生成钻头 Body / Head；Head 挂持续旋转组件
@@ -168,7 +104,7 @@ fn spawn_factory_drill(
     });
 
     // 阴影代理：本体立方体 + 前进一格的低边数圆锥（不随钻头自旋，避免阴影抖）
-    if icon_layer.is_none() {
+    if !preview && icon_layer.is_none() {
         parent.spawn((
             Mesh3d(assets.shadow_proxy_cube()),
             MeshMaterial3d(assets.shadow_proxy_material.clone()),
@@ -292,6 +228,8 @@ fn spawn_factory_part(
     ));
     if let Some(icon_layer) = icon_layer {
         child.insert((icon_layer.clone(), BlockIconRenderEntity));
+    } else if kind.is_transparent() {
+        child.insert(crate::game::world::rendering::JoiningBlock { kind, preview });
     }
     // 滚刷滑臂、横轴与滚筒共享行程，工作圆柱与端面绕同一横轴旋转。
     if !preview && icon_layer.is_none() && kind == crate::game::blocks::BlockKind::Roller {
@@ -309,8 +247,8 @@ fn spawn_factory_part(
             }
         }
     }
-    // 有阴影代理的种类：可见高模不进阴影 cascade（含放置预览）
-    if icon_layer.is_none() && uses_shadow_proxy(kind) {
+    // 钻头在世界中由简化代理投影，可见零件跳过阴影通道。
+    if icon_layer.is_none() && kind == crate::game::blocks::BlockKind::Drill {
         child.insert(NotShadowCaster);
     }
     // 传送带皮带：模拟时滚动 UV（颜色+法线共用 uv_transform）

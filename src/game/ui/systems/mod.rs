@@ -1,3 +1,5 @@
+/// 准星命中方块时共用的悬浮名牌。
+pub(super) mod nametag;
 // UI 字体资源与字体应用系统。
 mod font;
 // 游戏内 HUD 显示系统。

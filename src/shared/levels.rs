@@ -2,6 +2,9 @@
 
 use std::collections::HashMap;
 
+/// 内置关卡在一轮模拟中通关所需的完整成品数，供通关判定与进度显示共用。
+pub(crate) const REQUIRED_PRODUCTS: u32 = 10;
+
 /// 一份随游戏分发的只读谜题及其稳定槽位。
 pub struct BuiltinLevel {
     pub id: &'static str,
@@ -65,7 +68,7 @@ pub fn description(puzzle: &str, language: crate::shared::i18n::Language) -> Opt
                 .filter_map(|hint| hint.as_str().map(str::to_string)),
         );
     }
-    Some(lines.join("\n\n"))
+    Some(lines.join("\n"))
 }
 
 /// 灌入官方谜题，更新版本时仅继承收藏和游玩时间，完整保留玩家方案。
@@ -245,9 +248,13 @@ mod tests {
             &serde_json::to_vec(&normalized).unwrap()
         ));
         // 游戏保存会将光照整数写成浮点数，比较应以标准存档类型为准。
-        normalized["sun"]["illuminance"] = json!(9500.0);
-        normalized["sun"]["skybox_brightness"] = json!(850.0);
-        normalized["ambient"]["brightness"] = json!(160.0);
+        for (group, field) in [
+            ("sun", "illuminance"),
+            ("sun", "skybox_brightness"),
+            ("ambient", "brightness"),
+        ] {
+            normalized[group][field] = json!(original[group][field].as_f64().unwrap());
+        }
         assert!(allows_meta_update(
             &previous,
             &serde_json::to_vec(&normalized).unwrap()
@@ -321,12 +328,14 @@ mod tests {
     #[test]
     fn bundled_levels_have_standard_puzzles_and_progressive_block_filters() {
         let taught_blocks = [
-            BlockKind::Conveyor,
-            BlockKind::Welder,
-            BlockKind::Detector,
-            BlockKind::Roller,
+            ("campaign-01-conveyor", BlockKind::Conveyor),
+            ("campaign-02-welder", BlockKind::Welder),
+            ("campaign-03-detector", BlockKind::Detector),
+            ("campaign-04-roller", BlockKind::Roller),
         ];
-        assert_eq!(LEVELS.len(), taught_blocks.len());
+        for (course, _) in taught_blocks {
+            assert!(is_builtin(course), "missing tutorial: {course}");
+        }
         let mut ids = std::collections::HashSet::new();
         for (index, level) in LEVELS.iter().enumerate() {
             assert!(ids.insert(level.id), "duplicate level id: {}", level.id);
@@ -355,18 +364,23 @@ mod tests {
             let english = description(level.id, Language::English).unwrap();
             assert!(chinese.starts_with(meta["level"]["objective"].as_str().unwrap()));
             assert!(english.starts_with(meta["level"]["objective_en"].as_str().unwrap()));
+            for description in [chinese, english] {
+                assert!(description.lines().all(|line| !line.trim().is_empty()));
+            }
             let filter: FactoryBlockFilter =
                 serde_json::from_value(meta["factory_block_filter"].clone()).unwrap();
             assert_eq!(filter.mode, FactoryBlockFilterMode::Whitelist);
-            assert!(filter.allows(taught_blocks[index]), "{}", level.id);
             assert!(!filter.kinds.is_empty());
             assert!(filter.kinds.iter().all(|kind| kind.is_factory()));
-            for later_block in &taught_blocks[index + 1..] {
-                assert!(
-                    !filter.allows(*later_block),
-                    "{} unlocks {later_block:?} too early",
-                    level.id
-                );
+            if let Some(course) = taught_blocks.iter().position(|(id, _)| *id == level.id) {
+                assert!(filter.allows(taught_blocks[course].1), "{}", level.id);
+                for &(_, later_block) in &taught_blocks[course + 1..] {
+                    assert!(
+                        !filter.allows(later_block),
+                        "{} unlocks {later_block:?} too early",
+                        level.id
+                    );
+                }
             }
             let blocks = save_format::decode_blocks(level.blocks)
                 .unwrap_or_else(|error| panic!("{} cannot decode: {error}", level.id));

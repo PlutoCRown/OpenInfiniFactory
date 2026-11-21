@@ -201,7 +201,7 @@ pub fn update_confirm_dialog_ui(
     for (button, mut node, children) in &mut action_buttons {
         let (visible, label) = match button {
             ConfirmButtonId::Confirm => (true, dialog.confirm_text.clone()),
-            ConfirmButtonId::Cancel => (true, dialog.cancel_text.clone()),
+            ConfirmButtonId::Cancel => (!dialog.cancel_text.is_empty(), dialog.cancel_text.clone()),
             ConfirmButtonId::Extra => dialog
                 .extra
                 .as_ref()

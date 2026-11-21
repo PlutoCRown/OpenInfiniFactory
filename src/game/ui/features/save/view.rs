@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 
 use crate::game::ui::access::i18n;
-use crate::shared::save::{SaveCollection, SaveKind, SaveState, format_relative_saved_at};
+use crate::shared::save::{SaveCollection, SaveKind, SaveState};
 
 use super::types::SaveListAction;
 
@@ -120,14 +120,23 @@ impl SaveListAction {
                 .find(|entry| entry.slot.solution.as_deref() == Some(storage.as_str())),
             _ => None,
         }?;
-        let Some(last_play_time) = entry.last_play_time else {
-            return Some("—".to_string());
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(last_play_time);
-        Some(format_relative_saved_at(last_play_time, now))
+        let last_played = entry.last_play_time.map(|last_play_time| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(last_play_time);
+            let minutes = now.saturating_sub(last_play_time) / 60;
+            let (value, key) = match minutes {
+                0..60 => (minutes, "save.ago.minutes"),
+                60..1440 => (minutes / 60, "save.ago.hours"),
+                _ => (minutes / 1440, "save.ago.days"),
+            };
+            i18n.fmt(key, &[("value", &value.to_string())])
+        });
+        if entry.kind == SaveKind::Solution {
+            return last_played;
+        }
+        Some(last_played.unwrap_or_else(|| "—".to_string()))
     }
 
     /// 在内置集合中将谜题显示为关卡，其余集合保留存档种类。
@@ -148,6 +157,12 @@ impl SaveListAction {
                 };
                 Some(i18n.t(kind_key))
             }
+            Self::SelectSolution(storage) => ctx
+                .save_state
+                .selected_puzzle_solutions()
+                .iter()
+                .find(|entry| entry.slot.solution.as_deref() == Some(storage) && entry.completed)
+                .map(|_| i18n.t("level.completed")),
             _ => None,
         }
     }
@@ -264,6 +279,7 @@ mod tests {
             updated_at: None,
             last_play_time: None,
             favorite: false,
+            completed: false,
         })
         .collect();
         state.select_puzzle(Some("level-test".into()));

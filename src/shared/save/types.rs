@@ -154,6 +154,20 @@ pub struct SaveState {
 }
 
 impl SaveState {
+    /// 在同一谜题中选取第一个尚未使用的本地化方案名。
+    pub fn default_solution_name(&self, puzzle: &str, label: &str) -> String {
+        let names: std::collections::HashSet<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == SaveKind::Solution && entry.slot.puzzle == puzzle)
+            .map(|entry| entry.name.as_str())
+            .collect();
+        (1..)
+            .map(|number| format!("{label} {number}"))
+            .find(|name| !names.contains(name.as_str()))
+            .unwrap()
+    }
+
     /// 切换列表集合并清理旧选择，关卡模式默认选中第一关。
     pub fn set_collection(&mut self, collection: SaveCollection) {
         self.collection = collection;
@@ -265,6 +279,8 @@ pub struct SaveEntry {
     pub last_play_time: Option<u64>,
     /// 是否收藏
     pub favorite: bool,
+    /// 该方案是否曾在关卡中完成验收目标。
+    pub completed: bool,
 }
 
 impl SaveEntry {
@@ -338,6 +354,9 @@ struct SaveMeta {
     /// 是否收藏
     #[serde(default)]
     favorite: bool,
+    /// 记录方案的通关状态，普通保存保留已取得的结果。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    completed: bool,
     #[serde(default)]
     puzzle_id: Option<String>,
     #[serde(default)]
@@ -347,6 +366,9 @@ struct SaveMeta {
     /// 编辑 Puzzle 时配置的 Solution 玩家出生点。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     solution_spawn: Option<PlayerSave>,
+    /// 新方案的初始快捷栏，与作者编辑用的快捷栏分开保存。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solution_hotbar: Option<SavedHotbar>,
     /// 编辑 Puzzle 时配置的 Solution 工厂方块过滤规则。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     factory_block_filter: Option<FactoryBlockFilter>,
@@ -385,9 +407,6 @@ struct SunMeta {
     /// 显式选择的内置天空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sky_preset: Option<SkyPreset>,
-    /// 关卡使用的画面风格。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    render_style: Option<RenderStyle>,
 }
 
 /// 可按关卡选择的内置全天球背景。
@@ -411,15 +430,6 @@ struct AmbientMeta {
     brightness: Option<f32>,
 }
 
-/// 相机调色、环境光和远景雾共用的画面风格。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RenderStyle {
-    #[default]
-    Industrial,
-    Painterly,
-}
-
 /// 加载后解析好的谜题光照（缺省项已填默认值）
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct PuzzleLighting {
@@ -428,7 +438,6 @@ pub struct PuzzleLighting {
     pub color: Color,
     pub skybox_brightness: f32,
     pub sky_preset: Option<SkyPreset>,
-    pub render_style: RenderStyle,
     pub ambient_color: Color,
     pub ambient_brightness: f32,
 }
@@ -441,7 +450,6 @@ impl Default for PuzzleLighting {
             color: Color::srgb(1.0, 0.96, 0.88),
             skybox_brightness: 500.0,
             sky_preset: None,
-            render_style: RenderStyle::Industrial,
             ambient_color: Color::srgb(0.90, 0.94, 1.0),
             ambient_brightness: 260.0,
         }
@@ -471,6 +479,7 @@ pub struct LoadedSave {
     pub hotbar: Option<SavedHotbar>,
     pub player: Option<PlayerSave>,
     pub solution_spawn: Option<PlayerSave>,
+    pub solution_hotbar: Option<SavedHotbar>,
     pub factory_block_filter: Option<FactoryBlockFilter>,
     /// 谜题光照（来自 puzzle meta；solution 读所属 puzzle）
     pub lighting: PuzzleLighting,

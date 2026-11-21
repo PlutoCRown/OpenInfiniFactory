@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 
 use crate::game::session::{
-    exit_to_main_menu_in_world, puzzle_save_needs_confirm, reset_solution_in_world,
+    exit_to_level_list_in_world, puzzle_save_needs_confirm, reset_solution_in_world,
     switch_to_edit_mode_in_world,
 };
 use crate::game::ui::access::i18n;
@@ -21,10 +21,11 @@ pub fn reset_solution_spec() -> ConfirmProps {
     }
 }
 
-pub fn return_to_main_spec() -> ConfirmProps {
+/// 询问返回关卡列表前如何处理尚未保存的修改。
+pub fn return_to_level_list_spec() -> ConfirmProps {
     ConfirmProps {
         title: i18n.t("confirm.title"),
-        message: i18n.t("confirm.return_to_main"),
+        message: i18n.t("confirm.return_to_level_list"),
         confirm_text: i18n.t("button.save_and_back"),
         cancel_text: i18n.t("button.cancel"),
         extra: Some(ConfirmExtraButton {
@@ -54,17 +55,18 @@ pub fn on_reset_solution(result: ConfirmResult, world: &mut World) {
     }
 }
 
-pub fn on_return_to_main(result: ConfirmResult, world: &mut World) {
+/// 按确认选择保存或放弃修改，再返回关卡列表。
+pub fn on_return_to_level_list(result: ConfirmResult, world: &mut World) {
     let _ui_scope = crate::game::ui::access::enter_ui_world(world);
     match result {
         ConfirmResult::Confirmed => {
             if puzzle_save_needs_confirm(world.resource::<SaveState>()) {
                 open_save_puzzle_confirm_before_exit(&mut world.commands());
             } else {
-                exit_to_main_menu_in_world(world, true, false);
+                exit_to_level_list_in_world(world, true, false);
             }
         }
-        ConfirmResult::Extra(EXTRA_DISCARD) => exit_to_main_menu_in_world(world, false, false),
+        ConfirmResult::Extra(EXTRA_DISCARD) => exit_to_level_list_in_world(world, false, false),
         ConfirmResult::Cancelled | ConfirmResult::Extra(_) => {}
     }
 }

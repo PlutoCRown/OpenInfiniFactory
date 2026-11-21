@@ -1,7 +1,8 @@
 //! 验收器面板的离屏预览、轨道相机与面拾取。
 
 use bevy::camera::{RenderTarget, ScalingMode, visibility::RenderLayers};
-use bevy::light::AmbientLight;
+use bevy::light::{AmbientLight, NotShadowCaster};
+use bevy::picking::hover::HoverMap;
 use bevy::picking::{
     pointer::{PointerButton, PointerId},
     prelude::{PointerClick, PointerDrag, PointerPress},
@@ -11,7 +12,6 @@ use bevy::prelude::*;
 use crate::game::block_editing::OpenBlockPanelDropdown;
 use crate::game::cameras::{GameplayCamera, new_gameplay_view_image};
 use crate::game::state::UiPanelId;
-use crate::game::ui::components::{ui_logical_bounds, window_to_ui};
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::world::{
     grid::{GoalSettings, WorldBlocks, grid_to_world},
@@ -72,6 +72,14 @@ impl GoalPreview {
             4.0 * Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch),
         )
         .looking_at(Vec3::ZERO, Vec3::Y)
+    }
+
+    /// UI 拾取以图像中心为原点，悬停和点击共用同一条正交射线与可编辑性判断。
+    fn editable_face_at(&self, world: &WorldBlocks, hit: Option<Vec3>) -> Option<(u8, Vec2)> {
+        let uv = hit?.truncate() + Vec2::splat(0.5);
+        let index = pick_face(self.camera_transform(), uv)? as u8;
+        attachment_editable(world, self.pos, &world.goal_settings(self.pos), index)
+            .then_some((index, uv))
     }
 }
 
@@ -182,6 +190,22 @@ pub(super) fn sync_preview(
             layer.clone(),
             ChildOf(root),
         ));
+        commands.spawn((
+            GoalHoverFace,
+            Mesh3d(assets.face_mark_mesh(IVec3::Y)),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgba(0.34, 0.85, 1.0, 0.36),
+                alpha_mode: AlphaMode::Blend,
+                depth_bias: crate::game::world::rendering::depth_bias::OVERLAY,
+                unlit: true,
+                ..default()
+            })),
+            Visibility::Hidden,
+            NotShadowCaster,
+            Pickable::IGNORE,
+            layer.clone(),
+            ChildOf(root),
+        ));
         preview.root = Some(root);
         preview.camera = Some(camera);
     }
@@ -260,6 +284,44 @@ pub(super) fn sync_preview(
         } else if node.display != Display::None {
             node.display = Display::None;
         }
+    }
+}
+
+/// 在离屏模型上复用一个面片，提示当前鼠标指向的可编辑面。
+#[derive(Component)]
+pub(super) struct GoalHoverFace;
+
+/// 根据 UI 拾取结果移动高亮，浮层、拖动及禁用面均不显示。
+pub(super) fn sync_hover_face(
+    preview: Res<GoalPreview>,
+    world: Res<WorldBlocks>,
+    navigation: Res<UiNavigation>,
+    hover: Res<HoverMap>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut highlights: Query<(&mut Transform, &mut Visibility), With<GoalHoverFace>>,
+) {
+    let Ok((mut transform, mut visibility)) = highlights.single_mut() else {
+        return;
+    };
+    let face = (|| {
+        let view = preview.view?;
+        if navigation.modal().is_some()
+            || (preview.dragged == Some(PointerId::Mouse) && buttons.pressed(MouseButton::Left))
+        {
+            return None;
+        }
+        let hit = hover.get(&PointerId::Mouse)?.get(&view)?;
+        preview.editable_face_at(&world, hit.position)
+    })();
+    if let Some((index, _)) = face {
+        let normal = FACES[index as usize].as_vec3();
+        transform.set_if_neq(
+            Transform::from_translation(normal * 0.503)
+                .with_rotation(Quat::from_rotation_arc(Vec3::Y, normal)),
+        );
+        visibility.set_if_neq(Visibility::Inherited);
+    } else {
+        visibility.set_if_neq(Visibility::Hidden);
     }
 }
 
@@ -413,8 +475,7 @@ pub(super) fn preview_clicked(
     mut event: On<PointerClick>,
     navigation: Res<UiNavigation>,
     world: Res<WorldBlocks>,
-    views: Query<(&ComputedNode, &UiGlobalTransform), With<GoalPreviewImage>>,
-    scale: Res<UiScale>,
+    views: Query<&ComputedNode, With<GoalPreviewImage>>,
     mut preview: ResMut<GoalPreview>,
     mut dropdown: ResMut<OpenBlockPanelDropdown>,
 ) {
@@ -426,7 +487,7 @@ pub(super) fn preview_clicked(
     {
         return;
     }
-    let Ok((node, transform)) = views.get(event.entity) else {
+    let Ok(node) = views.get(event.entity) else {
         return;
     };
     event.propagate(false);
@@ -434,27 +495,9 @@ pub(super) fn preview_clicked(
         return;
     }
     dropdown.close();
-    preview.face = None;
-    let bounds = ui_logical_bounds(node, transform);
-    let cursor = window_to_ui(event.pointer.position, &scale);
-    let local = cursor - bounds.min;
-    let size = bounds.size();
-    if size.min_element() <= 0.0 || !bounds.contains(cursor) {
-        return;
-    }
-    let Some(index) =
-        pick_face(preview.camera_transform(), local / size).filter(|&index| index < 4)
-    else {
-        return;
-    };
-    if attachment_editable(
-        &world,
-        preview.pos,
-        &world.goal_settings(preview.pos),
-        index as u8,
-    ) {
-        preview.face = Some((index as u8, local));
-    }
+    preview.face = preview
+        .editable_face_at(&world, event.hit.position)
+        .map(|(face, uv)| (face, uv * node.size() * node.inverse_scale_factor()));
 }
 
 pub(super) const PREVIEW_ASPECT: f32 = WIDTH as f32 / HEIGHT as f32;
@@ -494,6 +537,63 @@ mod tests {
             pick_face(above.camera_transform(), Vec2::splat(0.5)),
             Some(4)
         );
+    }
+
+    /// 鼠标悬停只高亮可点击的侧面，转到顶面、移出预览或侧面变成内部时立即隐藏。
+    #[test]
+    fn hover_marks_only_editable_faces() {
+        use crate::game::blocks::{BlockData, BlockKind};
+        use crate::game::world::direction::Facing;
+        use bevy::picking::backend::HitData;
+        let mut app = App::new();
+        let view = app.world_mut().spawn_empty().id();
+        let highlight = app
+            .world_mut()
+            .spawn((GoalHoverFace, Transform::IDENTITY, Visibility::Hidden))
+            .id();
+        app.insert_resource(GoalPreview {
+            view: Some(view),
+            ..default()
+        })
+        .init_resource::<WorldBlocks>()
+        .init_resource::<UiNavigation>()
+        .init_resource::<HoverMap>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_systems(Update, sync_hover_face);
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .entry(PointerId::Mouse)
+            .or_default()
+            .insert(view, HitData::new(view, 0.0, Some(Vec3::ZERO), None));
+        let visible =
+            |app: &App| *app.world().get::<Visibility>(highlight).unwrap() == Visibility::Inherited;
+        app.update();
+        assert!(visible(&app));
+        assert!(
+            app.world()
+                .get::<Transform>(highlight)
+                .unwrap()
+                .translation
+                .z
+                > 0.5
+        );
+        app.world_mut().resource_mut::<GoalPreview>().pitch = 1.35;
+        app.update();
+        assert!(!visible(&app));
+        app.world_mut().resource_mut::<GoalPreview>().pitch = 0.0;
+        app.world_mut()
+            .resource_mut::<WorldBlocks>()
+            .insert(IVec3::Z, BlockData::new(BlockKind::Goal, Facing::North));
+        app.update();
+        assert!(!visible(&app));
+        app.world_mut()
+            .resource_mut::<WorldBlocks>()
+            .remove_system(&IVec3::Z);
+        app.update();
+        assert!(visible(&app));
+        app.world_mut().resource_mut::<HoverMap>().clear();
+        app.update();
+        assert!(!visible(&app));
     }
 
     /// 只有实际相邻的验收器会把共用面标成内部。

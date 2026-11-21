@@ -115,7 +115,17 @@ fn commit_save_current_world(
                     ),
                 );
             }
-            save_solution(world, &slot, &inventory.to_saved_hotbar(), player)
+            let completed = solution_state
+                .completed_run
+                .as_ref()
+                .is_some_and(|run| run.matches(simulation.epoch()));
+            save_solution(
+                world,
+                &slot,
+                &inventory.to_saved_hotbar(),
+                player,
+                completed,
+            )
         }
     };
     if saved {
@@ -211,6 +221,7 @@ pub fn load_world_into_session(
 
     session.simulation.reset();
     session.placement.selection.clear();
+    session.placement.copied_machine = None;
     session.placement.edit_gesture = None;
     session.carried.clear();
 
@@ -218,18 +229,18 @@ pub fn load_world_into_session(
         WorldEntryMode::EditPuzzle => BuilderMode::Edit,
         WorldEntryMode::PlaySolution | WorldEntryMode::Free => BuilderMode::Play,
     };
-    *session.inventory = InventoryItems::for_entry_with_filter(
-        entry,
-        *session.builder_mode,
-        loaded.factory_block_filter.as_ref(),
-    );
-    if let Some(hotbar) = loaded.hotbar {
-        if entry == WorldEntryMode::PlaySolution {
-            session.inventory.apply_saved_solution_hotbar(hotbar);
-        } else {
-            session.inventory.apply_saved_hotbar(hotbar);
+    *session.inventory = if entry == WorldEntryMode::PlaySolution {
+        InventoryItems::for_solution(
+            loaded.factory_block_filter.as_ref(),
+            loaded.hotbar.or(loaded.solution_hotbar),
+        )
+    } else {
+        let mut inventory = InventoryItems::for_entry(entry, *session.builder_mode);
+        if let Some(hotbar) = loaded.hotbar {
+            inventory.apply_saved_hotbar(hotbar);
         }
-    }
+        inventory
+    };
     session.placement.selected = 0;
 
     session.save_state.current = Some(slot.clone());
@@ -245,6 +256,7 @@ pub fn load_world_into_session(
     *session.free_inventory_tab = FreeInventoryTab::default();
     session.solution_state.puzzle_id = loaded.puzzle_id;
     session.solution_state.solution_spawn = loaded.solution_spawn;
+    session.solution_state.solution_hotbar = loaded.solution_hotbar;
     session.solution_state.factory_block_filter = loaded.factory_block_filter;
     session.solution_state.puzzle_snapshot = match entry {
         WorldEntryMode::EditPuzzle | WorldEntryMode::Free => None,
@@ -268,6 +280,7 @@ pub fn load_world_into_session(
 pub fn clear_loaded_world(playing: &mut PlayingWorldParams, session: &mut SessionStateParams) {
     session.simulation.reset();
     session.placement.selection.clear();
+    session.placement.copied_machine = None;
     session.placement.edit_gesture = None;
     playing.world.clear();
     session.save_state.current = None;
@@ -279,6 +292,7 @@ pub fn clear_loaded_world(playing: &mut PlayingWorldParams, session: &mut Sessio
     session.solution_state.puzzle_snapshot = None;
     session.solution_state.puzzle_id = None;
     session.solution_state.solution_spawn = None;
+    session.solution_state.solution_hotbar = None;
     session.solution_state.factory_block_filter = None;
     session.solution_state.dirty = false;
     session.solution_state.entry = WorldEntryMode::EditPuzzle;

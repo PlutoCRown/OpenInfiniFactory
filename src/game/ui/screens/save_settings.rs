@@ -12,8 +12,10 @@ use crate::game::ui::components::{
     slider_knob, spawn_panel, text, text_button,
 };
 use crate::game::ui::features::save_settings::types::SaveSettingsAction;
-use crate::game::ui::types::UiPanelBinding;
-use crate::shared::save::{PlayerSave, RenderStyle, SaveSettingsData, SkyPreset};
+use crate::game::ui::types::{
+    HOTBAR_SLOTS, HoverTooltip, InventoryItem, InventoryItems, UiPanelBinding,
+};
+use crate::shared::save::{PlayerSave, SaveSettingsData, SkyPreset};
 
 /// 光照滑条上限，覆盖室内到晴天直射日光的常用范围。
 pub const MAX_LIGHT_INTENSITY: f32 = 100_000.0;
@@ -44,7 +46,6 @@ pub struct SaveSettingsSkyboxPreview;
 /// 由草稿状态同步的短文案。
 #[derive(Component, Clone, Copy)]
 pub enum SaveSettingsValueText {
-    RenderStyle,
     LightIntensity,
     FilterMode,
     FilterHint,
@@ -66,11 +67,14 @@ pub enum SaveSettingsNumberField {
     SpawnPitch,
 }
 
-/// 方块原始图标，不在图片上叠加任何选中装饰。
-#[derive(Component, Clone, Copy)]
-pub struct SaveSettingsBlockIcon(pub BlockKind);
+/// 设置页图标显示固定物品，或跟随草稿中指定的快捷栏槽位。
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum SaveSettingsItemIcon {
+    Item(InventoryItem),
+    Slot(usize),
+}
 
-/// 位于图标下方的选中标记，未选中时保留空白。
+/// 叠在方块图标中央的黑白名单标记。
 #[derive(Component, Clone, Copy)]
 pub struct SaveSettingsFilterMark(pub BlockKind);
 
@@ -114,32 +118,6 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                             text(i18n.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
                             Pickable::IGNORE,
                         ));
-                        section(content, "save_settings.render_style", |card| {
-                            card.spawn((
-                                text("", 11.0, HINT_COLOR),
-                                SaveSettingsValueText::RenderStyle,
-                                Pickable::IGNORE,
-                            ));
-                            card.spawn(Node {
-                                flex_wrap: FlexWrap::Wrap,
-                                column_gap: Val::Px(8.0),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                action_button(
-                                    row,
-                                    SaveSettingsAction::SetRenderStyle(RenderStyle::Industrial),
-                                    "save_settings.style_industrial",
-                                    None,
-                                );
-                                action_button(
-                                    row,
-                                    SaveSettingsAction::SetRenderStyle(RenderStyle::Painterly),
-                                    "save_settings.style_painterly",
-                                    None,
-                                );
-                            });
-                        });
                         section(content, "save_settings.sky_presets", |card| {
                             card.spawn((
                                 text(i18n.t("save_settings.sky_presets_hint"), 11.0, HINT_COLOR),
@@ -323,57 +301,58 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                                     SaveSettingsValueText::FilterHint,
                                     Pickable::IGNORE,
                                 ));
-                                card.spawn(Node {
-                                    width: Val::Percent(100.0),
-                                    flex_wrap: FlexWrap::Wrap,
-                                    column_gap: Val::Px(10.0),
-                                    row_gap: Val::Px(10.0),
-                                    ..default()
-                                })
-                                .with_children(|grid| {
+                                card.spawn(item_grid()).with_children(|grid| {
                                     for kind in
                                         all_blocks().into_iter().filter(|kind| kind.is_factory())
                                     {
-                                        grid.spawn((
-                                            Button,
-                                            bevy::picking::hover::Hovered::default(),
-                                            recessed_surface(
-                                                Node {
-                                                    width: Val::Px(default_button_size(54.0)),
-                                                    flex_direction: FlexDirection::Column,
-                                                    align_items: AlignItems::Center,
-                                                    padding: UiRect::all(Val::Px(4.0)),
-                                                    border: UiRect::all(Val::Px(1.0)),
-                                                    ..default()
-                                                },
-                                                Color::srgb(0.255, 0.251, 0.251),
-                                            ),
+                                        item_button(
+                                            grid,
                                             SaveSettingsAction::ToggleFactoryBlock(kind),
-                                        ))
-                                        .with_children(
-                                            |slot| {
-                                                slot.spawn((
-                                                    ImageNode::default(),
-                                                    SaveSettingsBlockIcon(kind),
-                                                    Pickable::IGNORE,
-                                                    Node {
-                                                        width: Val::Percent(100.0),
-                                                        aspect_ratio: Some(1.0),
-                                                        ..default()
-                                                    },
-                                                ));
-                                                slot.spawn((
-                                                    text("", 13.0, Color::WHITE),
-                                                    SaveSettingsFilterMark(kind),
-                                                    Pickable::IGNORE,
-                                                    Node {
-                                                        height: Val::Px(24.0),
-                                                        ..default()
-                                                    },
-                                                ));
-                                            },
+                                            SaveSettingsItemIcon::Item(InventoryItem::Block(kind)),
                                         );
                                     }
+                                });
+                            });
+                            section(content, "save_settings.solution_hotbar", |card| {
+                                card.spawn((
+                                    text(i18n.t("save_settings.hotbar_hint"), 11.0, HINT_COLOR),
+                                    Pickable::IGNORE,
+                                ));
+                                card.spawn(item_grid()).with_children(|row| {
+                                    for index in 0..HOTBAR_SLOTS {
+                                        item_button(
+                                            row,
+                                            SaveSettingsAction::SelectHotbarSlot(index),
+                                            SaveSettingsItemIcon::Slot(index),
+                                        );
+                                    }
+                                });
+                                card.spawn(item_grid()).with_children(|palette| {
+                                    for item in InventoryItems::for_solution(None, None)
+                                        .backpack
+                                        .into_iter()
+                                        .flatten()
+                                    {
+                                        item_button(
+                                            palette,
+                                            SaveSettingsAction::AssignHotbarItem(Some(item)),
+                                            SaveSettingsItemIcon::Item(item),
+                                        );
+                                    }
+                                });
+                                card.spawn(item_grid()).with_children(|row| {
+                                    action_button(
+                                        row,
+                                        SaveSettingsAction::AssignHotbarItem(None),
+                                        "save_settings.clear_slot",
+                                        None,
+                                    );
+                                    action_button(
+                                        row,
+                                        SaveSettingsAction::ResetHotbar,
+                                        "save_settings.reset_hotbar",
+                                        None,
+                                    );
                                 });
                             });
                         }
@@ -406,6 +385,86 @@ pub fn spawn_save_settings_panel(root: &mut ChildSpawnerCommands, view: &SaveSet
                 });
         },
     );
+}
+
+/// 在较窄的设置面板中让图标按行换行。
+fn item_grid() -> Node {
+    Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: Val::Px(6.0),
+        row_gap: Val::Px(6.0),
+        ..default()
+    }
+}
+
+/// 绘制可点击的物品格，把快捷键和过滤标记叠在物品上方。
+fn item_button(
+    parent: &mut ChildSpawnerCommands,
+    action: SaveSettingsAction,
+    icon: SaveSettingsItemIcon,
+) {
+    let size = Val::Px(default_button_size(50.0));
+    let mut button = parent.spawn((
+        Button,
+        bevy::picking::hover::Hovered::default(),
+        action,
+        recessed_surface(
+            Node {
+                width: size,
+                height: size,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Color::srgb(0.255, 0.251, 0.251),
+        ),
+    ));
+    if let SaveSettingsItemIcon::Item(item) = icon {
+        button.insert(HoverTooltip {
+            name_key: item.name_key(),
+            description_key: item.description_key(),
+        });
+    }
+    button.with_children(|slot| {
+        slot.spawn((
+            ImageNode::default(),
+            icon,
+            Pickable::IGNORE,
+            Node {
+                width: Val::Percent(90.0),
+                height: Val::Percent(90.0),
+                ..default()
+            },
+        ));
+        match action {
+            SaveSettingsAction::ToggleFactoryBlock(kind) => {
+                slot.spawn((
+                    text("", 24.0, Color::WHITE),
+                    SaveSettingsFilterMark(kind),
+                    ZIndex(1),
+                    Pickable::IGNORE,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        ..default()
+                    },
+                ));
+            }
+            SaveSettingsAction::SelectHotbarSlot(index) => {
+                slot.spawn((
+                    text((index + 1).to_string(), 10.0, Color::WHITE),
+                    ZIndex(1),
+                    Pickable::IGNORE,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: Val::Px(1.0),
+                        left: Val::Px(3.0),
+                        ..default()
+                    },
+                ));
+            }
+            _ => {}
+        }
+    });
 }
 
 /// 统一分区卡片的间距、背景和标题。

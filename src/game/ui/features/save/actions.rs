@@ -12,8 +12,8 @@ use crate::shared::save::{SaveKind, SaveSlot, SaveState, toggle_save_favorite};
 
 use super::confirm::open_delete_confirm;
 use super::prompt::{
-    open_new_free_prompt, open_new_puzzle_prompt, open_new_solution_prompt,
-    open_rename_puzzle_prompt, open_rename_solution_prompt,
+    open_new_free_prompt, open_new_puzzle_prompt, open_rename_puzzle_prompt,
+    open_rename_solution_prompt,
 };
 use super::types::SaveListAction;
 use super::view::selected_top_level_kind;
@@ -39,7 +39,8 @@ pub fn emit_save_list_actions(
     let Ok(action) = actions.get(click.entity).cloned() else {
         return;
     };
-    if !action.is_enabled(&save_state) {
+    if !action.is_enabled(&save_state) || (action == SaveListAction::NewSolution && click.count > 1)
+    {
         return;
     }
     click.propagate(false);
@@ -93,13 +94,11 @@ pub fn dispatch_save_list_actions(
             SaveListAction::NewPuzzle => open_new_puzzle_prompt(&mut commands),
             SaveListAction::NewFree => open_new_free_prompt(&mut commands),
             SaveListAction::NewSolution => {
-                if selected_top_level_kind(&save_state) != Some(SaveKind::Puzzle) {
-                    continue;
+                if let Some(puzzle) = save_state.selected_puzzle.clone() {
+                    commands.queue(move |world: &mut World| {
+                        crate::game::session::create_new_solution_in_world(world, puzzle);
+                    });
                 }
-                let Some(puzzle_name) = save_state.selected_puzzle.clone() else {
-                    continue;
-                };
-                open_new_solution_prompt(&mut commands, puzzle_name);
             }
             SaveListAction::Back => {
                 navigation.show_start_menu(StartMenuPage::Main);

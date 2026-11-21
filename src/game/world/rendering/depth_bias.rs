@@ -9,6 +9,10 @@
 pub const GOAL_GHOST: f32 = -1000.0;
 /// 谜题系统壳（生成器/验收器等满格立方体）：压过邻接工厂/材料共面，替代旧 1.05 放大
 pub const SYSTEM_SHELL: f32 = 500.0;
+/// 安卓上避免系统外壳与同格材料共面的显示缩放。
+#[cfg(target_os = "android")]
+pub const SYSTEM_SHELL_SCALE: f32 = 1.004;
+
 /// 传送门半透明立方体（满格 1×1×1，靠 bias 抗共面，勿再缩小 mesh）
 pub const PORTAL: f32 = 1000.0;
 

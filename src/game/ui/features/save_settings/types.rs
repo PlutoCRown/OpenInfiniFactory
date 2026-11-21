@@ -2,18 +2,21 @@ use bevy::prelude::*;
 use std::sync::{Arc, Mutex, mpsc::Receiver};
 
 use crate::game::blocks::BlockKind;
-use crate::shared::save::{RenderStyle, SaveSettingsData, SaveSlot, SkyPreset};
+use crate::game::ui::types::InventoryItem;
+use crate::shared::save::{SaveSettingsData, SaveSlot, SkyPreset};
 
 /// 存档设置表单的局部操作，只有 Save 会提交草稿。
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSettingsAction {
-    SetRenderStyle(RenderStyle),
     ApplySkyPreset(SkyPreset),
     SetSkyBackground(Option<SkyPreset>),
     CaptureLightDirection,
     CaptureSolutionSpawn,
     ToggleFactoryFilterMode,
     ToggleFactoryBlock(BlockKind),
+    SelectHotbarSlot(usize),
+    AssignHotbarItem(Option<InventoryItem>),
+    ResetHotbar,
     UploadSkybox,
     ClearSkybox,
     Save,
@@ -30,6 +33,7 @@ pub struct SaveSettingsUiState {
     pub skybox_bytes: Option<Arc<[u8]>>,
     pub skybox_dirty: bool,
     pub edit_mode: bool,
+    pub selected_hotbar_slot: usize,
     pub file_picker: Option<Mutex<Receiver<SkyboxSelection>>>,
     pub status: String,
     pub status_error: bool,

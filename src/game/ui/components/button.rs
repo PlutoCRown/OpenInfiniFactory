@@ -36,6 +36,7 @@ pub enum ButtonKind {
     #[default]
     Standard,
     Positive,
+    CompletedSolution,
     Destructive,
     List,
 }
@@ -235,6 +236,7 @@ pub fn update_button_styles(
         let recessed = disabled || pressed || skin.selected;
         let normal_background = match skin.kind {
             ButtonKind::Standard => BUTTON_BG,
+            ButtonKind::CompletedSolution => Color::srgb_u8(102, 174, 121),
             ButtonKind::Positive => Color::srgb_u8(94, 183, 99),
             ButtonKind::Destructive => Color::srgb_u8(254, 89, 90),
             ButtonKind::List => Color::srgb_u8(32, 30, 32),
@@ -245,6 +247,10 @@ pub fn update_button_styles(
                 disabled_border(),
                 Color::srgb(0.506, 0.506, 0.506),
             )
+        } else if skin.kind == ButtonKind::CompletedSolution && (pressed || skin.selected) {
+            (Color::srgb_u8(162, 225, 166), inset_border(), CONTROL_TEXT)
+        } else if skin.kind == ButtonKind::CompletedSolution && hovered.get() {
+            (Color::srgb_u8(136, 207, 150), raised_border(), CONTROL_TEXT)
         } else if skin.selected {
             (
                 if skin.tab {
@@ -328,7 +334,11 @@ pub fn update_button_styles(
         };
         if hovered.get() && !disabled && !skin.selected && !pressed {
             next_shadow.0.push(ShadowStyle {
-                color: Color::srgba(0.98, 0.71, 0.29, 0.42),
+                color: if skin.kind == ButtonKind::CompletedSolution {
+                    Color::srgba(0.5, 0.85, 0.56, 0.42)
+                } else {
+                    Color::srgba(0.98, 0.71, 0.29, 0.42)
+                },
                 x_offset: Val::ZERO,
                 y_offset: Val::ZERO,
                 spread_radius: Val::Px(0.5),

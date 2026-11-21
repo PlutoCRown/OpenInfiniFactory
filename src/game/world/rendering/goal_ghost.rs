@@ -99,7 +99,7 @@ pub(crate) fn goal_ghost_from_standard(
     let c = standard.base_color.to_linear();
     GoalGhostMaterial {
         uniform: GoalGhostUniform {
-            base_color: Vec4::new(c.red, c.green, c.blue, 0.42),
+            base_color: Vec4::new(c.red, c.green, c.blue, 0.84),
             // 柔和高光，避免过曝发白
             sweep_color: Vec4::new(0.22, 0.26, 0.30, 1.0),
             // x: 世界单位/秒；y: 约 2.2 格一道光；z: 光带半宽（相对周期）

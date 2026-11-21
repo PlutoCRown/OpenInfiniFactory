@@ -13,6 +13,7 @@ pub fn spawn_teleport_visual(
     assets: &WorldRenderAssets,
     pos: IVec3,
     icon_layer: Option<&RenderLayers>,
+    preview: bool,
 ) {
     let mut entity = parent.spawn((
         Mesh3d(assets.portal_cube_mesh()),
@@ -22,5 +23,10 @@ pub fn spawn_teleport_visual(
     ));
     if let Some(layer) = icon_layer {
         entity.insert((layer.clone(), BlockIconRenderEntity));
+    } else {
+        entity.insert(crate::game::world::rendering::JoiningBlock {
+            kind: crate::game::blocks::BlockKind::Teleport,
+            preview,
+        });
     }
 }

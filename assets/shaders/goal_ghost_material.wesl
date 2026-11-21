@@ -18,7 +18,7 @@ var base_color_sampler: sampler;
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let tex = textureSample(base_color_texture, base_color_sampler, in.uv);
-    var color = material.base_color * tex;
+    let color = material.base_color * tex;
 
     // 略向 X/Z 倾斜的扫光轴，相连验收器仍共享连续相位
     let axis = normalize(vec3<f32>(0.28, 1.0, 0.18));
@@ -28,9 +28,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let along = dot(in.world_position.xyz, axis);
     let phase = fract((along - globals.time * speed) / period);
     let dist = min(phase, 1.0 - phase);
-    let sweep = smoothstep(half, 0.0, dist);
+    let sweep = 1.0 - smoothstep(0.0, half, dist);
 
-    let lit = color.rgb + material.sweep_color.rgb * sweep;
-    let alpha = color.a * (0.92 + 0.08 * sweep);
-    return vec4<f32>(lit, alpha);
+    // 用轻微明暗区分各面；扫光随纹理增亮，保留深色材料的细节。
+    let light = normalize(vec3<f32>(0.38, 0.85, 0.36));
+    let shade = 0.83 + 0.17 * dot(normalize(in.world_normal), light);
+    let lit = color.rgb * (vec3<f32>(shade) + material.sweep_color.rgb * sweep);
+    return vec4<f32>(lit, color.a);
 }

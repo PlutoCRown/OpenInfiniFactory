@@ -258,7 +258,12 @@ pub fn register(app: &mut App) {
         .add_observer(preview::preview_pressed)
         .add_observer(preview::preview_dragged)
         .add_observer(preview::preview_clicked)
-        .add_systems(Update, preview::sync_preview.after(BlockPanelSystems))
+        .add_systems(
+            Update,
+            (preview::sync_preview, preview::sync_hover_face)
+                .chain()
+                .after(BlockPanelSystems),
+        )
         .add_systems(
             Update,
             (

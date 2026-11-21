@@ -153,7 +153,7 @@ fn open_save_list(
 }
 
 /// 关卡入口只展示内置谜题，玩家在各关创建和编辑自己的方案。
-fn open_level_list(
+pub(crate) fn open_level_list(
     mut navigation: ResMut<UiNavigation>,
     mut save_state: ResMut<SaveState>,
     mut solution_state: ResMut<SolutionState>,
@@ -300,7 +300,7 @@ mod tests {
                 crate::game::ui::screens::spawn_save_puzzle_row(root, "test_puzzle".into());
                 crate::game::ui::screens::spawn_save_solution_card(
                     root,
-                    Some("test_solution".into()),
+                    Some(("test_solution".into(), false)),
                 );
                 crate::game::ui::screens::spawn_save_solution_card(root, None);
                 for hooks in inventory::iter::<crate::game::blocks::panels::BlockPanelHooks> {

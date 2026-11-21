@@ -10,7 +10,7 @@
 
 场景块已走 chunk 合并；工厂块每格多个 `Mesh3d` 默认都进阴影。做法是：**高模只给主视角看，低模只负责投影**。
 
-当前已接入：`Conveyor` / `ReverseConveyor`（立方体）、`Drill`（立方体 + 8 边圆锥）。
+钻头使用立方体和 8 边圆锥投影。正向和反向传送带只接收动态阴影，凹槽明暗来自外壳的烘焙遮蔽和场景光照。
 
 ## 方案定案
 
@@ -20,7 +20,7 @@
 | 阴影代理 mesh | 粗几何；用 `ShadowProxyMaterial` |
 | `ShadowProxyMaterial` | 主视角 fragment `discard`（看不见）；`enable_shadows() = true`（阴影 pass 写深度） |
 | 图标 bake / icon 层 | **不**挂代理、不改高模阴影（`icon_layer.is_some()` 时跳过） |
-| 放置预览 | 与落地相同：高模不投阴影 + 挂代理 |
+| 放置预览 | 整棵预览模型退出阴影绘制，跳过代理生成 |
 
 未采用、且不要再试的路径：
 
@@ -31,7 +31,7 @@
 
 | 路径 | 作用 |
 |------|------|
-| [`shadow_proxy.rs`](../../src/game/world/rendering/shadow_proxy.rs) | `uses_shadow_proxy(kind)` 白名单 |
+| [`spawn.rs`](../../src/game/world/rendering/spawn.rs) | 将世界传送带和放置预览的各级网格标记为 `NotShadowCaster` |
 | [`shadow_proxy_material.rs`](../../src/game/world/rendering/shadow_proxy_material.rs) | `ShadowProxyMaterial` + Plugin |
 | [`assets/shaders/shadow_proxy_material.wgsl`](../../assets/shaders/shadow_proxy_material.wgsl) | 主视角 discard（Metal 需 `discard` 后仍有 `return`） |
 | [`model_spawn.rs`](../../src/game/blocks/model_spawn.rs) | 高模插 `NotShadowCaster`；spawn 代理子实体 |
@@ -56,10 +56,8 @@ flowchart TB
 
 ## 运行时行为摘要
 
-1. `spawn_factory_part`：若 `uses_shadow_proxy(kind)` 且非 icon 层 → 插入 `NotShadowCaster`。
-2. `spawn_factory_static` / `spawn_factory_drill`：同条件下再 spawn 代理：
-   - 传送带：`shadow_proxy_cube()`（1×1×1）
-   - 钻头：立方体 + 局部 `-Z` 前一格的 8 边圆锥（**不**挂在自旋的 Head 下，避免阴影抖）
+1. 世界传送带的网格统一带有 `NotShadowCaster`。每节省去一个代理实体及其级联阴影绘制，避免整格代理遮住真实侧槽。
+2. `spawn_factory_drill` 给已放置的钻头生成一个立方体和一个沿局部 `-Z` 的 8 边圆锥。代理挂在固定根节点上，钻头自旋时投影保持稳定。
 3. 材质：`enable_prepass = false`，`enable_shadows = true`；主 pass 用自定义 fragment discard。
 
 ## 后续：给新方块加代理
@@ -68,14 +66,11 @@ flowchart TB
 
 ### A. 整格立方体就够（多数静态工厂块）
 
-1. 在 [`shadow_proxy.rs`](../../src/game/world/rendering/shadow_proxy.rs) 的 `uses_shadow_proxy` 里加上该 `BlockKind`。
-2. 确认它走 `FactoryVisual::Static` → `spawn_factory_static`（已会自动挂立方体代理）。
-
-反向传送带与传送带同视觉，已一并列入白名单。
+在方块的模型生成入口将可见零件标记为 `NotShadowCaster`，并为已放置的模型生成一个立方体代理。代理的外形需要考虑模型表面的凹陷，以免造成自遮挡。
 
 ### B. 需要自定义粗几何（多格、伸出、细长等）
 
-1. 仍把 kind 加入 `uses_shadow_proxy`。
+1. 将可见零件标记为 `NotShadowCaster`。
 2. 在 [`WorldRenderAssets`](../../src/game/world/render_assets/mod.rs) 增加代理 mesh（或复用已有）。
 3. 在对应 spawn 路径（如 `spawn_factory_drill` / 将来的 pusher）里显式 spawn 代理子实体，使用：
 
@@ -97,15 +92,15 @@ flowchart TB
 ### 验收
 
 1. 设置里打开阴影。
-2. 放置预览：无高模细阴影，应有粗代理影（或至少不再投高模面）。
-3. 落地后：地面/邻块上能看到粗轮廓影；主视角看不到黑色代理盒。
+2. 拖动传送带或钻头的放置预览，确认地面只显示已放置方块的阴影。
+3. 已放置的钻头在地面投下粗轮廓影。已放置的传送带只接收周围物体的投影，侧面凹槽在远近视角下均可辨认。
 4. 对比：关阴影 vs 开阴影 + 代理，工厂密集存档的 Frame ms。
 
 ## 扩展优先级（建议）
 
 | 优先级 | 种类 | 建议代理 |
 |--------|------|----------|
-| 已做 | Conveyor / ReverseConveyor | 立方体 |
+| 已做 | Conveyor / ReverseConveyor | 仅接收阴影 |
 | 已做 | Drill | 立方体 + 圆锥 |
 | 高 | Wire / Pusher / Blocker / Detector | 立方体；伸出活塞可另挂头上小盒 |
 | 中 | Rotator / CounterRotator / Lifter 等 | 立方体通常够用 |

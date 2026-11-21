@@ -1,4 +1,6 @@
 mod actions;
+/// 管理通关弹窗、玩家保存和下一关导航。
+mod completion;
 mod confirm;
 /// 原生 GPU 回读实际主菜单和存档列表，用于表面层次与状态截图验收。
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -24,9 +26,14 @@ impl Plugin for SavePlugin {
         app.add_message::<crate::game::ui::core::host::UiAction<types::SaveListAction>>();
         app.insert_resource(SaveListRenderState::default())
             .add_observer(emit_save_list_actions)
+            .add_observer(completion::handle_completion_choice)
             .add_systems(
                 Update,
                 (
+                    (completion::check_level_completion, completion::sync_dialog)
+                        .chain()
+                        .run_if(in_state(crate::game::state::GameMode::Playing))
+                        .in_set(crate::game::schedule::GameSet::Presentation),
                     dispatch_save_list_actions.in_set(crate::game::schedule::GameSet::Menus),
                     (
                         update_save_list_rows,

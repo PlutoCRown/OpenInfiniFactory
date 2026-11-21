@@ -14,7 +14,7 @@ mod world_ops;
 pub use busy::{SessionBusy, SessionBusyCover};
 pub use dispatch::{
     create_new_free_in_world, create_new_puzzle_in_world, create_new_solution_in_world,
-    exit_to_main_menu, exit_to_main_menu_in_world, export_as_puzzle_in_world, load_world,
+    exit_to_level_list_in_world, exit_to_main_menu, export_as_puzzle_in_world, load_world,
     puzzle_save_needs_confirm, reset_solution_in_world, save_current_world,
     save_current_world_in_world, save_current_world_invalidate_in_world,
     save_current_world_invalidate_resources, save_current_world_resources,
@@ -47,9 +47,8 @@ use load::{
     handle_load_world, poll_pending_world_load, release_session_busy_after_playing,
 };
 use messages::{
-    CreateNewFree, CreateNewPuzzle, CreateNewSolution, ExitToMainMenu, ExportAsPuzzle,
-    ResetSolution, SaveCurrentWorld, SaveCurrentWorldInvalidateSolutions, SaveWorldAsNewPuzzle,
-    SwitchToEditMode,
+    CreateNewFree, CreateNewPuzzle, CreateNewSolution, ExitToMenu, ExportAsPuzzle, ResetSolution,
+    SaveCurrentWorld, SaveCurrentWorldInvalidateSolutions, SaveWorldAsNewPuzzle, SwitchToEditMode,
 };
 use navigation::{
     handle_exit_to_main_menu, process_deferred_main_menu_exit, release_session_busy_after_menu,
@@ -80,14 +79,17 @@ impl Plugin for SessionPlugin {
             .init_resource::<block_packs::ActiveBlockPacks>()
             .add_systems(
                 OnEnter(crate::game::state::GameMode::StartMenu),
-                block_packs::reset_block_packs,
+                (
+                    block_packs::reset_block_packs,
+                    navigation::open_requested_level_list,
+                ),
             )
             .init_resource::<PendingSave>()
             .add_message::<SaveCurrentWorld>()
             .add_message::<SaveCurrentWorldInvalidateSolutions>()
             .add_message::<SaveWorldAsNewPuzzle>()
             .add_message::<ExportAsPuzzle>()
-            .add_message::<ExitToMainMenu>()
+            .add_message::<ExitToMenu>()
             .add_message::<ResetSolution>()
             .add_message::<SwitchToEditMode>()
             .add_message::<BeginSolutionPlay>()

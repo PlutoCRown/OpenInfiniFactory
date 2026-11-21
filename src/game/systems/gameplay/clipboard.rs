@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use crate::game::block_editing::world_refresh::apply_block_settings_edit;
 use crate::game::local_player::ClipboardPlayerMut;
 use crate::game::session::EditableWorldParams;
-use crate::game::state::{BuilderMode, SolutionState};
+use crate::game::state::{BuilderMode, CopiedMachine, SolutionState};
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::ui::core::text_input::InlineTextEditState;
 use crate::game::ui::{AreaKind, InventoryItem};
@@ -18,6 +18,7 @@ pub use crate::game::local_player::{BlockSettingsClipboard, SelectionToolSwap};
 pub fn clipboard_input(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<GameConfig>,
+    time: Res<Time<Real>>,
     gate: GameplayPlayGate,
     inline_edit: Res<InlineTextEditState>,
     mut player: ClipboardPlayerMut,
@@ -74,6 +75,11 @@ pub fn clipboard_input(
             return;
         };
         player.clipboard.0 = Some(sanitize_clipboard_settings(settings));
+        player.placement.copied_machine = Some(CopiedMachine {
+            pos,
+            kind: block.kind,
+            copied_at: time.elapsed(),
+        });
         return;
     }
 

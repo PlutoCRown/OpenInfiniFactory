@@ -9,10 +9,12 @@ impl SaveFile {
                 updated_at: None,
                 last_play_time: None,
                 favorite: false,
+                completed: false,
                 puzzle_id: None,
                 hotbar: layer.hotbar,
                 player,
                 solution_spawn: None,
+                solution_hotbar: None,
                 factory_block_filter: Some(FactoryBlockFilter::default()),
                 sun: None,
                 ambient: None,
@@ -38,10 +40,12 @@ impl SaveFile {
                 updated_at: None,
                 last_play_time: None,
                 favorite: false,
+                completed: false,
                 puzzle_id: None,
                 hotbar: world.hotbar,
                 player,
                 solution_spawn: None,
+                solution_hotbar: None,
                 factory_block_filter: None,
                 sun: None,
                 ambient: None,
@@ -73,10 +77,12 @@ impl SaveFile {
                 updated_at: None,
                 last_play_time: None,
                 favorite: false,
+                completed: false,
                 puzzle_id: Some(puzzle_id.to_string()),
                 hotbar: Some(*hotbar),
                 player,
                 solution_spawn: None,
+                solution_hotbar: None,
                 factory_block_filter: None,
                 sun: None,
                 ambient: None,
@@ -137,6 +143,7 @@ impl SaveFile {
                     solution_spawn: puzzle_meta
                         .as_ref()
                         .and_then(|meta| meta.solution_spawn.clone()),
+                    solution_hotbar: puzzle_meta.as_ref().and_then(|meta| meta.solution_hotbar),
                     factory_block_filter: puzzle_meta
                         .as_ref()
                         .and_then(|meta| meta.factory_block_filter.clone()),
@@ -160,6 +167,7 @@ impl SaveFile {
                     hotbar,
                     player: self.meta.player,
                     solution_spawn: self.meta.solution_spawn,
+                    solution_hotbar: self.meta.solution_hotbar,
                     factory_block_filter: self.meta.factory_block_filter,
                     lighting,
                 })
@@ -178,6 +186,7 @@ impl SaveFile {
                     hotbar,
                     player: self.meta.player,
                     solution_spawn: None,
+                    solution_hotbar: None,
                     factory_block_filter: None,
                     lighting,
                 })
@@ -230,10 +239,12 @@ fn write_save(slot: &SaveSlot, mut save: SaveFile) -> bool {
         save.meta.ambient = existing.meta.ambient.clone();
         save.meta.sun_direction = existing.meta.sun_direction;
         save.meta.solution_spawn = existing.meta.solution_spawn.clone();
+        save.meta.solution_hotbar = existing.meta.solution_hotbar;
         save.meta.factory_block_filter = existing.meta.factory_block_filter.clone();
         save.meta.created_at = existing.meta.created_at.or(Some(now));
         save.meta.last_play_time = existing.meta.last_play_time;
         save.meta.favorite = existing.meta.favorite;
+        save.meta.completed |= existing.meta.completed;
         save.meta.extensions = existing.meta.extensions.clone();
     } else {
         save.meta.created_at = Some(now);
@@ -324,7 +335,6 @@ fn resolve_lighting(meta: &SaveMeta) -> PuzzleLighting {
     let mut lighting = PuzzleLighting::default();
     let sun = meta.sun.clone().unwrap_or_default();
     lighting.sky_preset = sun.sky_preset;
-    lighting.render_style = sun.render_style.unwrap_or_default();
     let direction = sun
         .direction
         .or(meta.sun_direction)
@@ -450,7 +460,7 @@ mod collection_tests {
             let mut count = 0;
             for entry in std::fs::read_dir(root.join(collection)).unwrap() {
                 let entry = entry.unwrap();
-                if !entry.path().join(META_FILE).is_file() {
+                if !entry.file_type().unwrap().is_dir() {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();

@@ -43,8 +43,10 @@ pub fn handle_begin_solution_play(
         );
         session.save_state.current = Some(SaveSlot::solution(&puzzle_id, &solution_name));
         session.save_state.current_kind = Some(SaveKind::Solution);
-        let filter = session.solution_state.factory_block_filter.clone();
-        session.inventory.begin_play_from_edit(filter.as_ref());
+        session.inventory.begin_play_from_edit(
+            session.solution_state.factory_block_filter.as_ref(),
+            session.solution_state.solution_hotbar,
+        );
         session.pending_player.0 = session.solution_state.solution_spawn.clone();
         *session.builder_mode = BuilderMode::Play;
         session.carried.clear();

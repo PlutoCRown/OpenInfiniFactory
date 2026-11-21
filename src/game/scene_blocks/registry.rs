@@ -12,6 +12,8 @@ use crate::game::blocks::{BlockKind, ColorSpec, SceneBlockId, scene_catalog};
 pub struct SceneBlockPresentation {
     pub id: SceneBlockId,
     pub string_id: String,
+    /// 场景块是否写入阴影贴图。
+    pub casts_shadow: bool,
     /// 有则走 glb 网格/材质；与 texture_path 至少一个存在
     pub model_path: Option<PathBuf>,
     /// 无 model 时用 PNG 贴默认立方体
@@ -57,6 +59,11 @@ impl SceneBlockRegistry {
             BlockKind::Scene(id) => self.get(id),
             _ => None,
         }
+    }
+
+    /// 按注册顺序遍历关卡实际加载的场景块外观。
+    pub(crate) fn ordered(&self) -> impl Iterator<Item = &SceneBlockPresentation> {
+        self.order.iter().filter_map(|id| self.by_id.get(id))
     }
 
     pub fn ordered_kinds(&self) -> Vec<BlockKind> {

@@ -89,7 +89,12 @@ impl Plugin for GameUiPlugin {
             )
             .add_systems(
                 Update,
-                update_status_ui.in_set(crate::game::schedule::GameSet::UiStatus),
+                (
+                    update_status_ui,
+                    systems::nametag::sync_aim_nametag
+                        .run_if(in_state(crate::game::state::GameMode::Playing)),
+                )
+                    .in_set(crate::game::schedule::GameSet::UiStatus),
             )
             .add_systems(
                 Update,
