@@ -6,7 +6,7 @@ use crate::game::blocks::BlockPresent;
 
 use super::components::{
     BUTTON_BG, default_button_size, default_font_size, localized_text, menu_button, raised_border,
-    recessed_surface, slider_bundle, slider_fill, slider_knob, tab_button, text_button,
+    slider_bundle, slider_fill, slider_knob, tab_button, text_button,
 };
 use super::types::{
     AreaKind, DropdownSurface, InventoryItem, InventorySlot, KeyBindingButton, SettingsAction,
@@ -36,21 +36,18 @@ pub(super) fn spawn_slot(parent: &mut ChildSpawnerCommands, area: SlotArea, inde
         .spawn((
             Button,
             bevy::picking::hover::Hovered::default(),
-            recessed_surface(
-                Node {
-                    width: Val::Px(default_button_size(54.0)),
-                    height: Val::Px(default_button_size(54.0)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                Color::srgb(0.255, 0.251, 0.251),
-            ),
+            crate::game::ui::components::slot_surface(Node {
+                width: Val::Px(default_button_size(54.0)),
+                height: Val::Px(default_button_size(54.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            }),
             InventorySlot { area, index },
         ))
         .with_children(|slot| {
             // 绝对定位 + 小边距，避免和文字抢 flex、并保持居中
-            const ICON_INSET: f32 = 4.0;
+            const ICON_INSET: f32 = 0.0;
             slot.spawn((
                 ImageNode::default(),
                 Pickable::IGNORE,
@@ -63,8 +60,26 @@ pub(super) fn spawn_slot(parent: &mut ChildSpawnerCommands, area: SlotArea, inde
                     ..default()
                 },
             ));
+            if area == SlotArea::Hotbar {
+                slot.spawn((
+                    label_text(
+                        (index + 1).to_string(),
+                        10.0,
+                        crate::game::ui::components::CONTROL_TEXT,
+                    ),
+                    crate::game::ui::features::inventory::SlotNumber,
+                    ZIndex(1),
+                    Pickable::IGNORE,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(5.0),
+                        top: Val::Px(2.0),
+                        ..default()
+                    },
+                ));
+            }
             slot.spawn((
-                label_text("", 12.0, Color::WHITE),
+                label_text("", 12.0, crate::game::ui::components::CONTROL_TEXT),
                 Pickable::IGNORE,
                 TextLayout::justify(Justify::Center),
                 Node {
@@ -163,9 +178,10 @@ pub(super) fn spawn_settings_slider(
 pub(super) fn spawn_settings_slider_value(parent: &mut ChildSpawnerCommands, field: SettingsField) {
     parent
         .spawn(plain_node(Node {
-            width: Val::Px(130.0),
-            min_width: Val::Px(130.0),
-            height: Val::Percent(100.0),
+            position_type: PositionType::Absolute,
+            right: Val::ZERO,
+            top: Val::ZERO,
+            height: Val::Px(default_button_size(40.0)),
             flex_shrink: 0.0,
             display: Display::Flex,
             align_items: AlignItems::Center,
@@ -174,14 +190,14 @@ pub(super) fn spawn_settings_slider_value(parent: &mut ChildSpawnerCommands, fie
         }))
         .with_children(|cell| {
             cell.spawn((
-                label_text("", 13.0, Color::srgb(0.88, 0.94, 0.96)),
+                label_text("", 13.0, crate::game::ui::components::CONTROL_TEXT),
                 TextLayout::justify(Justify::Right),
                 SettingsValueText(field),
             ));
         });
 }
 
-const DROPDOWN_CHEVRON_COLOR: Color = Color::srgb(0.72, 0.80, 0.84);
+const DROPDOWN_CHEVRON_COLOR: Color = crate::game::ui::components::CONTROL_TEXT;
 /// 设置下拉约五字宽（含内边距与箭头）
 const SETTINGS_DROPDOWN_MAX_WIDTH: f32 = 160.0;
 
@@ -263,7 +279,7 @@ pub(super) fn spawn_settings_radio_group(
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(6.0),
             align_items: AlignItems::Center,
-            justify_content: JustifyContent::FlexEnd,
+            justify_content: JustifyContent::FlexStart,
             ..default()
         }))
         .with_children(|row| {
@@ -359,18 +375,12 @@ fn dropdown_list_node() -> impl Bundle {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(5.0),
             padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::all(Val::Px(1.0)),
+            border: UiRect::ZERO,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.10, 0.11, 0.12, 0.98)),
-        BorderColor::all(Color::srgba(0.48, 0.54, 0.58, 0.85)),
-        BoxShadow::new(
-            Color::srgba(0.0, 0.0, 0.0, 0.58),
-            Val::Px(0.0),
-            Val::Px(5.0),
-            Val::Px(1.0),
-            Val::Px(12.0),
-        ),
+        crate::game::ui::components::CutSurface::Panel,
+        crate::game::ui::components::FaceColor(Color::srgb_u8(250, 250, 246)),
+        BorderColor::all(Color::srgb_u8(100, 113, 112)),
         Visibility::Hidden,
     )
 }

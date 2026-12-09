@@ -1,4 +1,3 @@
-use crate::shared::i18n::I18n;
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
@@ -18,14 +17,13 @@ use crate::game::blocks::{MaterialBlockId, material_catalog};
 use crate::game::edit_history::EditHistory;
 use crate::game::session::EditableWorldParams;
 use crate::game::state::{SolutionState, UiPanelId};
-use crate::game::ui::access::{UiContext, ui, ui_icons};
+use crate::game::ui::access::{UiContext, ui_icons};
 use crate::game::ui::components::{
     BUTTON_BG, PanelOptions, button_border, default_button_size, localized_text, raised_border,
     spawn_panel as spawn_ui_panel, spawn_ui_icon, styled_button, text, transparent_node,
 };
 use crate::game::ui::core::runtime::UiNavigation;
 use crate::game::ui::core::text_input::primary_click;
-use crate::game::ui::core::text_prompt::{TextPromptProps, TextPromptResult};
 use crate::game::ui::features::block_panels::BlockPanelSystems;
 use crate::game::ui::types::{CarriedItem, UiActionLabel, UiPanelBinding};
 use crate::game::world::grid::{SignDisplay, SignSettings, WorldBlocks};
@@ -73,8 +71,26 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
         UiPanelBinding(UiPanelId::Sign),
         |panel| {
             spawn_row(panel, "panel.sign_text", |row| {
-                row.spawn((text("-", 16.0, Color::WHITE), SignTextPreview));
-                spawn_edit_text_button(row);
+                row.spawn((
+                    Node {
+                        min_width: Val::Px(160.0),
+                        column_gap: Val::Px(8.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..default()
+                    },
+                    crate::game::ui::core::text_input::NameField::Sign,
+                    SignAction::EditText,
+                    Pickable::default(),
+                ))
+                .with_children(|field| {
+                    field.spawn((
+                        Pickable::IGNORE,
+                        text("-", 16.0, crate::game::ui::components::CONTROL_TEXT),
+                        SignTextPreview,
+                    ));
+                    spawn_edit_text_button(field);
+                });
             });
             spawn_row(panel, "panel.sign_display", |row| {
                 spawn_material_icon_toggle(row, SignDisplaySlot, SignAction::ToggleDisplay);
@@ -135,7 +151,7 @@ fn spawn_row(
             row.spawn(localized_text(
                 label_key,
                 16.0,
-                Color::srgb(0.86, 0.88, 0.86),
+                crate::game::ui::components::CONTROL_TEXT,
             ));
             controls(row);
         });
@@ -227,37 +243,28 @@ fn on_click(
 }
 
 /// 在点击的告示位置打开文字编辑框。
-fn open_sign_text_prompt(
-    In(pos): In<IVec3>,
-    mut commands: Commands,
-    locale: Res<I18n>,
-    world: Res<WorldBlocks>,
-) {
+fn open_sign_text_prompt(In(pos): In<IVec3>, mut commands: Commands, world: Res<WorldBlocks>) {
     if !world.blocks().contains_key(&pos) {
         return;
     }
     let current = world.sign_settings(pos).text.unwrap_or_default();
-    let spec = TextPromptProps {
-        title: locale.t("sign.prompt.text").to_owned(),
-        default_value: current,
-        save_text: locale.t("button.confirm").to_owned(),
-        cancel_text: locale.t("button.cancel").to_owned(),
-        max_characters: None,
-    };
-    ui.open_text_prompt_then(&mut commands, spec, move |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let trimmed = requested.trim();
-        let text = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
-        world
-            .commands()
-            .run_system_cached_with(commit_sign_text, (pos, text));
-    });
+    crate::game::ui::core::text_input::edit_name(
+        &mut commands,
+        crate::game::ui::core::text_input::NameField::Sign,
+        current,
+        None,
+        move |requested, world| {
+            let trimmed = requested.trim();
+            let text = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+            world
+                .commands()
+                .run_system_cached_with(commit_sign_text, (pos, text));
+        },
+    );
 }
 
 /// 提交告示文字时将图标清空，使用同一次编辑结果刷新并标脏。

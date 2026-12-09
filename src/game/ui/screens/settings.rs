@@ -34,7 +34,7 @@ pub fn spawn_settings_panel(
 ) {
     spawn_panel(
         root,
-        PanelOptions::viewport("settings.title", Val::Percent(100.0))
+        PanelOptions::viewport("settings.title", Val::Px(1120.0))
             .closable()
             .flat_content(),
         UiPanelBinding(UiPanelId::Settings),
@@ -177,13 +177,32 @@ fn spawn_settings_slider_row(
         });
 }
 
+/// 根据面板可用宽度自动排列一至三列控件。
+fn settings_grid() -> Node {
+    Node {
+        display: Display::Grid,
+        width: Val::Percent(100.0),
+        flex_shrink: 0.0,
+        align_self: AlignSelf::FlexStart,
+        grid_template_columns: vec![RepeatedGridTrack::minmax(
+            GridTrackRepetition::AutoFit,
+            MinTrackSizingFunction::Px(256.0),
+            MaxTrackSizingFunction::Fraction(1.0),
+        )],
+        row_gap: Val::Px(15.0),
+        column_gap: Val::Px(16.0),
+        ..default()
+    }
+}
+
+/// 单个设置项将名称排列在控件上方。
 fn settings_row_node() -> impl Bundle {
     transparent_node(Node {
         width: Val::Percent(100.0),
         min_height: Val::Px(default_button_size(40.0)),
         display: Display::Flex,
-        flex_direction: FlexDirection::Row,
-        align_items: AlignItems::Center,
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Stretch,
         column_gap: Val::Px(18.0),
         flex_shrink: 0.0,
         ..default()
@@ -206,8 +225,7 @@ fn settings_control_cell() -> Node {
 
 fn settings_label_cell() -> Node {
     Node {
-        width: Val::Percent(37.0),
-        max_width: Val::Px(220.0),
+        width: Val::Percent(100.0),
         min_height: Val::Px(default_button_size(40.0)),
         flex_shrink: 0.0,
         display: Display::Flex,
@@ -223,8 +241,9 @@ fn spawn_settings_label(row: &mut ChildSpawnerCommands, label_key: &'static str)
             cell.spawn(localized_text(
                 label_key,
                 15.0,
-                Color::srgb(0.82, 0.88, 0.90),
+                crate::game::ui::components::CONTROL_TEXT,
             ));
+            crate::game::ui::components::spawn_help(cell, label_key);
         });
 }
 
@@ -253,20 +272,12 @@ fn spawn_gameplay_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, sett
         .spawn(scroll_container())
         .insert(crate::game::ui::features::settings::types::SettingsTabPanel(SettingsTab::Gameplay))
         .with_children(|container| {
-            container
-                .spawn(scroll_content(24.0))
-                .with_children(|content| {
-                    for item in GAMEPLAY_SETTINGS {
-                        spawn_settings_item(
-                            locale,
-                            content,
-                            *item,
-                            settings,
-                            SettingsTab::Gameplay,
-                        );
-                    }
-                    spawn_settings_footer(content);
-                });
+            container.spawn(settings_grid()).with_children(|content| {
+                for item in GAMEPLAY_SETTINGS {
+                    spawn_settings_item(locale, content, *item, settings, SettingsTab::Gameplay);
+                }
+                spawn_settings_footer(content);
+            });
         });
 }
 
@@ -275,27 +286,19 @@ fn spawn_graphics_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, sett
         .spawn(scroll_container())
         .insert(crate::game::ui::features::settings::types::SettingsTabPanel(SettingsTab::Graphics))
         .with_children(|container| {
-            container
-                .spawn(scroll_content(24.0))
-                .with_children(|content| {
-                    for item in GRAPHICS_SETTINGS {
-                        if matches!(
-                            item.control,
-                            SettingsControl::Dropdown(SettingsDropdown::WindowMode)
-                                | SettingsControl::Radio(SettingsDropdown::Reflections)
-                        ) && StoragePlatform::current() != StoragePlatform::Desktop
-                        {
-                            continue;
-                        }
-                        spawn_settings_item(
-                            locale,
-                            content,
-                            *item,
-                            settings,
-                            SettingsTab::Graphics,
-                        );
+            container.spawn(settings_grid()).with_children(|content| {
+                for item in GRAPHICS_SETTINGS {
+                    if matches!(
+                        item.control,
+                        SettingsControl::Dropdown(SettingsDropdown::WindowMode)
+                            | SettingsControl::Radio(SettingsDropdown::Reflections)
+                    ) && StoragePlatform::current() != StoragePlatform::Desktop
+                    {
+                        continue;
                     }
-                });
+                    spawn_settings_item(locale, content, *item, settings, SettingsTab::Graphics);
+                }
+            });
         });
 }
 
@@ -356,13 +359,11 @@ fn spawn_audio_settings(locale: &I18n, panel: &mut ChildSpawnerCommands, setting
         .spawn(scroll_container())
         .insert(crate::game::ui::features::settings::types::SettingsTabPanel(SettingsTab::Audio))
         .with_children(|container| {
-            container
-                .spawn(scroll_content(24.0))
-                .with_children(|content| {
-                    for item in AUDIO_SETTINGS {
-                        spawn_settings_item(locale, content, *item, settings, SettingsTab::Audio);
-                    }
-                });
+            container.spawn(settings_grid()).with_children(|content| {
+                for item in AUDIO_SETTINGS {
+                    spawn_settings_item(locale, content, *item, settings, SettingsTab::Audio);
+                }
+            });
         });
 }
 
@@ -380,7 +381,11 @@ fn spawn_key_group(
             ..default()
         }))
         .with_children(|group| {
-            group.spawn(localized_text(label_key, 18.0, Color::WHITE));
+            group.spawn(localized_text(
+                label_key,
+                18.0,
+                crate::game::ui::components::CONTROL_TEXT,
+            ));
             for action in actions {
                 spawn_localized_settings_button(group, SettingsAction::Bind(*action));
             }

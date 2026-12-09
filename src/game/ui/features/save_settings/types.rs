@@ -5,13 +5,24 @@ use crate::game::blocks::BlockKind;
 use crate::game::ui::types::InventoryItem;
 use crate::shared::save::{SaveSettingsData, SaveSlot, SkyPreset};
 
+/// 场景设置的三个独立分页。
+#[derive(Component, Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub enum ScenePage {
+    #[default]
+    Environment,
+    Spawn,
+    Loadout,
+}
+
 /// 存档设置表单的局部操作，只有 Save 会提交草稿。
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSettingsAction {
+    ShowPage(ScenePage),
     ApplySkyPreset(SkyPreset),
     SetSkyBackground(Option<SkyPreset>),
     CaptureLightDirection,
     CaptureSolutionSpawn,
+    TogglePaletteEdit,
     ToggleFactoryFilterMode,
     ToggleFactoryBlock(BlockKind),
     SelectHotbarSlot(usize),
@@ -33,6 +44,10 @@ pub struct SaveSettingsUiState {
     pub skybox_bytes: Option<Arc<[u8]>>,
     pub skybox_dirty: bool,
     pub edit_mode: bool,
+    pub page: ScenePage,
+    /// 暂存目录拾取和禁用标记编辑状态。
+    pub held: Option<InventoryItem>,
+    pub editing_filter: bool,
     pub selected_hotbar_slot: usize,
     pub file_picker: Option<Mutex<Receiver<SkyboxSelection>>>,
     /// 草稿提交后正在等待落盘的版本。

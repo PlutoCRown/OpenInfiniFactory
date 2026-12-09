@@ -5,17 +5,18 @@ use super::super::types::{
     PanelWindow,
 };
 use super::button::{BUTTON_BG, button_border, raised_border, styled_button};
+use super::cut_surface::{CutSurface, FaceColor};
 use super::icon::spawn_ui_icon;
-use super::surface::{panel_gradient, recessed_surface, surface_shadow};
+use super::surface::recessed_surface;
 use super::text::default_font_size;
 use crate::game::ui::access::{ui_font, ui_icons};
 
-pub const PANEL_BG: Color = Color::srgb_u8(45, 44, 45);
-pub const PANEL_LIGHT_EDGE: Color = Color::srgb(0.392, 0.384, 0.380);
-pub const PANEL_DARK_EDGE: Color = Color::srgb(0.065, 0.050, 0.043);
-pub const TITLE_TEXT: Color = Color::srgb(1.0, 0.902, 0.753);
-pub const STATUS_TEXT: Color = Color::srgb(0.90, 0.84, 0.76);
-const TITLE_FONT_SIZE: f32 = 14.0;
+pub const PANEL_BG: Color = Color::srgb_u8(250, 250, 246);
+/// 标题使用实验室主题的墨黑色。
+pub const TITLE_TEXT: Color = super::surface::CONTROL_TEXT;
+/// 正文与次级提示色。
+pub const STATUS_TEXT: Color = Color::srgb_u8(73, 86, 89);
+const TITLE_FONT_SIZE: f32 = 19.0;
 const TITLE_BAR_PAD: f32 = 2.0;
 /// 关闭钮边长（可视与热区一致）
 const TITLE_CLOSE_SIZE: f32 = 36.0;
@@ -151,15 +152,11 @@ pub fn spawn_panel_with_title(
 }
 
 pub fn panel_raised_border() -> BorderColor {
-    BorderColor {
-        top: PANEL_LIGHT_EDGE,
-        left: Color::srgb(0.24, 0.21, 0.19),
-        right: Color::srgb(0.12, 0.09, 0.08),
-        bottom: PANEL_DARK_EDGE,
-    }
+    BorderColor::all(Color::srgb_u8(96, 109, 109))
 }
 
-pub const PANEL_INSET_BG: Color = Color::srgb_u8(32, 30, 32);
+/// 内容区的冷白底色。
+pub const PANEL_INSET_BG: Color = Color::srgb_u8(239, 242, 238);
 pub const INVENTORY_TRAY_PADDING: f32 = 8.0;
 pub const INVENTORY_SLOT_GAP: f32 = 6.0;
 
@@ -179,14 +176,12 @@ pub fn inventory_tray_row_bundle() -> impl Bundle {
 
 /// 紧凑浮层复用面板的薄边、柔光和近边缘阴影。
 pub fn compact_raised_panel(mut style: Node) -> impl Bundle {
-    style.border = UiRect::all(Val::Px(1.0));
-    style.border_radius = BorderRadius::all(Val::Px(3.0));
+    style.border = UiRect::ZERO;
     (
         style,
-        BackgroundColor(PANEL_BG),
+        FaceColor(PANEL_BG),
+        CutSurface::Panel,
         panel_raised_border(),
-        panel_gradient(),
-        surface_shadow(false),
     )
 }
 
@@ -226,8 +221,8 @@ fn panel_window_bundle(
             },
             margin: UiRect::ZERO,
             padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::all(Val::Px(4.0)),
-            border_radius: BorderRadius::all(Val::Px(2.0)),
+            border: UiRect::ZERO,
+
             display: if start_hidden {
                 Display::None
             } else {
@@ -250,17 +245,9 @@ fn panel_window_bundle(
         } else {
             Visibility::Visible
         },
-        BackgroundColor(PANEL_BG),
+        FaceColor(PANEL_BG),
+        CutSurface::Panel,
         panel_raised_border(),
-        BackgroundGradient::default(),
-        // 外框只保留一道薄投影，内层凹槽不再叠加整面高斯阴影。
-        BoxShadow::new(
-            Color::srgba(0.02, 0.015, 0.01, 0.85),
-            Val::ZERO,
-            Val::Px(2.0),
-            Val::ZERO,
-            Val::Px(3.0),
-        ),
         Pickable {
             should_block_lower: true,
             is_hoverable: false,

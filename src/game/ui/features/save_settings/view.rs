@@ -3,14 +3,14 @@ use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle};
 use bevy::ui_widgets::{Button, TextInput};
 
-use crate::game::blocks::{BlockKind, all_blocks};
+use crate::game::blocks::BlockKind;
 use crate::game::state::UiPanelId;
 use crate::game::ui::components::{
     BUTTON_BG, CONTROL_TEXT, PanelOptions, default_button_size, default_font_size, input_surface,
     raised_border, recessed_surface, scroll_container, scroll_content, slider_bundle, slider_fill,
     slider_knob, spawn_panel, text, text_button,
 };
-use crate::game::ui::features::save_settings::types::SaveSettingsAction;
+use crate::game::ui::features::save_settings::types::{SaveSettingsAction, ScenePage};
 use crate::game::ui::types::{
     HOTBAR_SLOTS, HoverTooltip, InventoryItem, InventoryItems, UiPanelBinding,
 };
@@ -20,7 +20,7 @@ use crate::shared::save::{PlayerSave, SaveSettingsData, SkyPreset};
 /// 光照滑条上限，覆盖室内到晴天直射日光的常用范围。
 pub const MAX_LIGHT_INTENSITY: f32 = 100_000.0;
 /// 表单说明文字的统一颜色。
-const HINT_COLOR: Color = Color::srgb(0.70, 0.75, 0.77);
+const HINT_COLOR: Color = Color::srgb_u8(82, 98, 98);
 
 /// 为全套预设与独立背景选择共用显示名称。
 pub(crate) const SKY_PRESETS: [(SkyPreset, &str); 4] = [
@@ -46,7 +46,7 @@ pub struct SaveSettingsSkyboxPreview;
 pub enum SaveSettingsValueText {
     LightIntensity,
     FilterMode,
-    FilterHint,
+    EditFilter,
     SkyboxAction,
     SkyboxEmpty,
     Status,
@@ -101,6 +101,32 @@ pub fn spawn_save_settings_panel(
             },
         ),
         |panel| {
+            if view.edit_mode {
+                panel
+                    .spawn(crate::game::ui::components::tab_bar())
+                    .with_children(|tabs| {
+                        for (page, key) in [
+                            (ScenePage::Environment, "save_settings.environment"),
+                            (ScenePage::Spawn, "save_settings.solution_spawn"),
+                            (ScenePage::Loadout, "save_settings.factory_filter"),
+                        ] {
+                            tabs.spawn((
+                                crate::game::ui::components::tab_button(Node {
+                                    height: Val::Px(38.0),
+                                    ..default()
+                                }),
+                                SaveSettingsAction::ShowPage(page),
+                            ))
+                            .with_child(
+                                crate::game::ui::components::localized_text(
+                                    key,
+                                    14.0,
+                                    CONTROL_TEXT,
+                                ),
+                            );
+                        }
+                    });
+            }
             panel.spawn(scroll_container()).with_children(|container| {
                 container
                     .spawn(scroll_content(4.0))
@@ -109,265 +135,316 @@ pub fn spawn_save_settings_panel(
                             text(locale.t("save_settings.draft_hint"), 11.0, HINT_COLOR),
                             Pickable::IGNORE,
                         ));
-                        section(locale, content, "save_settings.sky_presets", |card| {
-                            card.spawn((
-                                text(locale.t("save_settings.sky_presets_hint"), 11.0, HINT_COLOR),
-                                Pickable::IGNORE,
-                            ));
-                            sky_buttons(locale, card, true);
-                        });
-                        section(locale, content, "save_settings.skybox", |card| {
-                            sky_buttons(locale, card, false);
-                            card.spawn(Node {
-                                width: Val::Percent(100.0),
-                                flex_wrap: FlexWrap::Wrap,
-                                column_gap: Val::Px(20.0),
-                                row_gap: Val::Px(12.0),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                row.spawn((
-                                    Node {
-                                        width: Val::Percent(100.0),
-                                        max_width: Val::Px(320.0),
-                                        aspect_ratio: Some(4.0 / 3.0),
-                                        flex_shrink: 0.0,
-                                        align_items: AlignItems::Center,
-                                        justify_content: JustifyContent::Center,
-                                        overflow: Overflow::clip(),
-                                        ..default()
-                                    },
-                                    BackgroundColor(Color::srgb(0.07, 0.09, 0.11)),
-                                    Pickable::IGNORE,
-                                ))
-                                .with_children(|preview| {
-                                    preview.spawn((
-                                        ImageNode::default(),
-                                        SaveSettingsSkyboxPreview,
-                                        Pickable::IGNORE,
-                                        Node {
-                                            position_type: PositionType::Absolute,
-                                            width: Val::Percent(100.0),
-                                            height: Val::Percent(100.0),
-                                            ..default()
-                                        },
-                                    ));
-                                    preview.spawn((
-                                        text("", 12.0, HINT_COLOR),
-                                        SaveSettingsValueText::SkyboxEmpty,
-                                        Pickable::IGNORE,
-                                    ));
-                                });
-                                row.spawn(Node {
-                                    flex_direction: FlexDirection::Column,
-                                    flex_grow: 1.0,
-                                    flex_basis: Val::Px(220.0),
+                        section(
+                            locale,
+                            content,
+                            ScenePage::Environment,
+                            "save_settings.sky_presets",
+                            |card| {
+                                sky_buttons(locale, card, true);
+                            },
+                        );
+                        section(
+                            locale,
+                            content,
+                            ScenePage::Environment,
+                            "save_settings.skybox",
+                            |card| {
+                                sky_buttons(locale, card, false);
+                                card.spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    flex_wrap: FlexWrap::Wrap,
+                                    column_gap: Val::Px(20.0),
                                     row_gap: Val::Px(12.0),
                                     ..default()
                                 })
-                                .with_children(|details| {
-                                    details.spawn((
+                                .with_children(|row| {
+                                    row.spawn((
+                                        Node {
+                                            width: Val::Percent(100.0),
+                                            max_width: Val::Px(320.0),
+                                            aspect_ratio: Some(4.0 / 3.0),
+                                            flex_shrink: 0.0,
+                                            align_items: AlignItems::Center,
+                                            justify_content: JustifyContent::Center,
+                                            overflow: Overflow::clip(),
+                                            ..default()
+                                        },
+                                        BackgroundColor(Color::srgb(0.07, 0.09, 0.11)),
+                                        Pickable::IGNORE,
+                                    ))
+                                    .with_children(
+                                        |preview| {
+                                            preview.spawn((
+                                                ImageNode::default(),
+                                                SaveSettingsSkyboxPreview,
+                                                Pickable::IGNORE,
+                                                Node {
+                                                    position_type: PositionType::Absolute,
+                                                    width: Val::Percent(100.0),
+                                                    height: Val::Percent(100.0),
+                                                    ..default()
+                                                },
+                                            ));
+                                            preview.spawn((
+                                                text("", 12.0, HINT_COLOR),
+                                                SaveSettingsValueText::SkyboxEmpty,
+                                                Pickable::IGNORE,
+                                            ));
+                                        },
+                                    );
+                                    row.spawn(Node {
+                                        flex_direction: FlexDirection::Column,
+                                        flex_grow: 1.0,
+                                        flex_basis: Val::Px(220.0),
+                                        row_gap: Val::Px(12.0),
+                                        ..default()
+                                    })
+                                    .with_children(
+                                        |details| {
+                                            details.spawn((
+                                                text(
+                                                    locale.t("save_settings.skybox_hint"),
+                                                    11.0,
+                                                    HINT_COLOR,
+                                                ),
+                                                Pickable::IGNORE,
+                                            ));
+                                            details
+                                                .spawn(Node {
+                                                    flex_wrap: FlexWrap::Wrap,
+                                                    column_gap: Val::Px(8.0),
+                                                    row_gap: Val::Px(8.0),
+                                                    ..default()
+                                                })
+                                                .with_children(|buttons| {
+                                                    action_button(
+                                                        locale,
+                                                        buttons,
+                                                        SaveSettingsAction::UploadSkybox,
+                                                        "",
+                                                        Some(SaveSettingsValueText::SkyboxAction),
+                                                    );
+                                                    action_button(
+                                                        locale,
+                                                        buttons,
+                                                        SaveSettingsAction::ClearSkybox,
+                                                        "save_settings.clear_skybox",
+                                                        None,
+                                                    );
+                                                });
+                                        },
+                                    );
+                                });
+                            },
+                        );
+                        section(
+                            locale,
+                            content,
+                            ScenePage::Environment,
+                            "save_settings.global_light",
+                            |card| {
+                                card.spawn(Node {
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                })
+                                .with_children(|header| {
+                                    header.spawn((
                                         text(
-                                            locale.t("save_settings.skybox_hint"),
+                                            locale.t("save_settings.light_direction"),
+                                            12.0,
+                                            CONTROL_TEXT,
+                                        ),
+                                        Pickable::IGNORE,
+                                    ));
+                                    crate::game::ui::components::spawn_help(
+                                        header,
+                                        "save_settings.light_direction",
+                                    );
+                                });
+                                let dir = crate::game::world::rendering::resolved_sun_direction(
+                                    view.data.light_direction,
+                                );
+                                number_row(
+                                    locale,
+                                    card,
+                                    &[
+                                        (SaveSettingsNumberField::LightX, "X", dir.x),
+                                        (SaveSettingsNumberField::LightY, "Y", dir.y),
+                                        (SaveSettingsNumberField::LightZ, "Z", dir.z),
+                                    ],
+                                );
+                                action_button(
+                                    locale,
+                                    card,
+                                    SaveSettingsAction::CaptureLightDirection,
+                                    "save_settings.capture_light",
+                                    None,
+                                );
+                                card.spawn((
+                                    text(
+                                        locale.t("save_settings.light_intensity"),
+                                        12.0,
+                                        CONTROL_TEXT,
+                                    ),
+                                    Pickable::IGNORE,
+                                ));
+                                let percent = (view.data.light_intensity / MAX_LIGHT_INTENSITY
+                                    * 100.0)
+                                    .clamp(0.0, 100.0);
+                                card.spawn(slider_bundle(SaveSettingsLightSlider, percent))
+                                    .with_children(|slider| {
+                                        slider.spawn((
+                                            slider_fill(percent),
+                                            SaveSettingsSliderPart(false),
+                                        ));
+                                        slider.spawn((
+                                            slider_knob(percent),
+                                            SaveSettingsSliderPart(true),
+                                        ));
+                                    });
+                                card.spawn((
+                                    text("", 11.0, HINT_COLOR),
+                                    SaveSettingsValueText::LightIntensity,
+                                    Pickable::IGNORE,
+                                ));
+                            },
+                        );
+                        if view.edit_mode {
+                            section(
+                                locale,
+                                content,
+                                ScenePage::Spawn,
+                                "save_settings.solution_spawn",
+                                |card| {
+                                    let spawn =
+                                        view.data.solution_spawn.clone().unwrap_or(PlayerSave {
+                                            x: 0.5,
+                                            y: 2.78,
+                                            z: 10.5,
+                                            yaw: 0.0,
+                                            pitch: -0.15,
+                                            flying: false,
+                                        });
+                                    number_row(
+                                        locale,
+                                        card,
+                                        &[
+                                            (SaveSettingsNumberField::SpawnX, "X", spawn.x),
+                                            (SaveSettingsNumberField::SpawnY, "Y", spawn.y),
+                                            (SaveSettingsNumberField::SpawnZ, "Z", spawn.z),
+                                        ],
+                                    );
+                                    number_row(
+                                        locale,
+                                        card,
+                                        &[
+                                            (
+                                                SaveSettingsNumberField::SpawnYaw,
+                                                "save_settings.yaw",
+                                                spawn.yaw.to_degrees(),
+                                            ),
+                                            (
+                                                SaveSettingsNumberField::SpawnPitch,
+                                                "save_settings.pitch",
+                                                spawn.pitch.to_degrees(),
+                                            ),
+                                        ],
+                                    );
+                                    action_button(
+                                        locale,
+                                        card,
+                                        SaveSettingsAction::CaptureSolutionSpawn,
+                                        "save_settings.capture_spawn",
+                                        None,
+                                    );
+                                },
+                            );
+                            section(
+                                locale,
+                                content,
+                                ScenePage::Loadout,
+                                "save_settings.solution_hotbar",
+                                |card| {
+                                    card.spawn((
+                                        text(
+                                            locale.t("save_settings.hotbar_hint"),
                                             11.0,
                                             HINT_COLOR,
                                         ),
                                         Pickable::IGNORE,
                                     ));
-                                    details
-                                        .spawn(Node {
-                                            flex_wrap: FlexWrap::Wrap,
-                                            column_gap: Val::Px(8.0),
-                                            row_gap: Val::Px(8.0),
-                                            ..default()
-                                        })
-                                        .with_children(|buttons| {
-                                            action_button(
-                                                locale,
-                                                buttons,
-                                                SaveSettingsAction::UploadSkybox,
-                                                "",
-                                                Some(SaveSettingsValueText::SkyboxAction),
+                                    card.spawn(item_grid()).with_children(|row| {
+                                        for index in 0..HOTBAR_SLOTS {
+                                            item_button(
+                                                row,
+                                                SaveSettingsAction::SelectHotbarSlot(index),
+                                                SaveSettingsItemIcon::Slot(index),
                                             );
-                                            action_button(
-                                                locale,
-                                                buttons,
-                                                SaveSettingsAction::ClearSkybox,
-                                                "save_settings.clear_skybox",
-                                                None,
-                                            );
-                                        });
-                                });
-                            });
-                        });
-                        section(locale, content, "save_settings.global_light", |card| {
-                            card.spawn((
-                                text(
-                                    locale.t("save_settings.light_direction"),
-                                    12.0,
-                                    Color::WHITE,
-                                ),
-                                Pickable::IGNORE,
-                            ));
-                            let dir = crate::game::world::rendering::resolved_sun_direction(
-                                view.data.light_direction,
-                            );
-                            number_row(
-                                locale,
-                                card,
-                                &[
-                                    (SaveSettingsNumberField::LightX, "X", dir.x),
-                                    (SaveSettingsNumberField::LightY, "Y", dir.y),
-                                    (SaveSettingsNumberField::LightZ, "Z", dir.z),
-                                ],
-                            );
-                            action_button(
-                                locale,
-                                card,
-                                SaveSettingsAction::CaptureLightDirection,
-                                "save_settings.capture_light",
-                                None,
-                            );
-                            card.spawn((
-                                text(
-                                    locale.t("save_settings.light_intensity"),
-                                    12.0,
-                                    Color::WHITE,
-                                ),
-                                Pickable::IGNORE,
-                            ));
-                            let percent = (view.data.light_intensity / MAX_LIGHT_INTENSITY * 100.0)
-                                .clamp(0.0, 100.0);
-                            card.spawn(slider_bundle(SaveSettingsLightSlider, percent))
-                                .with_children(|slider| {
-                                    slider.spawn((
-                                        slider_fill(percent),
-                                        SaveSettingsSliderPart(false),
-                                    ));
-                                    slider.spawn((
-                                        slider_knob(percent),
-                                        SaveSettingsSliderPart(true),
-                                    ));
-                                });
-                            card.spawn((
-                                text("", 11.0, HINT_COLOR),
-                                SaveSettingsValueText::LightIntensity,
-                                Pickable::IGNORE,
-                            ));
-                        });
-                        if view.edit_mode {
-                            section(locale, content, "save_settings.solution_spawn", |card| {
-                                let spawn =
-                                    view.data.solution_spawn.clone().unwrap_or(PlayerSave {
-                                        x: 0.5,
-                                        y: 2.78,
-                                        z: 10.5,
-                                        yaw: 0.0,
-                                        pitch: -0.15,
-                                        flying: false,
+                                        }
                                     });
-                                number_row(
-                                    locale,
-                                    card,
-                                    &[
-                                        (SaveSettingsNumberField::SpawnX, "X", spawn.x),
-                                        (SaveSettingsNumberField::SpawnY, "Y", spawn.y),
-                                        (SaveSettingsNumberField::SpawnZ, "Z", spawn.z),
-                                    ],
-                                );
-                                number_row(
-                                    locale,
-                                    card,
-                                    &[
-                                        (
-                                            SaveSettingsNumberField::SpawnYaw,
-                                            "save_settings.yaw",
-                                            spawn.yaw.to_degrees(),
-                                        ),
-                                        (
-                                            SaveSettingsNumberField::SpawnPitch,
-                                            "save_settings.pitch",
-                                            spawn.pitch.to_degrees(),
-                                        ),
-                                    ],
-                                );
-                                action_button(
-                                    locale,
-                                    card,
-                                    SaveSettingsAction::CaptureSolutionSpawn,
-                                    "save_settings.capture_spawn",
-                                    None,
-                                );
-                            });
-                            section(locale, content, "save_settings.factory_filter", |card| {
-                                action_button(
-                                    locale,
-                                    card,
-                                    SaveSettingsAction::ToggleFactoryFilterMode,
-                                    "",
-                                    Some(SaveSettingsValueText::FilterMode),
-                                );
-                                card.spawn((
-                                    text("", 11.0, HINT_COLOR),
-                                    SaveSettingsValueText::FilterHint,
-                                    Pickable::IGNORE,
-                                ));
-                                card.spawn(item_grid()).with_children(|grid| {
-                                    for kind in
-                                        all_blocks().into_iter().filter(|kind| kind.is_factory())
-                                    {
-                                        item_button(
-                                            grid,
-                                            SaveSettingsAction::ToggleFactoryBlock(kind),
-                                            SaveSettingsItemIcon::Item(InventoryItem::Block(kind)),
-                                        );
-                                    }
-                                });
-                            });
-                            section(locale, content, "save_settings.solution_hotbar", |card| {
-                                card.spawn((
-                                    text(locale.t("save_settings.hotbar_hint"), 11.0, HINT_COLOR),
-                                    Pickable::IGNORE,
-                                ));
-                                card.spawn(item_grid()).with_children(|row| {
-                                    for index in 0..HOTBAR_SLOTS {
-                                        item_button(
+                                    card.spawn(item_grid()).with_children(|row| {
+                                        action_button(
+                                            locale,
                                             row,
-                                            SaveSettingsAction::SelectHotbarSlot(index),
-                                            SaveSettingsItemIcon::Slot(index),
+                                            SaveSettingsAction::AssignHotbarItem(None),
+                                            "save_settings.clear_slot",
+                                            None,
                                         );
-                                    }
-                                });
-                                card.spawn(item_grid()).with_children(|palette| {
-                                    for item in InventoryItems::for_solution(None, None)
-                                        .backpack
-                                        .into_iter()
-                                        .flatten()
-                                    {
-                                        item_button(
-                                            palette,
-                                            SaveSettingsAction::AssignHotbarItem(Some(item)),
-                                            SaveSettingsItemIcon::Item(item),
+                                        action_button(
+                                            locale,
+                                            row,
+                                            SaveSettingsAction::ResetHotbar,
+                                            "save_settings.reset_hotbar",
+                                            None,
                                         );
-                                    }
-                                });
-                                card.spawn(item_grid()).with_children(|row| {
+                                    });
+                                    card.spawn((
+                                        text(
+                                            locale.t("save_settings.factory_filter"),
+                                            15.0,
+                                            CONTROL_TEXT,
+                                        ),
+                                        Pickable::IGNORE,
+                                    ));
+                                    card.spawn(item_grid()).with_children(|palette| {
+                                        for item in InventoryItems::for_solution(None, None)
+                                            .backpack
+                                            .into_iter()
+                                            .flatten()
+                                        {
+                                            item_button(
+                                                palette,
+                                                match item {
+                                                    InventoryItem::Block(kind)
+                                                        if kind.is_factory() =>
+                                                    {
+                                                        SaveSettingsAction::ToggleFactoryBlock(kind)
+                                                    }
+                                                    _ => SaveSettingsAction::AssignHotbarItem(
+                                                        Some(item),
+                                                    ),
+                                                },
+                                                SaveSettingsItemIcon::Item(item),
+                                            );
+                                        }
+                                    });
                                     action_button(
                                         locale,
-                                        row,
-                                        SaveSettingsAction::AssignHotbarItem(None),
-                                        "save_settings.clear_slot",
-                                        None,
+                                        card,
+                                        SaveSettingsAction::TogglePaletteEdit,
+                                        "",
+                                        Some(SaveSettingsValueText::EditFilter),
                                     );
                                     action_button(
                                         locale,
-                                        row,
-                                        SaveSettingsAction::ResetHotbar,
-                                        "save_settings.reset_hotbar",
-                                        None,
+                                        card,
+                                        SaveSettingsAction::ToggleFactoryFilterMode,
+                                        "",
+                                        Some(SaveSettingsValueText::FilterMode),
                                     );
-                                });
-                            });
+                                },
+                            );
                         }
                     });
             });
@@ -427,16 +504,13 @@ fn item_button(
         Button,
         bevy::picking::hover::Hovered::default(),
         action,
-        recessed_surface(
-            Node {
-                width: size,
-                height: size,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            Color::srgb(0.255, 0.251, 0.251),
-        ),
+        crate::game::ui::components::slot_surface(Node {
+            width: size,
+            height: size,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        }),
     ));
     if let SaveSettingsItemIcon::Item(item) = icon {
         button.insert(HoverTooltip {
@@ -450,15 +524,15 @@ fn item_button(
             icon,
             Pickable::IGNORE,
             Node {
-                width: Val::Percent(90.0),
-                height: Val::Percent(90.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
                 ..default()
             },
         ));
         match action {
             SaveSettingsAction::ToggleFactoryBlock(kind) => {
                 slot.spawn((
-                    text("", 24.0, Color::WHITE),
+                    text("", 32.0, Color::srgb_u8(187, 40, 53)),
                     SaveSettingsFilterMark(kind),
                     ZIndex(1),
                     Pickable::IGNORE,
@@ -470,7 +544,7 @@ fn item_button(
             }
             SaveSettingsAction::SelectHotbarSlot(index) => {
                 slot.spawn((
-                    text((index + 1).to_string(), 10.0, Color::WHITE),
+                    text((index + 1).to_string(), 10.0, CONTROL_TEXT),
                     ZIndex(1),
                     Pickable::IGNORE,
                     Node {
@@ -490,6 +564,7 @@ fn item_button(
 fn section(
     locale: &I18n,
     parent: &mut ChildSpawnerCommands,
+    page: ScenePage,
     title: &'static str,
     content: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
@@ -503,13 +578,19 @@ fn section(
                 padding: UiRect::all(Val::Px(14.0)),
                 ..default()
             },
-            Color::srgb(0.192, 0.188, 0.192),
+            Color::srgb_u8(245, 247, 242),
         ))
+        .insert(page)
         .with_children(|card| {
-            card.spawn((
-                text(locale.t(title), 15.0, Color::srgb(1.0, 0.90, 0.72)),
-                Pickable::IGNORE,
-            ));
+            card.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|header| {
+                header.spawn((text(locale.t(title), 15.0, CONTROL_TEXT), Pickable::IGNORE));
+                crate::game::ui::components::spawn_help(header, title);
+            });
             content(card);
         });
 }

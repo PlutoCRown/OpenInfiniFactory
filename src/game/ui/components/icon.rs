@@ -20,10 +20,10 @@ pub fn create_ui_rules(images: &mut Assets<Image>) -> Handle<Image> {
     let pixels = (0..34)
         .flat_map(|y| {
             let color = match y {
-                0 => [10, 9, 10, 255],
-                1 => [25, 24, 25, 255],
-                33 => [52, 50, 51, 255],
-                _ => [32, 30, 32, 255],
+                0 => [205, 214, 210, 255],
+                1 => [234, 238, 235, 255],
+                33 => [225, 231, 227, 255],
+                _ => [240, 243, 239, 255],
             };
             (0..4).flat_map(move |_| color)
         })
@@ -41,6 +41,10 @@ pub fn create_ui_rules(images: &mut Assets<Image>) -> Handle<Image> {
     ))
 }
 
+/// 线性操作图标跟随按钮的前景色。
+#[derive(Component)]
+pub struct UiGlyph;
+
 /// 挂载固定尺寸的 UI 图标图
 pub fn spawn_ui_icon(parent: &mut ChildSpawnerCommands, image: Handle<Image>, size: f32) {
     parent.spawn((
@@ -50,7 +54,11 @@ pub fn spawn_ui_icon(parent: &mut ChildSpawnerCommands, image: Handle<Image>, si
             flex_shrink: 0.0,
             ..default()
         }),
-        ImageNode::new(image),
+        UiGlyph,
+        ImageNode {
+            color: super::surface::CONTROL_TEXT,
+            ..ImageNode::new(image)
+        },
         Pickable::IGNORE,
     ));
 }

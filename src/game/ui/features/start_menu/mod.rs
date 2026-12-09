@@ -67,30 +67,17 @@ impl Plugin for StartMenuPlugin {
 
 /// 主要操作各占一个内凹分组，红色退出单独组成底栏。
 pub fn spawn_start_menu_buttons(panel: &mut ChildSpawnerCommands) {
-    use crate::game::ui::components::recessed_surface;
     for (index, button) in START_MENU_BUTTONS
         .iter()
         .enumerate()
         .filter(|(_, button)| button.label_key != "button.quit_game")
     {
-        panel
-            .spawn(recessed_surface(
-                Node {
-                    width: Val::Percent(100.0),
-                    padding: UiRect::all(Val::Px(6.0)),
-                    flex_direction: FlexDirection::Column,
-                    ..default()
-                },
-                Color::srgb_u8(32, 30, 32),
-            ))
-            .with_children(|group| {
-                spawn_menu_button(
-                    group,
-                    MenuButtonSet::StartMenu,
-                    index as u8,
-                    button.label_key,
-                )
-            });
+        spawn_menu_button(
+            panel,
+            MenuButtonSet::StartMenu,
+            index as u8,
+            button.label_key,
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     panel

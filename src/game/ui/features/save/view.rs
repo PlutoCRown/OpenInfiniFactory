@@ -241,9 +241,13 @@ pub fn selected_top_level_kind(save_state: &SaveState) -> Option<SaveKind> {
 }
 
 /// 按当前集合的顺序生成左侧列表行。
-pub fn save_list_puzzle_rows(save_state: &SaveState) -> Vec<String> {
+pub fn save_list_puzzle_rows(
+    save_state: &SaveState,
+    filter: super::types::ArchiveFilter,
+) -> Vec<String> {
     save_state
         .top_level_worlds()
+        .filter(|entry| filter.includes(entry))
         .map(|entry| entry.slot.puzzle.clone())
         .collect()
 }

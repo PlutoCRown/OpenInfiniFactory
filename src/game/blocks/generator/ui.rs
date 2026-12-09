@@ -104,21 +104,43 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
         |panel| {
             spawn_property_row(panel, "panel.mode", (), |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::ToggleMode);
-                row.spawn((text("", 18.0, Color::WHITE), GeneratorModeText));
+                row.spawn((
+                    text("", 18.0, crate::game::ui::components::CONTROL_TEXT),
+                    GeneratorModeText,
+                ));
             });
             spawn_property_row(panel, "panel.period", GeneratorPeriodRow, |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::PeriodDown);
-                row.spawn((text("", 18.0, Color::WHITE), GeneratorPeriodText));
+                row.spawn((
+                    text("", 24.0, crate::game::ui::components::CONTROL_TEXT),
+                    TextLayout::justify(Justify::Center),
+                    Node {
+                        width: Val::Px(42.0),
+                        ..default()
+                    },
+                    GeneratorPeriodText,
+                ));
                 spawn_labeled_panel_button(row, GeneratorAction::PeriodUp);
             });
             spawn_property_row(panel, "panel.offset", GeneratorOffsetRow, |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::OffsetDown);
-                row.spawn((text("", 18.0, Color::WHITE), GeneratorOffsetText));
+                row.spawn((
+                    text("", 24.0, crate::game::ui::components::CONTROL_TEXT),
+                    TextLayout::justify(Justify::Center),
+                    Node {
+                        width: Val::Px(42.0),
+                        ..default()
+                    },
+                    GeneratorOffsetText,
+                ));
                 spawn_labeled_panel_button(row, GeneratorAction::OffsetUp);
             });
             spawn_property_row(panel, "panel.acceptor", GeneratorAcceptorRow, |row| {
                 spawn_labeled_panel_button(row, GeneratorAction::AcceptorPrev);
-                row.spawn((text("", 18.0, Color::WHITE), GeneratorAcceptorText));
+                row.spawn((
+                    text("", 18.0, crate::game::ui::components::CONTROL_TEXT),
+                    GeneratorAcceptorText,
+                ));
                 spawn_labeled_panel_button(row, GeneratorAction::AcceptorNext);
             });
             spawn_property_row(panel, "panel.material", (), |row| {
@@ -328,7 +350,10 @@ fn update_panel(
         ),
     >,
     mut facing_buttons: Query<
-        (&GeneratorAction, &mut BackgroundColor, &mut BorderColor),
+        (
+            &GeneratorAction,
+            &mut crate::game::ui::components::ButtonSkin,
+        ),
         With<Button>,
     >,
     added_panel: Query<

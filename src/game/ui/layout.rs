@@ -1,7 +1,7 @@
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
-use super::components::{STATUS_TEXT, absolute_text_bundle, root_node};
+use super::components::{absolute_text_bundle, root_node};
 use super::screens::{
     spawn_carried_label, spawn_hotbar, spawn_inventory_panel, spawn_item_tooltip,
 };
@@ -22,6 +22,9 @@ use crate::shared::touch_profile::TouchProfile;
 pub fn setup_menu_ui(world: &mut World) {
     let mut commands = world.commands();
     let root = commands.spawn((root_node(), UiRoot)).id();
+    commands
+        .spawn((root_node(), Pickable::IGNORE, GlobalZIndex(30_000)))
+        .with_children(spawn_item_tooltip);
     commands.insert_resource(UiRootEntity(root));
 }
 
@@ -94,7 +97,6 @@ pub fn setup_playing_ui(
             spawn_status_overlays(root);
             spawn_hotbar(root);
             spawn_carried_label(root);
-            spawn_item_tooltip(root);
             super::systems::nametag::spawn_aim_nametag(root);
             spawn_session_busy_overlay(locale, root, busy);
             spawn_virtual_remote(root, &touch, false);
@@ -170,7 +172,7 @@ fn spawn_status_overlays(root: &mut ChildSpawnerCommands) {
         absolute_text_bundle(
             "",
             STATUS_FONT,
-            STATUS_TEXT,
+            Color::WHITE,
             Some(Val::Px(18.0)),
             None,
             Some(Val::Px(18.0)),
@@ -184,7 +186,7 @@ fn spawn_status_overlays(root: &mut ChildSpawnerCommands) {
         absolute_text_bundle(
             "",
             STATUS_FONT,
-            STATUS_TEXT,
+            Color::WHITE,
             None,
             Some(Val::Px(18.0)),
             None,

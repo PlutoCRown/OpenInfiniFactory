@@ -31,6 +31,7 @@ pub(super) fn emit_inventory_slot_actions(
     mut click: On<PointerClick>,
     mut writer: MessageWriter<UiAction<InventoryAction>>,
     slots: Query<&InventorySlot>,
+    mut touch_inventory: ResMut<TouchInventoryState>,
     mode: Res<State<GameMode>>,
     ui_navigation: Res<UiNavigation>,
 ) {
@@ -43,6 +44,9 @@ pub(super) fn emit_inventory_slot_actions(
     // 背包关闭时只接受快捷栏点击（触屏切换选中）
     if !ui_navigation.is_inventory_open() && slot.area != SlotArea::Hotbar {
         return;
+    }
+    if click.pointer.id.get_touch_id().is_some() {
+        touch_inventory.drag_pointer = Some(click.pointer.position);
     }
     let button = click.button;
     click.propagate(false);
@@ -193,7 +197,9 @@ pub fn touch_inventory_drag_ended(
     let pointer = drag_end.pointer.position;
     let target = slots
         .iter()
-        .filter(|(slot, node, ..)| slot.area == SlotArea::Hotbar && node.display != Display::None)
+        .filter(|(slot, node, computed, _)| {
+            slot.area == SlotArea::Hotbar && node.display != Display::None && !computed.is_empty()
+        })
         .find_map(|(slot, _, computed, transform)| {
             let bounds = ui_logical_bounds(computed, transform);
             (pointer.x >= bounds.min.x
@@ -328,25 +334,10 @@ fn dispatch_inventory_slot_action(
     };
 
     if touch.enabled {
-        match slot.area {
-            SlotArea::Backpack => {
-                carried.clear();
-                touch_inventory.selected_backpack = clicked_item.map(|item| (slot.index, item));
-            }
-            SlotArea::Hotbar => {
-                if let Some((_, item)) = touch_inventory.selected_backpack.take() {
-                    if inventory.hotbar[slot.index] != Some(item) {
-                        inventory.hotbar[slot.index] = Some(item);
-                        solution_state.dirty = true;
-                    }
-                } else if placement.selected != slot.index {
-                    placement.selected = slot.index;
-                }
-            }
-        }
-        placement.selection.clear();
-        placement.edit_gesture = None;
-        return;
+        touch_inventory.selected_backpack = match (slot.area, carried.item(), clicked_item) {
+            (SlotArea::Backpack, None, Some(item)) => Some((slot.index, item)),
+            _ => None,
+        };
     }
 
     if slot.area == SlotArea::Hotbar {
@@ -396,23 +387,12 @@ fn pointer_button(button: MouseButton) -> PointerButton {
     }
 }
 
-/// 背包关闭后的物品归位事务，只由背包功能持有业务写资源。
-pub(super) fn return_carried_item_on_close(
+/// 关闭背包时丢弃指针副本，保留已完成的快捷栏编辑。
+pub(super) fn clear_carried_item_on_close(
     closed: On<crate::game::ui::core::runtime::OverlayClosed>,
     mut carried: ResMut<CarriedItem>,
-    mut inventory: ResMut<InventoryItems>,
-    placement: Res<PlacementState>,
-    mut solution: ResMut<SolutionState>,
 ) {
-    if closed.0 != crate::game::ui::core::runtime::UiOverlay::Inventory {
-        return;
-    }
-    if let Some(item) = carried.take() {
-        if let Some(slot) = inventory.hotbar.get_mut(placement.selected) {
-            if *slot != Some(item) {
-                *slot = Some(item);
-                solution.dirty = true;
-            }
-        }
+    if closed.0 == crate::game::ui::core::runtime::UiOverlay::Inventory {
+        carried.clear();
     }
 }

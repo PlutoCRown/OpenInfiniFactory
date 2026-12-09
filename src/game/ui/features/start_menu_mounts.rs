@@ -111,6 +111,7 @@ pub fn sync_start_menu_mounts(
         (true, None) => {
             // 须在 with_children 延后执行前解析完（延后阶段已离开 UI 命令提交）
             let spawn_ctx = SaveListSpawnCtx {
+                filters: save_state.collection.allows_puzzle_editing(),
                 preview_title: locale.t("save.preview").into(),
                 title: save_list_title(locale, save_state.collection),
                 puzzle_heading: locale.t("save.title.select_puzzle_list").to_owned(),

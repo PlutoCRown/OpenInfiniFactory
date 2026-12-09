@@ -49,69 +49,66 @@ pub fn open_new_free_prompt(locale: &I18n, commands: &mut Commands) {
 }
 
 /// 重命名选中谜题（改显示名，必要时跟着改文件夹）
-pub fn open_rename_puzzle_prompt(
-    locale: &I18n,
-    commands: &mut Commands,
-    slot: SaveSlot,
-    current_name: String,
-) {
-    let spec = text_prompt_spec(locale, "save.prompt.rename_puzzle", &current_name);
-    ui.open_text_prompt_then(commands, spec, move |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let name = requested.trim().to_string();
-        if name.is_empty() || name == current_name {
-            return;
-        }
-        let Some(new_slot) = rename_save_to(&slot, &name) else {
-            return;
-        };
-        let mut save_state = world.resource_mut::<SaveState>();
-        if save_state.current.as_ref() == Some(&slot) {
-            save_state.current = Some(new_slot.clone());
-        } else if let Some(current) = save_state.current.as_mut() {
-            if current.puzzle == slot.puzzle {
-                current.puzzle = new_slot.puzzle.clone();
+pub fn open_rename_puzzle_prompt(commands: &mut Commands, slot: SaveSlot, current_name: String) {
+    crate::game::ui::core::text_input::edit_name(
+        commands,
+        crate::game::ui::core::text_input::NameField::Puzzle,
+        current_name.clone(),
+        Some(24),
+        move |requested, world| {
+            let name = requested.trim().to_string();
+            if name.is_empty() || name == current_name {
+                return;
             }
-        }
-        if save_state.selected_puzzle.as_deref() == Some(slot.puzzle.as_str()) {
-            save_state.selected_puzzle = Some(new_slot.puzzle);
-        }
-        save_state.refresh();
-    });
+            let Some(new_slot) = rename_save_to(&slot, &name) else {
+                return;
+            };
+            let mut save_state = world.resource_mut::<SaveState>();
+            if save_state.current.as_ref() == Some(&slot) {
+                save_state.current = Some(new_slot.clone());
+            } else if let Some(current) = save_state.current.as_mut() {
+                if current.puzzle == slot.puzzle {
+                    current.puzzle = new_slot.puzzle.clone();
+                }
+            }
+            if save_state.selected_puzzle.as_deref() == Some(slot.puzzle.as_str()) {
+                save_state.selected_puzzle = Some(new_slot.puzzle);
+            }
+            save_state.refresh();
+        },
+    );
 }
 
 /// 重命名选中方案
-pub fn open_rename_solution_prompt(
-    locale: &I18n,
-    commands: &mut Commands,
-    slot: SaveSlot,
-    current_name: String,
-) {
-    let spec = text_prompt_spec(locale, "save.prompt.rename_solution", &current_name);
-    ui.open_text_prompt_then(commands, spec, move |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let name = requested.trim().to_string();
-        if name.is_empty() || name == current_name {
-            return;
-        }
-        let Some(new_slot) = rename_save_to(&slot, &name) else {
-            return;
-        };
-        let mut save_state = world.resource_mut::<SaveState>();
-        if save_state.current.as_ref() == Some(&slot) {
-            save_state.current = Some(new_slot.clone());
-        }
-        if save_state.selected_puzzle.as_deref() == Some(slot.puzzle.as_str())
-            && save_state.selected_solution.as_deref() == slot.solution.as_deref()
-        {
-            save_state.selected_solution = new_slot.solution;
-        }
-        save_state.refresh();
-    });
+pub fn open_rename_solution_prompt(commands: &mut Commands, slot: SaveSlot, current_name: String) {
+    let Some(solution) = slot.solution.clone() else {
+        return;
+    };
+    crate::game::ui::core::text_input::edit_name(
+        commands,
+        crate::game::ui::core::text_input::NameField::Solution(solution),
+        current_name.clone(),
+        Some(24),
+        move |requested, world| {
+            let name = requested.trim().to_string();
+            if name.is_empty() || name == current_name {
+                return;
+            }
+            let Some(new_slot) = rename_save_to(&slot, &name) else {
+                return;
+            };
+            let mut save_state = world.resource_mut::<SaveState>();
+            if save_state.current.as_ref() == Some(&slot) {
+                save_state.current = Some(new_slot.clone());
+            }
+            if save_state.selected_puzzle.as_deref() == Some(slot.puzzle.as_str())
+                && save_state.selected_solution.as_deref() == slot.solution.as_deref()
+            {
+                save_state.selected_solution = new_slot.solution;
+            }
+            save_state.refresh();
+        },
+    );
 }
 
 /// 输入新谜题名称，按来源决定保存成功后是否返回关卡列表。

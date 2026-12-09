@@ -273,7 +273,7 @@ fn sync_pause_menu_buttons(
     save_state: Res<SaveState>,
     solution_state: Res<SolutionState>,
     mut buttons: Query<(&MenuButtonMarker, &Children, &mut Node), With<Button>>,
-    mut texts: Query<&mut Text>,
+    mut texts: Query<&mut Text, With<crate::game::ui::types::LocalizedText>>,
     added: Query<(), Added<MenuButtonMarker>>,
 ) {
     let labels_dirty = save_state.is_changed() || locale.is_changed() || !added.is_empty();

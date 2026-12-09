@@ -30,7 +30,6 @@ pub(super) struct InventorySlotRenderState {
     had_block_icons: bool,
     slot_count: usize,
     hovered: Option<Entity>,
-    touch_selected: Option<usize>,
 }
 
 fn builder_mode_key(mode: BuilderMode) -> &'static str {
@@ -93,8 +92,6 @@ pub(super) fn update_inventory_slots(
     locale: Res<I18n>,
     placement: Res<PlacementState>,
     inventory: Res<InventoryItems>,
-    touch: Res<TouchProfile>,
-    touch_inventory: Res<TouchInventoryState>,
     block_icons: Option<Res<BlockIconAssets>>,
     mut commands: Commands,
     mut render_state: Local<InventorySlotRenderState>,
@@ -108,8 +105,7 @@ pub(super) fn update_inventory_slots(
             &InventorySlot,
             &Hovered,
             &Children,
-            &mut Node,
-            &mut BackgroundColor,
+            &mut crate::game::ui::components::FaceColor,
             &mut BorderColor,
             Option<&HoverTooltip>,
         ),
@@ -118,6 +114,7 @@ pub(super) fn update_inventory_slots(
     mut slot_texts: Query<
         &mut Text,
         (
+            Without<super::SlotNumber>,
             Without<CarriedItemPreview>,
             Without<ItemTooltipName>,
             Without<ItemTooltipDescription>,
@@ -146,59 +143,37 @@ pub(super) fn update_inventory_slots(
         }
     }
     let hover_changed = !render_state.initialized || hovered_entity != render_state.hovered;
-    let touch_selected = touch_inventory.selected_backpack.map(|(index, _)| index);
-    let touch_selected_changed =
-        !render_state.initialized || touch_selected != render_state.touch_selected;
-
     if !inventory_changed
         && !selected_changed
         && !hover_changed
         && !icons_changed
         && !icons_became_ready
         && !slots_changed
-        && !touch_selected_changed
         && !locale_changed
     {
         return;
     }
     let previous_hovered = render_state.hovered;
     let previous_selected = render_state.selected;
-    let previous_touch_selected = render_state.touch_selected;
     render_state.initialized = true;
     render_state.selected = placement.selected;
     render_state.hovered = hovered_entity;
     render_state.slot_count = slot_count;
-    render_state.touch_selected = touch_selected;
 
     let refresh_content =
         inventory_changed || icons_changed || icons_became_ready || slots_changed || locale_changed;
 
-    for (entity, slot, interaction, children, mut node, mut background, mut border, tip) in
-        &mut slot_query
-    {
+    for (entity, slot, interaction, children, mut background, mut border, tip) in &mut slot_query {
         let item = match slot.area {
             SlotArea::Hotbar => inventory.hotbar[slot.index],
             SlotArea::Backpack => inventory.backpack[slot.index],
         };
-        let next = if slot.area == SlotArea::Backpack && item.is_none() {
-            Display::None
-        } else {
-            Display::Flex
-        };
-        if node.display != next {
-            node.display = next;
-        }
-
         let refresh_style = refresh_content
             || Some(entity) == hovered_entity
             || Some(entity) == previous_hovered
             || (selected_changed
                 && slot.area == SlotArea::Hotbar
-                && (slot.index == placement.selected || slot.index == previous_selected))
-            || (touch_selected_changed
-                && slot.area == SlotArea::Backpack
-                && (Some(slot.index) == touch_selected
-                    || Some(slot.index) == previous_touch_selected));
+                && (slot.index == placement.selected || slot.index == previous_selected));
         if !refresh_style && !refresh_content {
             continue;
         }
@@ -215,11 +190,8 @@ pub(super) fn update_inventory_slots(
         let has_icon = icon_handle.is_some();
         let hovered = interaction.get();
         let selected_hotbar = slot.area == SlotArea::Hotbar && slot.index == placement.selected;
-        let selected_touch =
-            touch.enabled && slot.area == SlotArea::Backpack && touch_selected == Some(slot.index);
-
         let next_background = slot_background(item, has_icon, hovered);
-        let next_border = slot_border(selected_hotbar || selected_touch, hovered);
+        let next_border = slot_border(selected_hotbar, hovered);
         background.set_if_neq(next_background);
         border.set_if_neq(next_border);
 
@@ -269,6 +241,7 @@ pub(super) fn update_item_tooltip(
     touch_inventory: Res<TouchInventoryState>,
     hover: Res<HoverMap>,
     targets: Query<&HoverTooltip>,
+    scene: Option<Res<crate::game::ui::features::save_settings::SaveSettingsUiState>>,
     parents: Query<&ChildOf>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut tooltip: Query<(&mut Node, &mut Visibility), (With<ItemTooltip>, Without<Button>)>,
@@ -296,7 +269,10 @@ pub(super) fn update_item_tooltip(
                     },
                 )
             })
-    } else if carried.item().is_none() {
+    } else if carried.item().is_none()
+        && !(ui_navigation.is_save_settings_open()
+            && scene.is_some_and(|s| s.held.is_some() || s.editing_filter))
+    {
         let hit = hover.get(&PointerId::Mouse).and_then(|hits| {
             hits.iter()
                 .filter_map(|(&entity, hit)| {
@@ -310,14 +286,31 @@ pub(super) fn update_item_tooltip(
         });
         hit.zip(windows.single().ok().and_then(Window::cursor_position))
             .map(|(tip, cursor)| {
+                let size = window_to_ui(windows.single().unwrap().size(), &ui_scale);
                 let cursor = window_to_ui(cursor, &ui_scale);
                 (
                     tip,
                     UiRect {
-                        left: Val::Px(cursor.x + 16.0),
-                        top: Val::Px(cursor.y + 16.0),
-                        right: Val::Auto,
-                        bottom: Val::Auto,
+                        left: if size.x - cursor.x > 272.0 {
+                            Val::Px(cursor.x + 12.0)
+                        } else {
+                            Val::Auto
+                        },
+                        top: if size.y - cursor.y > 180.0 {
+                            Val::Px(cursor.y + 12.0)
+                        } else {
+                            Val::Auto
+                        },
+                        right: if size.x - cursor.x <= 272.0 {
+                            Val::Px((size.x - cursor.x + 12.0).min((size.x - 260.0).max(0.0)))
+                        } else {
+                            Val::Auto
+                        },
+                        bottom: if size.y - cursor.y <= 180.0 {
+                            Val::Px(size.y - cursor.y + 12.0)
+                        } else {
+                            Val::Auto
+                        },
                     },
                 )
             })
@@ -362,6 +355,8 @@ pub(super) fn update_item_tooltip(
 
 /// 手持物品预览：纯 Icon 居中跟光标，图标只在手持变化时更新
 pub(super) fn update_carried_item_ui(
+    navigation: Res<UiNavigation>,
+    scene: Option<Res<crate::game::ui::features::save_settings::SaveSettingsUiState>>,
     carried: Res<CarriedItem>,
     touch: Res<TouchProfile>,
     touch_inventory: Res<TouchInventoryState>,
@@ -375,7 +370,12 @@ pub(super) fn update_carried_item_ui(
         return;
     };
 
-    let Some(item) = carried.item() else {
+    let item = if navigation.is_save_settings_open() {
+        scene.as_ref().and_then(|s| s.held)
+    } else {
+        carried.item()
+    };
+    let Some(item) = item else {
         if style.display != Display::None {
             style.display = Display::None;
             *image = ImageNode::default();
@@ -414,10 +414,6 @@ pub(super) fn update_carried_item_ui(
     };
     style.set_if_neq(next);
 
-    if !carried.is_changed() && !block_icons.as_ref().is_some_and(|icons| icons.is_changed()) {
-        return;
-    }
-
     let icon_handle = match item {
         InventoryItem::Block(kind) => block_icons.as_deref().and_then(|icons| icons.get(kind)),
         InventoryItem::Area(AreaKind::Selection) => {
@@ -425,21 +421,26 @@ pub(super) fn update_carried_item_ui(
         }
         InventoryItem::LightPanel => block_icons.as_deref().and_then(|icons| icons.light_panel()),
     };
-    *image = icon_handle
-        .map(|handle| ImageNode::new(handle.clone()))
-        .unwrap_or_default();
+    let handle = icon_handle.unwrap_or_default();
+    if image.image != handle {
+        *image = ImageNode::new(handle);
+    }
 }
 
-fn slot_background(item: Option<InventoryItem>, has_icon: bool, hovered: bool) -> BackgroundColor {
+fn slot_background(
+    item: Option<InventoryItem>,
+    has_icon: bool,
+    hovered: bool,
+) -> crate::game::ui::components::FaceColor {
     let base_color = item
         .map(slot_color)
-        .unwrap_or(Color::srgb(0.255, 0.251, 0.251));
+        .unwrap_or(Color::srgb_u8(226, 232, 229));
     if has_icon && hovered {
-        Color::srgb(0.32, 0.31, 0.31).into()
+        Color::srgb_u8(205, 221, 215).into()
     } else if has_icon {
-        Color::srgb(0.255, 0.251, 0.251).into()
+        Color::srgb_u8(226, 232, 229).into()
     } else if hovered && item.is_none() {
-        Color::srgb(0.32, 0.31, 0.31).into()
+        Color::srgb_u8(205, 221, 215).into()
     } else if hovered {
         base_color.with_alpha(1.0).into()
     } else {
@@ -449,12 +450,7 @@ fn slot_background(item: Option<InventoryItem>, has_icon: bool, hovered: bool) -
 
 fn slot_border(selected_hotbar: bool, hovered: bool) -> BorderColor {
     if selected_hotbar {
-        BorderColor {
-            top: Color::srgb(1.0, 0.94, 0.80),
-            left: Color::srgb(1.0, 0.94, 0.80),
-            right: Color::srgb(0.36, 0.25, 0.12),
-            bottom: Color::srgb(0.36, 0.25, 0.12),
-        }
+        BorderColor::all(crate::game::ui::components::CONTROL_TEXT)
     } else if hovered {
         hover_border()
     } else {
@@ -530,5 +526,47 @@ mod tooltip_tests {
             app.world().get::<Visibility>(tooltip),
             Some(&Visibility::Hidden)
         );
+    }
+}
+
+/// 背包打开时使用面板内的快捷栏；游玩时显示屏幕底部的快捷栏。
+pub(super) fn show_hud_hotbar(
+    navigation: Res<UiNavigation>,
+    mut bars: Query<&mut Node, With<super::HudHotbar>>,
+) {
+    let display = if navigation.is_inventory_open() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    for mut node in &mut bars {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
+/// 物品目录保留最近一次拾取的说明，放入快捷栏后仍可阅读。
+pub(super) fn inspect_inventory_item(
+    locale: Res<I18n>,
+    carried: Res<CarriedItem>,
+    placement: Res<PlacementState>,
+    inventory: Res<InventoryItems>,
+    mut last: Local<Option<InventoryItem>>,
+    mut labels: Query<&mut Text, With<super::ItemInspection>>,
+) {
+    if let Some(item) = carried.item() {
+        *last = Some(item);
+    }
+    let Some(item) = (*last).or(inventory.hotbar[placement.selected]) else {
+        return;
+    };
+    let Ok(mut text) = labels.single_mut() else {
+        return;
+    };
+    let name = locale.t(item.name_key());
+    let desc = locale.t(item.description_key());
+    if text.0.split_once('　') != Some((name, desc)) {
+        text.0 = format!("{name}　{desc}");
     }
 }

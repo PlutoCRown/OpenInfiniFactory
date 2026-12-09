@@ -284,7 +284,7 @@ pub fn update_text_prompt_ui(
                 editable.queue_edit(TextEdit::clear_ime_compose());
             }
         }
-        if let Ok(mut window) = windows.single_mut() {
+        if focused_prompt && let Ok(mut window) = windows.single_mut() {
             if window.ime_enabled {
                 window.ime_enabled = false;
             }

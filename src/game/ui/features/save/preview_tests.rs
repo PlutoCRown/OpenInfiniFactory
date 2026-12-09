@@ -375,14 +375,11 @@ fn assert_save_layout(world: &mut World) {
         "{left_margin} vs {right_margin}"
     );
     let edit = find(SaveListAction::EditSelectedPuzzle);
-    for action in [
-        SaveListAction::RenameSelectedPuzzle,
-        SaveListAction::DeleteSelectedPuzzle,
-    ] {
-        let icon = find(action);
+    {
+        let icon = find(SaveListAction::RenameSelectedPuzzle);
         assert!((icon.1.height() - edit.1.height()).abs() < 1.0);
         assert!((icon.1.center().y - edit.1.center().y).abs() < 1.0);
-        assert_eq!(icon.2, edit.2);
+        assert!(icon.1.max.x <= edit.1.min.x);
     }
     let title_parent = world
         .query_filtered::<&ChildOf, With<SaveListPreviewTitle>>()
@@ -400,18 +397,23 @@ fn assert_save_layout(world: &mut World) {
         )
     };
     assert!(bounds(title_parent).intersect(bounds(edit.2)).is_empty());
-    for action in [
-        SaveListAction::DeleteSelectedPuzzle,
-        SaveListAction::DeleteSelectedSolution,
-    ] {
-        assert!(find(action).3.kind == ButtonKind::Destructive);
-    }
+    let delete = find(SaveListAction::DeleteSelectedPuzzle);
+    assert_eq!(delete.2, start.2);
+    assert!(delete.1.max.x < start.1.min.x);
+    let tools = world
+        .query::<(&super::types::SolutionTool, &ButtonSkin)>()
+        .iter(world)
+        .filter(|(tool, skin)| {
+            tool.1 == SaveListAction::DeleteSelectedSolution && skin.kind == ButtonKind::Destructive
+        })
+        .count();
+    assert_eq!(tools, 2);
     let host = world
         .query_filtered::<Entity, With<SaveListSolutionRows>>()
         .single(world)
         .unwrap();
     let mut cards: Vec<_> = buttons.iter().filter(|button| button.2 == host).collect();
-    cards.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    cards.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
     let row = ui_logical_bounds(
         world.get::<ComputedNode>(host).unwrap(),
         world.get::<UiGlobalTransform>(host).unwrap(),
@@ -419,11 +421,11 @@ fn assert_save_layout(world: &mut World) {
     assert!(cards.len() >= 2, "需要同时显示现有方案和新建方案卡片");
     for card in &cards {
         assert!(card.1.width() > 0.0 && card.1.height() > 0.0);
-        assert!(card.1.height() >= row.height() * 0.8);
-        assert!((card.1.center().y - row.center().y).abs() <= 2.0 * pixel);
+        assert!(card.1.width() >= row.width() * 0.9);
+        assert!((card.1.center().x - row.center().x).abs() <= 2.0 * pixel);
     }
     for pair in cards.windows(2) {
-        assert!((pair[0].1.center().y - pair[1].1.center().y).abs() < 1.0);
-        assert!(pair[1].1.min.x > pair[0].1.max.x);
+        assert!((pair[0].1.center().x - pair[1].1.center().x).abs() < 1.0);
+        assert!(pair[1].1.min.y > pair[0].1.max.y);
     }
 }

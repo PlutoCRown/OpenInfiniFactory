@@ -212,11 +212,27 @@ pub fn dispatch_save_settings_actions(
                     state.data.solution_spawn = Some(spawn);
                 }
             }
+            SaveSettingsAction::ShowPage(page) => {
+                state.page = page;
+                state.held = None;
+                state.editing_filter = false;
+            }
+            SaveSettingsAction::TogglePaletteEdit => {
+                state.editing_filter = !state.editing_filter;
+                state.held = None;
+            }
             SaveSettingsAction::ToggleFactoryFilterMode => {
                 state.data.factory_block_filter.mode = match state.data.factory_block_filter.mode {
                     FactoryBlockFilterMode::Blacklist => FactoryBlockFilterMode::Whitelist,
                     FactoryBlockFilterMode::Whitelist => FactoryBlockFilterMode::Blacklist,
                 };
+                prune_disabled_hotbar(&mut state);
+            }
+            SaveSettingsAction::ToggleFactoryBlock(kind) if !state.editing_filter => {
+                if state.data.factory_block_filter.allows(kind) {
+                    let item = crate::game::ui::types::InventoryItem::Block(kind);
+                    state.held = (state.held != Some(item)).then_some(item);
+                }
             }
             SaveSettingsAction::ToggleFactoryBlock(kind) => {
                 if let Some(index) = state
@@ -230,29 +246,47 @@ pub fn dispatch_save_settings_actions(
                 } else {
                     state.data.factory_block_filter.kinds.push(kind);
                 }
+                prune_disabled_hotbar(&mut state);
             }
             SaveSettingsAction::SelectHotbarSlot(index) => {
-                if state.edit_mode && index < HOTBAR_SLOTS {
+                if state.edit_mode && !state.editing_filter && index < HOTBAR_SLOTS {
                     state.selected_hotbar_slot = index;
+                    if let Some(item) = state.held.take() {
+                        let mut bar = InventoryItems::for_solution(
+                            Some(&state.data.factory_block_filter),
+                            state.data.solution_hotbar,
+                        )
+                        .to_saved_hotbar();
+                        bar[index] = Some(item.into());
+                        state.data.solution_hotbar = Some(bar);
+                    }
                 }
             }
-            SaveSettingsAction::AssignHotbarItem(item) => {
-                if !state.edit_mode
-                    || item
-                        .and_then(|item| item.block())
-                        .is_some_and(|kind| !state.data.factory_block_filter.allows(kind))
+            SaveSettingsAction::AssignHotbarItem(Some(item)) => {
+                if !state.editing_filter
+                    && item
+                        .block()
+                        .is_none_or(|kind| state.data.factory_block_filter.allows(kind))
                 {
-                    continue;
+                    state.held = (state.held != Some(item)).then_some(item);
                 }
-                let index = state.selected_hotbar_slot;
-                let hotbar = state.data.solution_hotbar.get_or_insert_with(|| {
-                    InventoryItems::for_solution(None, None).to_saved_hotbar()
-                });
-                hotbar[index] = item.map(Into::into);
+            }
+            SaveSettingsAction::AssignHotbarItem(None) => {
+                if !state.editing_filter {
+                    let mut bar = InventoryItems::for_solution(
+                        Some(&state.data.factory_block_filter),
+                        state.data.solution_hotbar,
+                    )
+                    .to_saved_hotbar();
+                    bar[state.selected_hotbar_slot] = None;
+                    state.data.solution_hotbar = Some(bar);
+                    state.held = None;
+                }
             }
             SaveSettingsAction::ResetHotbar => {
-                if state.edit_mode {
+                if state.edit_mode && !state.editing_filter {
                     state.data.solution_hotbar = None;
+                    state.held = None;
                 }
             }
             SaveSettingsAction::ClearSkybox => {
@@ -343,6 +377,18 @@ pub fn dispatch_save_settings_actions(
                 solution.save_checkpoint = persistent_storage::SaveCheckpoint::current();
                 state.checkpoint = Some(solution.save_checkpoint);
                 state.status = locale.t("status.session_saving").into();
+            }
+        }
+    }
+}
+
+/// 删除草稿快捷栏中刚刚被禁用的方块。
+fn prune_disabled_hotbar(state: &mut SaveSettingsUiState) {
+    if let Some(bar) = &mut state.data.solution_hotbar {
+        for slot in bar {
+            if matches!(slot, Some(crate::shared::save::SavedHotbarItem::Block(kind)) if !state.data.factory_block_filter.allows(*kind))
+            {
+                *slot = None;
             }
         }
     }

@@ -281,7 +281,7 @@ impl SettingsField {
         ((self.value(settings) - slider.min) / (slider.max - slider.min) * 100.0).clamp(0.0, 100.0)
     }
 
-    pub fn display(self, locale: &I18n, settings: &GameConfig, preview: Option<f32>) -> String {
+    pub fn display(self, settings: &GameConfig, preview: Option<f32>) -> String {
         let value = preview
             .and_then(|percent| {
                 self.slider().map(|slider| {
@@ -291,28 +291,9 @@ impl SettingsField {
             })
             .unwrap_or_else(|| self.value(settings));
         match self {
-            Self::Fov => format!("FOV {value:.0}"),
-            Self::UiScale => {
-                let scale = format!("{value:.1}");
-                locale.fmt("settings.ui_scale", &[("scale", scale.as_str())])
-            }
-            Self::Gravity => {
-                let scale = format!("{value:.1}");
-                locale.fmt("settings.gravity_value", &[("scale", scale.as_str())])
-            }
-            Self::MouseSensitivityX => {
-                let scale = format!("{value:.1}");
-                locale.fmt(
-                    "settings.mouse_sensitivity_value",
-                    &[("scale", scale.as_str())],
-                )
-            }
-            Self::MouseSensitivityY => {
-                let scale = format!("{value:.1}");
-                locale.fmt(
-                    "settings.mouse_sensitivity_value",
-                    &[("scale", scale.as_str())],
-                )
+            Self::Fov => format!("{value:.0}°"),
+            Self::UiScale | Self::Gravity | Self::MouseSensitivityX | Self::MouseSensitivityY => {
+                format!("{value:.1}×")
             }
             Self::VirtualControlsOpacity => format!("{value:.2}"),
             Self::RenderScale | Self::MasterVolume | Self::MusicVolume | Self::SfxVolume => {

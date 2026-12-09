@@ -77,7 +77,7 @@ pub fn update_save_list_rows(
         return;
     }
 
-    let puzzle_rows = save_list_puzzle_rows(&save_state);
+    let puzzle_rows = save_list_puzzle_rows(&save_state, render_state.filter);
     let free_selected = selected_top_level_kind(&save_state) == Some(SaveKind::Free);
     let solution_rows = if free_selected {
         Vec::new()
@@ -125,7 +125,7 @@ pub fn update_save_list_rows(
         let preview = save_state
             .top_level_worlds()
             .find(|entry| Some(&entry.slot.puzzle) == save_state.selected_puzzle.as_ref())
-            .map(|entry| entry.slot.display_name())
+            .map(|entry| entry.name.clone())
             .unwrap_or_else(|| locale.t("save.preview").to_owned());
         for (mut text, is_preview) in &mut titles {
             let label = if is_preview { &preview } else { &title };
@@ -183,13 +183,21 @@ pub fn update_save_list_rows(
 
 /// 刷新封面图（后台读盘解码，不阻塞点选；含 object-fit: cover 尺寸）
 pub fn update_save_list_cover(
+    locale: Res<I18n>,
     mode: Res<State<GameMode>>,
     navigation: Res<UiNavigation>,
     save_state: Res<SaveState>,
     mut render_state: ResMut<SaveListRenderState>,
     mut images: ResMut<Assets<Image>>,
     mut cover_images: Query<(&mut ImageNode, &mut Node), With<SaveListCoverImage>>,
-    mut cover_loading: Query<&mut Visibility, With<SaveListCoverLoading>>,
+    mut cover_loading: Query<
+        (
+            &mut Visibility,
+            &mut Text,
+            &mut crate::game::ui::types::LocalizedText,
+        ),
+        With<SaveListCoverLoading>,
+    >,
     cover_hosts: Query<&ComputedNode, With<SaveListCoverHost>>,
 ) {
     if !save_list_visible(&mode, &navigation) {
@@ -231,12 +239,14 @@ pub fn update_save_list_cover(
             node.display = Display::None;
         }
         let show_loading = !next_key.is_empty();
-        for mut visibility in cover_loading.iter_mut() {
-            *visibility = if show_loading {
-                Visibility::Visible
+        for (mut visibility, mut text, mut label) in &mut cover_loading {
+            label.key = if show_loading {
+                "save.cover_loading"
             } else {
-                Visibility::Hidden
+                "save.choose_preview"
             };
+            text.0 = locale.t(label.key).to_owned();
+            *visibility = Visibility::Visible;
         }
         if let Some(slot) = cover_slot {
             let key = next_key.clone();
@@ -261,8 +271,14 @@ pub fn update_save_list_cover(
         match block_on(future::poll_once(&mut task)) {
             Some((done_key, image_opt)) => {
                 if render_state.cover_key.as_deref() == Some(done_key.as_str()) {
-                    for mut visibility in cover_loading.iter_mut() {
-                        *visibility = Visibility::Hidden;
+                    for (mut visibility, mut text, mut label) in &mut cover_loading {
+                        if image_opt.is_some() {
+                            *visibility = Visibility::Hidden;
+                        } else {
+                            label.key = "save.no_cover";
+                            text.0 = locale.t(label.key).to_owned();
+                            *visibility = Visibility::Visible;
+                        }
                     }
                     match image_opt {
                         Some(image) => {
@@ -476,8 +492,9 @@ pub fn update_save_list_styles(
                     } else {
                         Color::srgb(0.45, 0.45, 0.47)
                     };
-                    if text.0 != "★" {
-                        text.0 = "★".to_string();
+                    let symbol = if view.favorite { "★" } else { "☆" };
+                    if text.0 != symbol {
+                        text.0 = symbol.to_owned();
                     }
                     if color.0 != next_color {
                         color.0 = next_color;

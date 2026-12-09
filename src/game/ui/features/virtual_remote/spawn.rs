@@ -25,11 +25,11 @@ const ACTION_BTN: f32 = 72.0;
 const SMALL_BTN: f32 = 56.0;
 
 /// 控件默认底色
-pub const CTRL_BG: Color = Color::srgba(0.35, 0.38, 0.42, 0.55);
+pub const CTRL_BG: Color = Color::srgba(0.15, 0.19, 0.21, 0.60);
 /// 控件按下底色
 pub const CTRL_BG_PRESSED: Color = Color::srgba(0.18, 0.20, 0.24, 0.82);
 /// 摇杆芯默认色
-pub const KNOB_BG: Color = Color::srgba(0.75, 0.78, 0.82, 0.75);
+pub const KNOB_BG: Color = Color::srgba(0.91, 0.94, 0.91, 0.86);
 /// 摇杆芯按下色
 pub const KNOB_BG_PRESSED: Color = Color::srgba(0.55, 0.58, 0.62, 0.95);
 
@@ -233,6 +233,26 @@ fn spawn_control(
 
     entity.with_children(|btn| {
         if id == VirtualControlId::Joystick {
+            for (left, top, horizontal) in [
+                (50.0, 9.0, false),
+                (50.0, 91.0, false),
+                (9.0, 50.0, true),
+                (91.0, 50.0, true),
+            ] {
+                btn.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(left),
+                        top: Val::Percent(top),
+                        width: Val::Percent(if horizontal { 8.0 } else { 2.0 }),
+                        height: Val::Percent(if horizontal { 2.0 } else { 8.0 }),
+                        ..default()
+                    },
+                    UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+                    BackgroundColor(Color::srgba(0.90, 0.94, 0.92, 0.68)),
+                    Pickable::IGNORE,
+                ));
+            }
             let mut knob = Node::default();
             // 生成时无窗口；offset=0 时 outer 仅作除数占位
             apply_knob_node(&mut knob, control_ref_size(id, transform), Vec2::ZERO);

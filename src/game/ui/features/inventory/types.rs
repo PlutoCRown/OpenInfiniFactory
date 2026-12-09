@@ -31,3 +31,15 @@ impl TouchInventoryState {
         self.dragging = false;
     }
 }
+
+/// 快捷栏表面与编号脱离物品文本刷新。
+#[derive(Component)]
+pub struct HudHotbar;
+
+/// 快捷栏定位编号。
+#[derive(Component)]
+pub struct SlotNumber;
+
+/// 背包中显示最近拿起物品的名称和说明。
+#[derive(Component)]
+pub struct ItemInspection;

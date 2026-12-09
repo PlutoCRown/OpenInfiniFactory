@@ -1,7 +1,6 @@
 use bevy::prelude::*;
 use bevy::ui_widgets::{Slider, SliderRange, SliderThumb, SliderValue, TrackClick};
 
-use super::surface::{recessed_surface, surface_gradient, surface_shadow};
 use super::text::default_button_size;
 
 /// 原生滑条已填充部分。
@@ -11,21 +10,28 @@ pub struct SliderFill;
 #[derive(Component)]
 pub struct SliderKnob;
 /// 便于抓取的滑块宽度，不改变原生 Slider 的取值方式。
-const THUMB_WIDTH: f32 = 14.0;
+const THUMB_WIDTH: f32 = 18.0;
 
 /// 凹槽轨道只使用 Slider，不再同时承担普通按钮的悬停外观。
 pub fn slider_bundle(action: impl Component + Copy, initial_value: f32) -> impl Bundle {
     (
-        recessed_surface(
+        Node {
+            width: Val::Percent(100.0),
+            height: Val::Px(default_button_size(24.0)),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        children![(
             Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(default_button_size(22.0)),
-                padding: UiRect::all(Val::Px(3.0)),
-                align_items: AlignItems::Center,
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                height: Val::Px(4.0),
                 ..default()
             },
-            Color::srgb(0.13, 0.125, 0.13),
-        ),
+            BackgroundColor(Color::srgb_u8(183, 196, 190)),
+            Pickable::IGNORE
+        )],
         Slider {
             track_click: TrackClick::Snap,
             ..default()
@@ -36,17 +42,16 @@ pub fn slider_bundle(action: impl Component + Copy, initial_value: f32) -> impl 
     )
 }
 
-/// 暖色填充与按钮悬停共享琥珀色，避免额外引入一套蓝色控件。
+/// 墨色填充表示当前位置到轨道起点的距离。
 pub fn slider_fill(percent: f32) -> impl Bundle {
     (
         Node {
             width: Val::Percent(percent.clamp(0.0, 100.0)),
-            height: Val::Percent(100.0),
+            height: Val::Px(4.0),
             border_radius: BorderRadius::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(Color::srgb(0.68, 0.46, 0.21)),
-        surface_gradient(false),
+        BackgroundColor(super::surface::CONTROL_TEXT),
         SliderFill,
         Pickable::IGNORE,
     )
@@ -69,20 +74,17 @@ pub fn position_slider_thumb(node: &mut Node, percent: f32) {
 pub fn slider_knob(percent: f32) -> impl Bundle {
     let mut node = Node {
         position_type: PositionType::Absolute,
-        top: Val::Px(1.0),
-        bottom: Val::Px(1.0),
+        height: Val::Px(THUMB_WIDTH),
         width: Val::Px(THUMB_WIDTH),
         border: UiRect::all(Val::Px(1.0)),
-        border_radius: BorderRadius::all(Val::Px(2.0)),
+        border_radius: BorderRadius::MAX,
         ..default()
     };
     position_slider_thumb(&mut node, percent);
     (
         node,
-        BackgroundColor(Color::srgb(0.63, 0.62, 0.60)),
+        BackgroundColor(Color::WHITE),
         BorderColor::all(Color::srgb(0.25, 0.23, 0.21)),
-        surface_gradient(false),
-        surface_shadow(false),
         SliderKnob,
         SliderThumb,
         Pickable::IGNORE,

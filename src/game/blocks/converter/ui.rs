@@ -8,7 +8,7 @@ use crate::game::block_editing::BlockPanelDropdownDeps;
 use crate::game::block_editing::OpenBlockPanelDropdown;
 use crate::game::block_editing::widgets::{
     click_material_slot, hover_tooltip_material, set_hover_tooltip, spawn_material_icon_list,
-    spawn_material_icon_toggle, spawn_property_row, sync_dropdown_overlay, update_material_icon,
+    spawn_material_icon_toggle, sync_dropdown_overlay, update_material_icon,
 };
 use crate::game::block_editing::world_refresh::apply_block_settings_edit;
 use crate::game::blocks::panels::BlockPanelHooks;
@@ -74,12 +74,39 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
         PanelOptions::new(Val::Auto, "converter.title").closable(),
         UiPanelBinding(UiPanelId::Converter),
         |panel| {
-            spawn_property_row(panel, "panel.input", ConverterInputRow, |row| {
-                spawn_material_icon_toggle(row, ConverterInputSlot, ConverterAction::ToggleInput);
-            });
-            spawn_property_row(panel, "panel.output", (), |row| {
-                spawn_material_icon_toggle(row, ConverterOutputSlot, ConverterAction::ToggleOutput);
-            });
+            panel
+                .spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(16.0),
+                    ..default()
+                })
+                .with_children(|flow| {
+                    flow.spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(16.0),
+                            ..default()
+                        },
+                        ConverterInputRow,
+                    ))
+                    .with_children(|input| {
+                        spawn_material_icon_toggle(
+                            input,
+                            ConverterInputSlot,
+                            ConverterAction::ToggleInput,
+                        );
+                        input.spawn(crate::game::ui::components::text(
+                            "→",
+                            26.0,
+                            crate::game::ui::components::CONTROL_TEXT,
+                        ));
+                    });
+                    spawn_material_icon_toggle(
+                        flow,
+                        ConverterOutputSlot,
+                        ConverterAction::ToggleOutput,
+                    );
+                });
         },
     );
 }

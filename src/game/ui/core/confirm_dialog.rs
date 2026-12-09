@@ -3,8 +3,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
 use crate::game::ui::components::{
-    STATUS_TEXT, auto_width_button, flex_row_auto, panel_bundle_auto, panel_content,
-    panel_title_bar, panel_title_label, text,
+    STATUS_TEXT, auto_width_button, panel_bundle_auto, panel_content, panel_title_bar,
+    panel_title_label, text,
 };
 use crate::game::ui::core::host::{UiAction, UiActionKind, UiInstanceId};
 use crate::game::ui::core::panel::PanelVisibility;
@@ -119,12 +119,22 @@ pub fn spawn_confirm_dialog(root: &mut ChildSpawnerCommands, instance: UiInstanc
                         ConfirmMessageText,
                     ),
                     (
-                        flex_row_auto(34.0, 8.0),
+                        Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::FlexEnd,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        },
                         children![
                             (
                                 auto_width_button(34.0),
                                 instance,
                                 ConfirmButtonId::Confirm,
+                                crate::game::ui::components::ButtonSkin {
+                                    kind: crate::game::ui::components::ButtonKind::Positive,
+                                    ..default()
+                                },
                                 children![(text("", 15.0, Color::WHITE), TextLayout::no_wrap())]
                             ),
                             (

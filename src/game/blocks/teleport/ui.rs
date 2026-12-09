@@ -68,8 +68,26 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
         UiPanelBinding(UiPanelId::Teleport),
         |panel| {
             spawn_property_row(panel, "panel.name", (), |row| {
-                row.spawn((text("", 18.0, Color::WHITE), TeleportNameText));
-                spawn_rename_icon_button(row);
+                row.spawn((
+                    Node {
+                        min_width: Val::Px(160.0),
+                        column_gap: Val::Px(8.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..default()
+                    },
+                    crate::game::ui::core::text_input::NameField::Teleport,
+                    TeleportAction::StartRename,
+                    Pickable::default(),
+                ))
+                .with_children(|field| {
+                    field.spawn((
+                        Pickable::IGNORE,
+                        text("", 18.0, crate::game::ui::components::CONTROL_TEXT),
+                        TeleportNameText,
+                    ));
+                    spawn_rename_icon_button(field);
+                });
             });
             spawn_property_row(panel, "panel.pair", (), |row| {
                 spawn_text_dropdown_toggle(row, TeleportAction::TogglePair, TeleportPairLabel);
@@ -89,18 +107,12 @@ pub fn spawn_overlays(root: &mut ChildSpawnerCommands) {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(3.0),
             padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::all(Val::Px(1.0)),
+            border: UiRect::ZERO,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.10, 0.11, 0.12, 0.98)),
-        BorderColor::all(Color::srgba(0.48, 0.54, 0.58, 0.85)),
-        BoxShadow::new(
-            Color::srgba(0.0, 0.0, 0.0, 0.58),
-            Val::Px(0.0),
-            Val::Px(5.0),
-            Val::Px(1.0),
-            Val::Px(12.0),
-        ),
+        crate::game::ui::components::CutSurface::Panel,
+        crate::game::ui::components::FaceColor(Color::srgb_u8(250, 250, 246)),
+        BorderColor::all(Color::srgb_u8(100, 113, 112)),
         Visibility::Hidden,
         GlobalZIndex(20_000),
         TeleportPairList,
@@ -156,7 +168,6 @@ fn on_click(
     mut click: On<PointerClick>,
     ui_navigation: Res<UiNavigation>,
     mut open_dropdown: ResMut<OpenBlockPanelDropdown>,
-    locale: Res<crate::shared::i18n::I18n>,
     mut solution_state: ResMut<SolutionState>,
     mut edit_history: ResMut<EditHistory>,
     mut world: EditableWorldParams,
@@ -178,7 +189,7 @@ fn on_click(
     match action {
         TeleportAction::StartRename => {
             let name = world.world.teleport_settings(pos).name;
-            open_teleport_rename_prompt(&locale, &mut world.commands, pos, name);
+            open_teleport_rename_prompt(&mut world.commands, pos, name);
         }
         TeleportAction::TogglePair => open_dropdown.toggle(UiPanelId::Teleport, PAIR_SLOT),
         TeleportAction::SetPair(partner) => {

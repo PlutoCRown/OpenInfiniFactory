@@ -2,10 +2,10 @@ use bevy::prelude::*;
 
 use super::button::{BUTTON_BG, ButtonSkin, raised_border, text_button};
 
-/// 页签选中面与下方内容框共享同一灰色，形成连续的实体表面。
-pub const TAB_PANEL_BG: Color = Color::srgb_u8(65, 64, 64);
+/// 常态页签透明，让选中下划线承担导航反馈。
+pub const TAB_PANEL_BG: Color = Color::NONE;
 
-/// 选中页签跨过内容框顶边的连接片，不参与布局或鼠标命中。
+/// 选中页签底部的短下划线。
 #[derive(Component)]
 pub struct TabJoin;
 
@@ -26,21 +26,10 @@ pub fn tab_bar() -> impl Bundle {
     }
 }
 
-/// 页签保留原生按钮交互，上圆角、连续底面和连接片使用独立外观。
+/// 页签使用原生按钮交互，底部标记独立于标签布局。
 pub fn tab_button(style: Node) -> impl Bundle {
     (
-        text_button(
-            Node {
-                border_radius: BorderRadius {
-                    top_left: Val::Px(5.0).into(),
-                    top_right: Val::Px(5.0).into(),
-                    ..default()
-                },
-                ..style
-            },
-            raised_border(),
-            BUTTON_BG,
-        ),
+        text_button(style, raised_border(), BUTTON_BG),
         ButtonSkin {
             tab: true,
             ..default()
@@ -50,20 +39,20 @@ pub fn tab_button(style: Node) -> impl Bundle {
             TabJoin,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Percent(100.0),
-                left: Val::Px(-1.0),
-                right: Val::Px(-1.0),
-                height: Val::Px(13.0),
+                bottom: Val::ZERO,
+                left: Val::Px(4.0),
+                right: Val::Px(4.0),
+                height: Val::Px(3.0),
                 ..default()
             },
-            BackgroundColor(TAB_PANEL_BG),
+            BackgroundColor(super::surface::CONTROL_TEXT),
             Visibility::Hidden,
             Pickable::IGNORE,
         )],
     )
 }
 
-/// 页签下方的凸起灰色框包住独立凹槽，顶边由选中页签的连接片覆盖。
+/// 页签内容区使用细线分隔并保留阅读边距。
 pub fn tab_content() -> impl Bundle {
     (
         Node {
@@ -76,11 +65,6 @@ pub fn tab_content() -> impl Bundle {
             ..default()
         },
         BackgroundColor(TAB_PANEL_BG),
-        BorderColor {
-            top: Color::srgb_u8(104, 102, 101),
-            left: Color::srgb_u8(78, 76, 75),
-            right: Color::srgb_u8(38, 34, 32),
-            bottom: Color::srgb_u8(24, 22, 21),
-        },
+        BorderColor::all(Color::srgb_u8(193, 201, 199)),
     )
 }

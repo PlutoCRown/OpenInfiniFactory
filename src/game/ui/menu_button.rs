@@ -40,7 +40,7 @@ pub fn spawn_menu_button(
     let height = if is_main && !quit { 50.0 } else { 34.0 };
     let kind = if quit {
         ButtonKind::Destructive
-    } else if is_main && index == 0 {
+    } else if index == 0 {
         ButtonKind::Positive
     } else {
         ButtonKind::Standard
@@ -53,6 +53,27 @@ pub fn spawn_menu_button(
             ButtonSkin { kind, ..default() },
         ))
         .with_children(|button| {
+            if !is_main {
+                let symbol = match label_key {
+                    "button.resume" => "▷",
+                    "button.toggle_builder_mode" => "⇄",
+                    "button.save_world" => "▣",
+                    "button.export_as_puzzle" | "button.save_as_new_puzzle" => "↗",
+                    "button.reset_solution" => "↺",
+                    "button.settings" => "⚙",
+                    "button.save_settings" => "◩",
+                    _ => "←",
+                };
+                button.spawn((
+                    crate::game::ui::components::text(symbol, 16.0, CONTROL_TEXT),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(14.0),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+            }
             button.spawn((
                 Text::default(),
                 TextFont {

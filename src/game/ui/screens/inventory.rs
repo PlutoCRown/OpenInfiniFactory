@@ -70,6 +70,7 @@ pub fn spawn_hotbar(root: &mut ChildSpawnerCommands) {
                     ..default()
                 }),
                 GlobalZIndex(5),
+                crate::game::ui::features::inventory::HudHotbar,
             ))
             .with_children(|outer| {
                 outer
@@ -116,14 +117,11 @@ pub fn spawn_inventory_panel(
         ),
         "inventory.title",
     )
-    .start_hidden();
+    .start_hidden()
+    .closable();
     if entry == WorldEntryMode::Free {
         // 页签内容框比通用凹槽稍宽，补足边缘以保留原有槽位列数。
         options = options.flat_content();
-    }
-    // 触控无 Esc，标题栏需要关钮
-    if touch.enabled {
-        options = options.closable();
     }
     spawn_panel_with_title(
         root,
@@ -133,49 +131,87 @@ pub fn spawn_inventory_panel(
         InventoryTitleText,
         PanelCloseButton,
         |panel| {
-            if entry == WorldEntryMode::Free {
-                panel
-                    .spawn(Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        ..default()
-                    })
-                    .with_children(|body| {
-                        body.spawn(tab_bar()).with_children(|tabs| {
-                            for (tab, key) in [
-                                (FreeInventoryTab::Edit, "mode.edit"),
-                                (FreeInventoryTab::Play, "mode.play"),
-                                (FreeInventoryTab::Material, "inventory.tab.material"),
-                            ] {
-                                tabs.spawn((
-                                    tab_button(Node {
-                                        height: Val::Px(default_button_size(36.0)),
+            panel
+                .spawn(crate::game::ui::components::scroll_container())
+                .with_children(|scroll| {
+                    scroll
+                        .spawn(crate::game::ui::components::scroll_content(0.0))
+                        .with_children(|panel| {
+                            if entry == WorldEntryMode::Free {
+                                panel
+                                    .spawn(Node {
+                                        width: Val::Percent(100.0),
+                                        flex_direction: FlexDirection::Column,
                                         ..default()
-                                    }),
-                                    InventoryTabButton(tab),
-                                ))
-                                .with_children(|button| {
-                                    button
-                                        .spawn(text(locale.t(key).to_owned(), 13.0, Color::WHITE))
-                                        .insert(TextFont {
-                                            font_size: default_font_size(13.0),
-                                            weight: FontWeight::SEMIBOLD,
-                                            ..default()
+                                    })
+                                    .with_children(|body| {
+                                        body.spawn(tab_bar()).with_children(|tabs| {
+                                            for (tab, key) in [
+                                                (FreeInventoryTab::Edit, "mode.edit"),
+                                                (FreeInventoryTab::Play, "mode.play"),
+                                                (
+                                                    FreeInventoryTab::Material,
+                                                    "inventory.tab.material",
+                                                ),
+                                            ] {
+                                                tabs.spawn((
+                                                    tab_button(Node {
+                                                        height: Val::Px(default_button_size(36.0)),
+                                                        ..default()
+                                                    }),
+                                                    InventoryTabButton(tab),
+                                                ))
+                                                .with_children(|button| {
+                                                    button
+                                                        .spawn(text(
+                                                            locale.t(key).to_owned(),
+                                                            13.0,
+                                                            Color::WHITE,
+                                                        ))
+                                                        .insert(TextFont {
+                                                            font_size: default_font_size(13.0),
+                                                            weight: FontWeight::SEMIBOLD,
+                                                            ..default()
+                                                        });
+                                                });
+                                            }
                                         });
-                                });
+                                        body.spawn(tab_content()).with_children(|frame| {
+                                            frame
+                                                .spawn(recessed_surface(
+                                                    inventory_grid_node(),
+                                                    PANEL_INSET_BG,
+                                                ))
+                                                .with_children(spawn_inventory_grid);
+                                        });
+                                    });
+                            } else {
+                                panel
+                                    .spawn(inventory_grid_node())
+                                    .with_children(spawn_inventory_grid);
                             }
+                            panel.spawn((
+                                text("", 12.0, crate::game::ui::components::CONTROL_TEXT),
+                                crate::game::ui::features::inventory::ItemInspection,
+                                Pickable::IGNORE,
+                            ));
+                            panel.spawn(crate::game::ui::components::localized_text(
+                                "inventory.hotbar",
+                                14.0,
+                                crate::game::ui::components::CONTROL_TEXT,
+                            ));
+                            panel.spawn(inventory_grid_node()).with_children(|bar| {
+                                for index in 0..HOTBAR_SLOTS {
+                                    spawn_slot(bar, SlotArea::Hotbar, index);
+                                }
+                            });
+                            panel.spawn(crate::game::ui::components::localized_text(
+                                "inventory.help",
+                                11.0,
+                                crate::game::ui::components::STATUS_TEXT,
+                            ));
                         });
-                        body.spawn(tab_content()).with_children(|frame| {
-                            frame
-                                .spawn(recessed_surface(inventory_grid_node(), PANEL_INSET_BG))
-                                .with_children(spawn_inventory_grid);
-                        });
-                    });
-            } else {
-                panel
-                    .spawn(inventory_grid_node())
-                    .with_children(spawn_inventory_grid);
-            }
+                });
         },
     );
 }

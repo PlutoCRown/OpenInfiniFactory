@@ -1,3 +1,30 @@
+/// 玩家存档列表的四种显示范围。
+#[derive(bevy::prelude::Component, Clone, Copy, Default, Eq, PartialEq)]
+pub enum ArchiveFilter {
+    #[default]
+    All,
+    Puzzle,
+    Free,
+    Favorite,
+}
+
+impl ArchiveFilter {
+    /// 玩家看到的关卡、自由世界或收藏存档。
+    pub fn includes(self, entry: &crate::shared::save::SaveEntry) -> bool {
+        use crate::shared::save::SaveKind;
+        match self {
+            Self::All => true,
+            Self::Puzzle => entry.kind == SaveKind::Puzzle,
+            Self::Free => entry.kind == SaveKind::Free,
+            Self::Favorite => entry.favorite,
+        }
+    }
+}
+
+/// 行内编辑和删除直接针对本行方案。
+#[derive(bevy::prelude::Component)]
+pub struct SolutionTool(pub String, pub SaveListAction);
+
 use bevy::prelude::*;
 use bevy::tasks::Task;
 
@@ -94,6 +121,7 @@ pub struct SaveListFavoriteStar;
 
 #[derive(Resource, Default)]
 pub struct SaveListRenderState {
+    pub filter: ArchiveFilter,
     pub puzzle_keys: Vec<String>,
     pub solution_keys: Vec<(String, bool)>,
     /// 行重建后下一帧再刷按钮样式/标签

@@ -253,9 +253,7 @@ pub fn update_settings_dropdowns_ui(
 
     if values_dirty {
         for (value, mut text) in &mut texts.p1() {
-            let next = value
-                .0
-                .display(&locale, &config, active_slider.preview(value.0));
+            let next = value.0.display(&config, active_slider.preview(value.0));
             if text.0 != next {
                 text.0 = next;
             }
@@ -387,7 +385,10 @@ mod tests {
         }
         app.update();
         assert_eq!(
-            app.world().get::<BackgroundColor>(normal).unwrap().0,
+            app.world()
+                .get::<crate::game::ui::components::FaceColor>(normal)
+                .unwrap()
+                .0,
             BUTTON_PRESSED_BG
         );
         for entity in [selected, normal] {
@@ -396,7 +397,10 @@ mod tests {
         app.update();
         assert!(app.world().get::<ButtonSkin>(selected).unwrap().selected);
         assert_eq!(
-            app.world().get::<BackgroundColor>(selected).unwrap().0,
+            app.world()
+                .get::<crate::game::ui::components::FaceColor>(selected)
+                .unwrap()
+                .0,
             TAB_PANEL_BG
         );
         assert_eq!(
@@ -430,7 +434,7 @@ mod tests {
         );
         assert_eq!(
             *app.world().get::<BorderColor>(selected).unwrap(),
-            hover_border()
+            BorderColor::all(Color::NONE)
         );
     }
 }

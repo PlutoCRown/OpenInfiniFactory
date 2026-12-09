@@ -73,13 +73,15 @@ fn draft_changes_commit_together_and_marks_follow_mode() {
     let slider = app.world_mut().spawn(SaveSettingsLightSlider).id();
     app.update();
     assert_eq!(app.world().get::<Text>(mark).unwrap().0, "");
+    action(&mut app, SaveSettingsAction::TogglePaletteEdit);
     action(
         &mut app,
         SaveSettingsAction::ToggleFactoryBlock(BlockKind::Conveyor),
     );
     assert_eq!(app.world().get::<Text>(mark).unwrap().0, "✕");
     action(&mut app, SaveSettingsAction::ToggleFactoryFilterMode);
-    assert_eq!(app.world().get::<Text>(mark).unwrap().0, "✓");
+    assert_eq!(app.world().get::<Text>(mark).unwrap().0, "");
+    action(&mut app, SaveSettingsAction::TogglePaletteEdit);
     action(&mut app, SaveSettingsAction::SelectHotbarSlot(4));
     action(
         &mut app,
@@ -101,6 +103,7 @@ fn draft_changes_commit_together_and_marks_follow_mode() {
         &mut app,
         SaveSettingsAction::AssignHotbarItem(Some(InventoryItem::Block(BlockKind::Welder))),
     );
+    action(&mut app, SaveSettingsAction::SelectHotbarSlot(4));
     action(&mut app, SaveSettingsAction::SelectHotbarSlot(1));
     action(&mut app, SaveSettingsAction::AssignHotbarItem(None));
     assert!(read_save_settings(&slot).unwrap().solution_hotbar.is_none());
@@ -372,17 +375,34 @@ fn responsive_form_keeps_preview_ratio_and_footer_visible() {
                 .count(),
             8
         );
-        for (field, computed, transform) in world
-            .query::<(&SaveSettingsNumberField, &ComputedNode, &UiGlobalTransform)>()
-            .iter(world)
-        {
-            assert!(computed.size().x > 40.0, "input {field:?} collapsed");
-            let bounds = transform.translation.x + computed.size().x / 2.0;
-            assert!(
-                bounds <= width as f32,
-                "input {field:?} outside viewport: {bounds}"
-            );
+        for page in [types::ScenePage::Environment, types::ScenePage::Spawn] {
+            app.world_mut().resource_mut::<SaveSettingsUiState>().page = page;
+            app.update();
+            let world = app.world_mut();
+            for (field, computed, transform) in world
+                .query::<(&SaveSettingsNumberField, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+            {
+                let light = matches!(
+                    field,
+                    SaveSettingsNumberField::LightX
+                        | SaveSettingsNumberField::LightY
+                        | SaveSettingsNumberField::LightZ
+                );
+                if light != (page == types::ScenePage::Environment) {
+                    continue;
+                }
+                assert!(computed.size().x > 40.0, "input {field:?} collapsed");
+                let bounds = transform.translation.x + computed.size().x / 2.0;
+                assert!(
+                    bounds <= width as f32,
+                    "input {field:?} outside viewport: {bounds}"
+                );
+            }
         }
+        app.world_mut().resource_mut::<SaveSettingsUiState>().page = types::ScenePage::Loadout;
+        app.update();
+        let world = app.world_mut();
         let (node, transform) = world
             .query::<(&SaveSettingsAction, &ComputedNode, &UiGlobalTransform)>()
             .iter(world)
@@ -624,10 +644,38 @@ fn save_settings_gpu_preview() {
                 .query::<(&InventoryTabButton, &mut ButtonSkin)>()
                 .iter_mut(app.world_mut())
             {
-                skin.selected = tab.0 == FreeInventoryTab::Edit;
+                skin.selected = tab.0 == FreeInventoryTab::Play;
             }
             for _ in 0..4 {
                 app.update();
+            }
+            // 用同一份方块目录和预烘焙 PNG 校验图标在两种背包布局中的实际占位。
+            let items = crate::game::ui::types::InventoryItems::for_solution(None, None);
+            let icons = app
+                .world_mut()
+                .query::<(&InventorySlot, &Children)>()
+                .iter(app.world())
+                .filter_map(|(slot, children)| {
+                    let item = match slot.area {
+                        SlotArea::Hotbar => items.hotbar[slot.index],
+                        SlotArea::Backpack => items.backpack[slot.index],
+                    }?;
+                    use crate::game::world::rendering::{
+                        LIGHT_PANEL_ICON_RELPATH, SELECTION_ICON_RELPATH, baked_block_icon_relpath,
+                    };
+                    let path = match item {
+                        InventoryItem::Block(kind) => baked_block_icon_relpath(kind)?,
+                        InventoryItem::Area(_) => SELECTION_ICON_RELPATH,
+                        InventoryItem::LightPanel => LIGHT_PANEL_ICON_RELPATH,
+                    };
+                    Some((children[0], path))
+                })
+                .collect::<Vec<_>>();
+            for (entity, path) in icons {
+                let handle = app.world().resource::<AssetServer>().load(path);
+                app.world_mut()
+                    .entity_mut(entity)
+                    .insert(ImageNode::new(handle));
             }
             let columns = if page == "inventory-touch" { 9 } else { 10 };
             let mut slots: Vec<_> = app
@@ -695,6 +743,7 @@ fn save_settings_gpu_preview() {
             }
         }
         if page == "bottom" {
+            app.world_mut().resource_mut::<SaveSettingsUiState>().page = types::ScenePage::Loadout;
             for mut scroll in app
                 .world_mut()
                 .query_filtered::<&mut ScrollPosition, With<bevy::ui_widgets::ScrollArea>>()
@@ -782,7 +831,10 @@ fn save_settings_gpu_preview() {
                 app.update();
             }
             assert_eq!(
-                app.world().get::<BackgroundColor>(entity).unwrap().0,
+                app.world()
+                    .get::<crate::game::ui::components::FaceColor>(entity)
+                    .unwrap()
+                    .0,
                 crate::game::ui::components::BUTTON_HOVER_BG
             );
         }

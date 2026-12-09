@@ -34,6 +34,7 @@ impl Plugin for SaveSettingsPlugin {
         app.add_message::<crate::game::ui::core::host::UiAction<SaveSettingsAction>>()
             .init_resource::<SaveSettingsUiState>()
             .init_resource::<SaveSettingsSkyboxPreviewCache>()
+            .add_systems(Update, (update_filter_cursor, sync_scene_pages))
             .add_observer(emit_save_settings_actions)
             .add_observer(actions::light_slider_changed)
             .add_systems(
@@ -42,6 +43,77 @@ impl Plugin for SaveSettingsPlugin {
                     .chain()
                     .in_set(crate::game::schedule::GameSet::Menus),
             );
+    }
+}
+
+/// 切换分页只改变布局和页签外观，保留尚未保存的输入。
+fn sync_scene_pages(
+    state: Res<SaveSettingsUiState>,
+    mut pages: Query<(Ref<types::ScenePage>, &mut Node)>,
+    mut buttons: Query<(
+        &SaveSettingsAction,
+        &mut crate::game::ui::components::ButtonSkin,
+    )>,
+) {
+    for (page, mut node) in &mut pages {
+        if state.is_changed() || page.is_added() {
+            let next = if *page == state.page {
+                Display::Flex
+            } else {
+                Display::None
+            };
+            if node.display != next {
+                node.display = next;
+            }
+        }
+    }
+    for (action, mut skin) in &mut buttons {
+        if let SaveSettingsAction::ShowPage(page) = action
+            && skin.selected != (*page == state.page)
+        {
+            skin.selected = *page == state.page;
+        }
+    }
+}
+
+/// 编辑可用方块时使用红叉指针，离开槽位或关闭页面即恢复系统指针。
+fn update_filter_cursor(
+    mut commands: Commands,
+    navigation: Res<UiNavigation>,
+    state: Res<SaveSettingsUiState>,
+    touch: Option<Res<crate::shared::touch_profile::TouchProfile>>,
+    assets: Option<Res<AssetServer>>,
+    windows: Query<(Entity, Option<&bevy::window::CursorIcon>), With<bevy::window::PrimaryWindow>>,
+    slots: Query<(&SaveSettingsAction, &bevy::picking::hover::Hovered)>,
+    mut previous: Local<Option<Option<bevy::window::CursorIcon>>>,
+) {
+    use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage};
+    let Ok((window, cursor)) = windows.single() else {
+        return;
+    };
+    let over = navigation.is_save_settings_open()
+        && state.editing_filter
+        && !touch.is_some_and(|t| t.enabled)
+        && slots.iter().any(|(action, h)| {
+            h.get() && matches!(action, SaveSettingsAction::ToggleFactoryBlock(_))
+        });
+    if over && previous.is_none() {
+        if let Some(assets) = assets {
+            *previous = Some(cursor.cloned());
+            commands
+                .entity(window)
+                .insert(CursorIcon::Custom(CustomCursor::Image(CustomCursorImage {
+                    handle: assets.load("ui/icons/filter-cursor.png"),
+                    hotspot: (12, 12),
+                    ..default()
+                })));
+        }
+    } else if !over && let Some(saved) = previous.take() {
+        if let Some(saved) = saved {
+            commands.entity(window).insert(saved);
+        } else {
+            commands.entity(window).remove::<CursorIcon>();
+        }
     }
 }
 
@@ -64,7 +136,12 @@ pub fn update_save_settings_ui(
         Without<SaveSettingsSkyboxPreview>,
     >,
     mut marks: Query<
-        (Ref<SaveSettingsFilterMark>, &mut Text, &mut TextColor),
+        (
+            Ref<SaveSettingsFilterMark>,
+            &mut Text,
+            &mut TextColor,
+            Option<&ChildOf>,
+        ),
         Without<SaveSettingsValueText>,
     >,
     mut buttons: Query<(
@@ -73,6 +150,7 @@ pub fn update_save_settings_ui(
         &mut Node,
         &mut BorderColor,
         Has<bevy::ui::InteractionDisabled>,
+        Option<&bevy::picking::hover::Hovered>,
     )>,
     mut slider_parts: Query<(&SaveSettingsSliderPart, &mut Node), Without<SaveSettingsAction>>,
     added_preview: Query<(), Added<SaveSettingsSkyboxPreview>>,
@@ -221,23 +299,17 @@ pub fn update_save_settings_ui(
             });
     }
     let whitelist = state.data.factory_block_filter.mode == FactoryBlockFilterMode::Whitelist;
-    for (marker, mut text, mut color) in &mut marks {
-        if !state_changed && !marker.is_added() {
-            continue;
-        }
-        let selected = state.data.factory_block_filter.kinds.contains(&marker.0);
-        text.set_if_neq(Text::new(if !selected {
-            ""
-        } else if whitelist {
-            "✓"
-        } else {
-            "✕"
-        }));
-        color.set_if_neq(TextColor(if whitelist {
-            Color::srgb(0.35, 0.92, 0.52)
-        } else {
-            Color::srgb(1.0, 0.35, 0.35)
-        }));
+    for (marker, mut text, mut color, parent) in &mut marks {
+        let blocked = !state.data.factory_block_filter.allows(marker.0);
+        let hovered = state.editing_filter
+            && parent
+                .and_then(|p| buttons.get(p.parent()).ok())
+                .and_then(|b| b.5)
+                .is_some_and(|h| h.get());
+        text.set_if_neq(Text::new(if blocked || hovered { "✕" } else { "" }));
+        color.set_if_neq(TextColor(
+            Color::srgb_u8(191, 37, 47).with_alpha(if blocked { 1.0 } else { 0.65 }),
+        ));
     }
     for (marker, mut text, mut color) in &mut values {
         if !state_changed && !locale_changed && !marker.is_added() {
@@ -255,11 +327,11 @@ pub fn update_save_settings_ui(
                     "save_settings.blacklist"
                 })
                 .to_owned(),
-            SaveSettingsValueText::FilterHint => locale
-                .t(if whitelist {
-                    "save_settings.whitelist_hint"
+            SaveSettingsValueText::EditFilter => locale
+                .t(if state.editing_filter {
+                    "save_settings.finish_filter"
                 } else {
-                    "save_settings.blacklist_hint"
+                    "save_settings.edit_filter"
                 })
                 .to_owned(),
             SaveSettingsValueText::SkyboxAction => locale
@@ -295,25 +367,23 @@ pub fn update_save_settings_ui(
         text.set_if_neq(Text::new(next));
         if matches!(*marker, SaveSettingsValueText::Status) {
             color.set_if_neq(TextColor(if state.status_error {
-                Color::srgb(1.0, 0.50, 0.42)
+                Color::srgb_u8(155, 53, 55)
             } else {
-                Color::srgb(0.58, 0.87, 0.67)
+                Color::srgb_u8(40, 111, 78)
             }));
         }
     }
-    for (entity, action, mut node, mut border, disabled) in &mut buttons {
+    for (entity, action, mut node, mut border, disabled, _) in &mut buttons {
         match action {
             SaveSettingsAction::SelectHotbarSlot(index) if state_changed || node.is_added() => {
                 border.set_if_neq(BorderColor::all(if state.selected_hotbar_slot == *index {
-                    Color::srgb(1.0, 0.8, 0.36)
+                    crate::game::ui::components::CONTROL_TEXT
                 } else {
-                    Color::srgb(0.19, 0.18, 0.18)
+                    Color::srgb_u8(145, 157, 155)
                 }));
             }
-            SaveSettingsAction::AssignHotbarItem(Some(InventoryItem::Block(kind)))
-                if state_changed || node.is_added() =>
-            {
-                let display = if state.data.factory_block_filter.allows(*kind) {
+            SaveSettingsAction::ToggleFactoryFilterMode => {
+                let display = if state.editing_filter {
                     Display::Flex
                 } else {
                     Display::None

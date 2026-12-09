@@ -32,3 +32,36 @@ pub fn localized_text(
 ) -> (impl Bundle, LocalizedText) {
     (text("", font_size, color), LocalizedText { key })
 }
+
+/// 为有解释文案的表单项添加可悬停的问号。
+pub fn spawn_help(parent: &mut ChildSpawnerCommands, key: &'static str) {
+    let description_key = match key {
+        "save_settings.sky_presets" => "save_settings.sky_presets_hint",
+        "save_settings.light_direction" => "help.light_direction",
+        "panel.offset" => "help.generator_offset",
+        "settings.render_scale" => "help.render_scale",
+        "settings.reflections" => "help.reflections",
+        _ => return,
+    };
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(21.0),
+                height: Val::Px(21.0),
+                margin: UiRect::left(Val::Px(5.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::MAX,
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BorderColor::all(super::panel::STATUS_TEXT),
+            crate::game::ui::types::HoverTooltip {
+                name_key: key,
+                description_key,
+            },
+            Pickable::default(),
+        ))
+        .with_child((text("?", 10.0, super::panel::STATUS_TEXT), Pickable::IGNORE));
+}

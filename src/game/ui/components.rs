@@ -1,4 +1,6 @@
 mod button;
+mod cut_surface;
+pub use cut_surface::{CutSurface, FaceColor, slot_surface};
 mod icon;
 mod layout;
 mod panel;
@@ -23,14 +25,12 @@ pub use panel::{
     absolute_text_bundle, compact_raised_panel, inventory_tray_row_bundle, panel_bundle_auto,
     panel_content, panel_title_bar, panel_title_label, spawn_panel, spawn_panel_with_title,
 };
-pub use scroll::{
-    HorizontalWheelScroll, horizontal_scroll, scroll_container, scroll_content, scroll_dragged,
-};
+pub use scroll::{horizontal_scroll, scroll_container, scroll_content, scroll_dragged};
 pub use slider::{position_slider_thumb, slider_bundle, slider_fill, slider_knob};
 #[cfg(test)]
 pub use tab::TAB_PANEL_BG;
 pub use tab::{tab_bar, tab_button, tab_content};
-pub use text::{default_button_size, default_font_size, localized_text, text};
+pub use text::{default_button_size, default_font_size, localized_text, spawn_help, text};
 
 pub use surface::{
     CONTROL_TEXT, UiSurfacePlugin, input_surface, recessed_surface, update_input_surfaces,

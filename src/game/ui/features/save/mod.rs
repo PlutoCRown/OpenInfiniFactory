@@ -26,6 +26,7 @@ impl Plugin for SavePlugin {
         app.add_message::<crate::game::ui::core::host::UiAction<types::SaveListAction>>();
         app.insert_resource(SaveListRenderState::default())
             .add_observer(emit_save_list_actions)
+            .add_observer(actions::filter_archive)
             .add_observer(completion::handle_completion_choice)
             .add_systems(
                 Update,

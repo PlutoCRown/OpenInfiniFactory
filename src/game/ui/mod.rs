@@ -48,6 +48,7 @@ impl Plugin for GameUiPlugin {
             .insert_resource(FreeInventoryTab::default())
             .insert_resource(PanelDragState::default())
             .add_plugins(UiFeaturesPlugin);
+        core::text_input::register_inline_edit(app);
         register_menu_button_clicks(app);
         app.add_observer(bevy::ui_widgets::slider_self_update)
             .add_systems(

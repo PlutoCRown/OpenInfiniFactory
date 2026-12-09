@@ -27,6 +27,7 @@ pub fn emit_save_list_actions(
     busy: Res<SessionBusy>,
     mut writer: MessageWriter<UiAction<SaveListAction>>,
     actions: Query<&SaveListAction>,
+    tools: Query<&super::types::SolutionTool>,
 ) {
     if busy.is_busy()
         || navigation.modal().is_some()
@@ -34,6 +35,19 @@ pub fn emit_save_list_actions(
         || *mode.get() != GameMode::StartMenu
         || navigation.start_menu() != StartMenuPage::SaveList
     {
+        return;
+    }
+    if let Ok(tool) = tools.get(click.entity) {
+        click.propagate(false);
+        let select = SaveListAction::SelectSolution(tool.0.clone());
+        if select.is_enabled(&save_state) {
+            for kind in [select, tool.1.clone()] {
+                writer.write(UiAction {
+                    instance: UiInstanceId::SAVE_LIST,
+                    kind,
+                });
+            }
+        }
         return;
     }
     let Ok(action) = actions.get(click.entity).cloned() else {
@@ -127,6 +141,7 @@ pub fn dispatch_save_list_actions(
                 };
                 if toggle_save_favorite(&slot) {
                     save_state.refresh();
+                    select_visible_archive(&mut save_state, render_state.filter);
                 }
             }
             SaveListAction::EditSelectedPuzzle => {
@@ -153,7 +168,7 @@ pub fn dispatch_save_list_actions(
                 else {
                     continue;
                 };
-                open_rename_puzzle_prompt(&locale, &mut commands, entry.slot.clone(), entry.name);
+                open_rename_puzzle_prompt(&mut commands, entry.slot.clone(), entry.name);
             }
             SaveListAction::DeleteSelectedPuzzle => {
                 let Some(puzzle) = save_state.selected_puzzle.clone() else {
@@ -186,7 +201,7 @@ pub fn dispatch_save_list_actions(
                 if entry.slot.puzzle != puzzle {
                     continue;
                 }
-                open_rename_solution_prompt(&locale, &mut commands, entry.slot, entry.name);
+                open_rename_solution_prompt(&mut commands, entry.slot, entry.name);
             }
             SaveListAction::DeleteSelectedSolution => {
                 let Some(puzzle) = save_state.selected_puzzle.clone() else {
@@ -289,4 +304,46 @@ fn capture_busy_cover(
         .iter()
         .find(|(_, node)| node.display != Display::None)
         .map(|(image, _)| image.image.clone());
+}
+
+/// 按存档类型或收藏状态筛选，预览始终指向当前可见的存档。
+pub(super) fn filter_archive(
+    mut click: On<PointerClick>,
+    navigation: Res<UiNavigation>,
+    busy: Res<SessionBusy>,
+    mut state: ResMut<SaveState>,
+    mut render: ResMut<SaveListRenderState>,
+    mut tabs: Query<(
+        &super::types::ArchiveFilter,
+        &mut crate::game::ui::components::ButtonSkin,
+    )>,
+) {
+    if busy.is_busy() || navigation.modal().is_some() || !primary_click(&mut click) {
+        return;
+    }
+    let Ok((&filter, _)) = tabs.get(click.entity) else {
+        return;
+    };
+    click.propagate(false);
+    render.filter = filter;
+    render.paint_buttons = true;
+    for (tab, mut skin) in &mut tabs {
+        skin.selected = *tab == filter;
+    }
+    select_visible_archive(&mut state, filter);
+}
+
+/// 保留筛选后仍可见的选择，必要时选中列表第一项。
+fn select_visible_archive(state: &mut SaveState, filter: super::types::ArchiveFilter) {
+    let mut visible = state
+        .top_level_worlds()
+        .filter(|entry| filter.includes(entry))
+        .map(|entry| entry.slot.puzzle.clone());
+    let first = visible.next();
+    let keep = first == state.selected_puzzle
+        || visible.any(|key| Some(&key) == state.selected_puzzle.as_ref());
+    drop(visible);
+    if !keep {
+        state.select_puzzle(first);
+    }
 }

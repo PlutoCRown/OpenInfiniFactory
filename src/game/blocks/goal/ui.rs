@@ -123,7 +123,10 @@ pub fn spawn_panel(root: &mut ChildSpawnerCommands) {
         |panel| {
             spawn_preview_panel(panel);
             spawn_property_row(panel, "panel.acceptor_id", (), |row| {
-                row.spawn((text("-", 18.0, Color::WHITE), GoalAcceptorIdText));
+                row.spawn((
+                    text("-", 18.0, crate::game::ui::components::CONTROL_TEXT),
+                    GoalAcceptorIdText,
+                ));
             });
             spawn_property_row(panel, "panel.material", (), |row| {
                 spawn_material_icon_toggle(row, GoalMaterialSlot, GoalAction::ToggleMaterial);
@@ -457,7 +460,10 @@ fn update_panel(
     world: Res<WorldBlocks>,
     mut id_text: Query<&mut Text, With<GoalAcceptorIdText>>,
     mut facing_rows: Query<&mut Node, With<GoalFacingRow>>,
-    mut facing_buttons: Query<(&GoalAction, &mut BackgroundColor, &mut BorderColor), With<Button>>,
+    mut facing_buttons: Query<
+        (&GoalAction, &mut crate::game::ui::components::ButtonSkin),
+        With<Button>,
+    >,
     added_panel: Query<(), Or<(Added<GoalAcceptorIdText>, Added<GoalFacingRow>)>>,
     mut last_settings: Local<Option<(IVec3, GoalSettings)>>,
 ) {

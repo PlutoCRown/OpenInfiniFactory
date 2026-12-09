@@ -8,9 +8,8 @@ use crate::game::blocks::{
 };
 use crate::game::state::UiPanelId;
 use crate::game::ui::components::{
-    BUTTON_BG, BUTTON_PRESSED_BG, default_button_size, default_font_size, hover_border,
-    inset_border, localized_text, menu_button, raised_border, recessed_surface, styled_button,
-    text, transparent_node, ui_logical_bounds,
+    BUTTON_BG, default_button_size, default_font_size, hover_border, inset_border, localized_text,
+    menu_button, styled_button, text, transparent_node, ui_logical_bounds,
 };
 use crate::game::ui::core::DropdownSurface;
 use crate::game::ui::types::{CarriedItem, HoverTooltip, UiActionLabel};
@@ -56,7 +55,7 @@ pub fn spawn_labeled_control_row(
         }))
         .with_children(|row| {
             row.spawn((
-                localized_text(label_key, 16.0, Color::srgb(0.86, 0.88, 0.86)),
+                localized_text(label_key, 16.0, crate::game::ui::components::CONTROL_TEXT),
                 Node {
                     width: Val::Px(110.0),
                     ..default()
@@ -96,12 +95,13 @@ pub fn spawn_property_row(
         ))
         .with_children(|row| {
             row.spawn((
-                localized_text(label, 16.0, Color::srgb(0.86, 0.88, 0.86)),
+                localized_text(label, 16.0, crate::game::ui::components::CONTROL_TEXT),
                 Node {
                     min_width: Val::Px(110.0),
                     ..default()
                 },
             ));
+            crate::game::ui::components::spawn_help(row, label);
             controls(row);
         });
 }
@@ -117,27 +117,8 @@ pub fn spawn_facing_radio_row<A, T>(
 {
     spawn_property_row(panel, "panel.rotation", row_tag, |row| {
         for (facing, label) in FACING_RADIO_OPTIONS {
-            // 不用 HoverButton：选中态由 sync_facing_radio_buttons 每帧刷
             row.spawn((
-                Button,
-                bevy::picking::hover::Hovered::default(),
-                Node {
-                    width: Val::Auto,
-                    height: Val::Px(default_button_size(32.0)),
-                    flex_shrink: 0.0,
-                    border: UiRect {
-                        left: Val::Px(3.0),
-                        right: Val::Px(3.0),
-                        top: Val::Px(4.0),
-                        bottom: Val::Px(5.0),
-                    },
-                    padding: UiRect::horizontal(Val::Px(10.0)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                raised_border(),
-                BackgroundColor(BUTTON_BG),
+                crate::game::ui::components::auto_width_button(32.0),
                 action_for(facing),
             ))
             .with_children(|button| {
@@ -149,24 +130,21 @@ pub fn spawn_facing_radio_row<A, T>(
 
 /// 按当前朝向刷新 radio 选中态
 pub fn sync_facing_radio_buttons<A: Component>(
-    buttons: &mut Query<(&A, &mut BackgroundColor, &mut BorderColor), With<Button>>,
+    buttons: &mut Query<(&A, &mut crate::game::ui::components::ButtonSkin), With<Button>>,
     selected: Facing,
     facing_of: impl Fn(&A) -> Option<Facing>,
 ) {
-    for (action, mut bg, mut border) in buttons.iter_mut() {
-        let Some(facing) = facing_of(action) else {
-            continue;
-        };
-        if facing == selected {
-            *bg = BUTTON_PRESSED_BG.into();
-            *border = inset_border();
-        } else {
-            *bg = BUTTON_BG.into();
-            *border = raised_border();
+    for (action, mut skin) in buttons.iter_mut() {
+        if let Some(facing) = facing_of(action) {
+            let selected = facing == selected;
+            if skin.selected != selected {
+                skin.selected = selected;
+            }
         }
     }
 }
 
+/// 使用带箭头的按钮展开文本选项列表。
 pub fn spawn_text_dropdown_toggle<A, L>(
     parent: &mut ChildSpawnerCommands,
     toggle_action: A,
@@ -201,7 +179,7 @@ pub fn spawn_text_dropdown_toggle<A, L>(
                             ..default()
                         },
                         Color::srgb(0.38, 0.39, 0.40),
-                        Color::srgba(0.18, 0.20, 0.22, 0.96),
+                        BUTTON_BG,
                     ),
                     toggle_action,
                     DropdownSurface,
@@ -217,7 +195,7 @@ pub fn spawn_text_dropdown_toggle<A, L>(
                         label_marker,
                     ));
                     button.spawn((
-                        Text::new("v"),
+                        Text::new("⌄"),
                         TextFont {
                             font_size: default_font_size(12.0),
                             ..default()
@@ -477,21 +455,18 @@ fn material_slot_button() -> impl Bundle {
         Button,
         bevy::picking::hover::Hovered::default(),
         MaterialIconSlot,
-        recessed_surface(
-            Node {
-                width: Val::Px(default_button_size(54.0)),
-                height: Val::Px(default_button_size(54.0)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            Color::srgb(0.255, 0.251, 0.251),
-        ),
+        crate::game::ui::components::slot_surface(Node {
+            width: Val::Px(default_button_size(54.0)),
+            height: Val::Px(default_button_size(54.0)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        }),
     )
 }
 
 fn material_icon_node() -> impl Bundle {
-    const ICON_INSET: f32 = 4.0;
+    const ICON_INSET: f32 = 0.0;
     (
         ImageNode::default(),
         Pickable::IGNORE,
@@ -509,7 +484,11 @@ fn material_icon_node() -> impl Bundle {
 /// 材料凹槽悬停：亮一点背景 + hover 边框，移出恢复凹槽；Blocked 保持暗色
 pub fn update_material_slot_hover(
     mut slots: Query<
-        (&Hovered, &mut BackgroundColor, &mut BorderColor),
+        (
+            &Hovered,
+            &mut crate::game::ui::components::FaceColor,
+            &mut BorderColor,
+        ),
         (
             With<MaterialIconSlot>,
             Without<MaterialIconSlotBlocked>,
@@ -517,16 +496,19 @@ pub fn update_material_slot_hover(
         ),
     >,
     mut blocked: Query<
-        (&mut BackgroundColor, &mut BorderColor),
+        (
+            &mut crate::game::ui::components::FaceColor,
+            &mut BorderColor,
+        ),
         (With<MaterialIconSlot>, With<MaterialIconSlotBlocked>),
     >,
 ) {
     for (interaction, mut background, mut border) in &mut slots {
         let hovered = interaction.get();
         *background = if hovered {
-            Color::srgb(0.32, 0.31, 0.31).into()
+            Color::srgb_u8(207, 221, 216).into()
         } else {
-            Color::srgb(0.255, 0.251, 0.251).into()
+            Color::srgb_u8(226, 232, 229).into()
         };
         *border = if hovered {
             hover_border()
@@ -551,18 +533,12 @@ fn dropdown_list_node(width: f32) -> impl Bundle {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(5.0),
             padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::all(Val::Px(1.0)),
+            border: UiRect::ZERO,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.10, 0.11, 0.12, 0.98)),
-        BorderColor::all(Color::srgba(0.48, 0.54, 0.58, 0.85)),
-        BoxShadow::new(
-            Color::srgba(0.0, 0.0, 0.0, 0.58),
-            Val::Px(0.0),
-            Val::Px(5.0),
-            Val::Px(1.0),
-            Val::Px(12.0),
-        ),
+        crate::game::ui::components::CutSurface::Panel,
+        crate::game::ui::components::FaceColor(Color::srgb_u8(250, 250, 246)),
+        BorderColor::all(Color::srgb_u8(100, 113, 112)),
         Visibility::Hidden,
     )
 }
@@ -586,18 +562,12 @@ fn icon_dropdown_list_node() -> impl Bundle {
             row_gap: Val::Px(SLOT_GAP),
             column_gap: Val::Px(SLOT_GAP),
             padding: UiRect::all(Val::Px(LIST_PADDING)),
-            border: UiRect::all(Val::Px(1.0)),
+            border: UiRect::ZERO,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.10, 0.11, 0.12, 0.98)),
-        BorderColor::all(Color::srgba(0.48, 0.54, 0.58, 0.85)),
-        BoxShadow::new(
-            Color::srgba(0.0, 0.0, 0.0, 0.58),
-            Val::Px(0.0),
-            Val::Px(5.0),
-            Val::Px(1.0),
-            Val::Px(12.0),
-        ),
+        crate::game::ui::components::CutSurface::Panel,
+        crate::game::ui::components::FaceColor(Color::srgb_u8(250, 250, 246)),
+        BorderColor::all(Color::srgb_u8(100, 113, 112)),
         Visibility::Hidden,
     )
 }
