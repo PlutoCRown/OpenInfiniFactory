@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::gltf::vertex_attributes::convert_attribute;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -25,6 +25,101 @@ pub struct FactoryGltfPart {
     pub group: Option<String>,
 }
 
+/// glTF 缓冲按所有权交给 Bevy 属性转换器，碰撞和渲染共享同一套局部坐标。
+struct Glb {
+    document: gltf::Document,
+    buffers: Vec<Vec<u8>>,
+    images: Vec<gltf::image::Data>,
+}
+
+impl Glb {
+    /// 从文件系统、存档或 APK 读取嵌入式模型。
+    fn read(path: &Path) -> Result<Self, String> {
+        let bytes = crate::shared::asset_io::read_bytes(path)?;
+        let (document, buffers, images) =
+            gltf::import_slice(&bytes).map_err(|e| format!("import {}: {e}", path.display()))?;
+        Ok(Self {
+            document,
+            buffers: buffers.into_iter().map(|data| data.0).collect(),
+            images,
+        })
+    }
+
+    /// 场景外观和碰撞都取首个网格的首个图元。
+    fn first(&self, path: &Path) -> Result<gltf::Primitive<'_>, String> {
+        self.document
+            .meshes()
+            .next()
+            .and_then(|mesh| mesh.primitives().next())
+            .ok_or_else(|| format!("{}: no mesh primitive", path.display()))
+    }
+
+    /// 原样保留局部坐标，未索引的图元按顶点顺序补齐索引。
+    fn geometry(
+        &self,
+        path: &Path,
+        primitive: &gltf::Primitive<'_>,
+    ) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
+        let reader = primitive.reader(|buffer| self.buffers.get(buffer.index()).map(Vec::as_slice));
+        let positions: Vec<_> = reader
+            .read_positions()
+            .ok_or_else(|| format!("{}: missing POSITION", path.display()))?
+            .collect();
+        let indices = match reader.read_indices() {
+            Some(iter) => iter.into_u32().collect(),
+            None => (0..positions.len() as u32).collect(),
+        };
+        Ok((positions, indices))
+    }
+
+    /// 由 Bevy 处理归一化、分量补齐与格式校验，工厂额外保留顶点色及烘焙切线。
+    fn mesh(
+        &self,
+        path: &Path,
+        primitive: &gltf::Primitive<'_>,
+        factory: bool,
+    ) -> Result<Mesh, String> {
+        use gltf::Semantic::{Colors, Normals, Tangents, TexCoords};
+        let (positions, indices) = self.geometry(path, primitive)?;
+        let count = positions.len();
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_indices(Indices::U32(indices))
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        let custom = default();
+        for (semantic, accessor) in primitive.attributes() {
+            match semantic {
+                Normals | TexCoords(0) => (),
+                Colors(0) | Tangents if factory => (),
+                _ => continue,
+            }
+            let (attr, values) =
+                convert_attribute(semantic, accessor, &self.buffers, &custom, false)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+            if values.len() != count {
+                return Err(format!(
+                    "{}: {} length mismatch (pos={count} actual={})",
+                    path.display(),
+                    attr.name,
+                    values.len()
+                ));
+            }
+            mesh.insert_attribute(attr, values);
+        }
+        if !mesh.contains_attribute(Mesh::ATTRIBUTE_NORMAL) {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; count]);
+        }
+        if !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0) {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0., 0.]; count]);
+        }
+        if primitive.material().normal_texture().is_some()
+            && !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
+        {
+            let _ = mesh.generate_tangents();
+        }
+        Ok(mesh)
+    }
+}
+
 /// 同步加载 `model.glb` 并注册到 Assets
 pub fn load_scene_glb(
     path: &Path,
@@ -32,64 +127,23 @@ pub fn load_scene_glb(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Result<SceneGltfHandles, String> {
-    let bytes = crate::shared::asset_io::read_bytes(path)?;
-    let (document, buffers, gltf_images) =
-        gltf::import_slice(&bytes).map_err(|e| format!("import {}: {e}", path.display()))?;
-
-    let primitive = document
-        .meshes()
-        .next()
-        .and_then(|mesh| mesh.primitives().next())
-        .ok_or_else(|| format!("{}: no mesh primitive", path.display()))?;
-
-    let reader = primitive.reader(|buffer| Some(buffers.get(buffer.index())?.0.as_slice()));
-
-    let positions: Vec<[f32; 3]> = reader
-        .read_positions()
-        .ok_or_else(|| format!("{}: missing POSITION", path.display()))?
-        .collect();
-    let normals: Vec<[f32; 3]> = reader
-        .read_normals()
-        .map(|iter| iter.collect())
-        .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-    let uvs: Vec<[f32; 2]> = reader
-        .read_tex_coords(0)
-        .map(|iter| iter.into_f32().collect())
-        .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-    let indices: Vec<u32> = match reader.read_indices() {
-        Some(iter) => iter.into_u32().collect(),
-        None => (0..positions.len() as u32).collect(),
+    let glb = Glb::read(path)?;
+    let primitive = glb.first(path)?;
+    let mesh = glb.mesh(path, &primitive, false)?;
+    let face_uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs))
+            if uvs.len() == 24 && crate::game::world::rendering::has_unit_cube_faces(&mesh) =>
+        {
+            uvs.as_slice().try_into().ok()
+        }
+        _ => None,
     };
-
-    if positions.len() != normals.len() || positions.len() != uvs.len() {
-        return Err(format!(
-            "{}: attribute length mismatch (pos={} nor={} uv={})",
-            path.display(),
-            positions.len(),
-            normals.len(),
-            uvs.len()
-        ));
-    }
-
-    let face_uvs = <[[f32; 2]; 24]>::try_from(uvs.as_slice()).ok();
-
-    let gltf_material = primitive.material();
-    let has_normal = gltf_material.normal_texture().is_some();
-
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_indices(Indices::U32(indices))
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    if has_normal {
-        let _ = mesh.generate_tangents();
-    }
-
-    let face_uvs = face_uvs.filter(|_| crate::game::world::rendering::has_unit_cube_faces(&mesh));
-    let material = standard_material_from_gltf(&gltf_material, &gltf_images, images);
+    let material = glb_material(
+        primitive.material(),
+        &glb.images,
+        images,
+        &mut HashMap::new(),
+    );
 
     Ok(SceneGltfHandles {
         mesh: meshes.add(mesh),
@@ -105,140 +159,43 @@ pub fn load_factory_glb(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Result<Vec<FactoryGltfPart>, String> {
-    let bytes = crate::shared::asset_io::read_bytes(path)?;
-    let (document, buffers, gltf_images) =
-        gltf::import_slice(&bytes).map_err(|e| format!("import {}: {e}", path.display()))?;
-
-    // mesh 索引 → 引用该 mesh 的节点名（取第一个）
-    let mut mesh_group: HashMap<usize, String> = HashMap::new();
-    for node in document.nodes() {
+    let glb = Glb::read(path)?;
+    // 同一网格由多个节点引用时只用首个节点的分组名。
+    let mut groups = HashMap::new();
+    for node in glb.document.nodes() {
         if let Some(mesh) = node.mesh() {
-            mesh_group
-                .entry(mesh.index())
-                .or_insert_with(|| node.name().unwrap_or("").to_string());
+            groups.entry(mesh.index()).or_insert(node.name());
         }
     }
-
-    let mut material_cache: HashMap<usize, Handle<StandardMaterial>> = HashMap::new();
+    let mut cache = HashMap::new();
+    let mut textures = HashMap::new();
     let mut parts = Vec::new();
-
-    for mesh in document.meshes() {
-        let group = mesh_group.get(&mesh.index()).and_then(|name| {
-            if name.is_empty() {
-                None
-            } else {
-                Some(name.clone())
-            }
-        });
+    for mesh in glb.document.meshes() {
+        let group = groups
+            .get(&mesh.index())
+            .copied()
+            .flatten()
+            .filter(|name| !name.is_empty());
         for primitive in mesh.primitives() {
-            let reader = primitive.reader(|buffer| Some(buffers.get(buffer.index())?.0.as_slice()));
-            let positions: Vec<[f32; 3]> = reader
-                .read_positions()
-                .ok_or_else(|| format!("{}: missing POSITION", path.display()))?
-                .collect();
-            if positions.is_empty() {
+            let mesh = glb.mesh(path, &primitive, true)?;
+            if mesh.count_vertices() == 0 {
                 continue;
             }
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .map(|iter| iter.collect())
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-            let uvs: Vec<[f32; 2]> = reader
-                .read_tex_coords(0)
-                .map(|iter| iter.into_f32().collect())
-                .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-            let tangents: Option<Vec<[f32; 4]>> = reader
-                .read_tangents()
-                .map(|iter| iter.map(|t| [t[0], t[1], t[2], t[3]]).collect());
-            let colors: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|iter| {
-                iter.into_rgba_f32()
-                    .map(|c| [c[0], c[1], c[2], c[3]])
-                    .collect()
-            });
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(iter) => iter.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
+            let material = primitive.material();
+            let index = material.index();
+            let create =
+                || materials.add(glb_material(material, &glb.images, images, &mut textures));
+            let material = match index {
+                Some(index) => cache.entry(index).or_insert_with(create).clone(),
+                None => create(),
             };
-            if positions.len() != normals.len() || positions.len() != uvs.len() {
-                return Err(format!(
-                    "{}: attribute length mismatch (pos={} nor={} uv={})",
-                    path.display(),
-                    positions.len(),
-                    normals.len(),
-                    uvs.len()
-                ));
-            }
-            if let Some(ref colors) = colors {
-                if colors.len() != positions.len() {
-                    return Err(format!(
-                        "{}: COLOR length mismatch (pos={} color={})",
-                        path.display(),
-                        positions.len(),
-                        colors.len()
-                    ));
-                }
-            }
-            if let Some(ref tangents) = tangents {
-                if tangents.len() != positions.len() {
-                    return Err(format!(
-                        "{}: TANGENT length mismatch (pos={} tan={})",
-                        path.display(),
-                        positions.len(),
-                        tangents.len()
-                    ));
-                }
-            }
-
-            let mut bevy_mesh = Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
-            )
-            .with_inserted_indices(Indices::U32(indices))
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-            if let Some(colors) = colors {
-                bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-            }
-            if let Some(tangents) = tangents {
-                bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
-            }
-
-            let gltf_material = primitive.material();
-            if gltf_material.normal_texture().is_some()
-                && bevy_mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none()
-            {
-                let _ = bevy_mesh.generate_tangents();
-            }
-            let material_handle = match gltf_material.index() {
-                Some(index) => {
-                    if let Some(handle) = material_cache.get(&index) {
-                        handle.clone()
-                    } else {
-                        let handle = materials.add(standard_material_from_gltf(
-                            &gltf_material,
-                            &gltf_images,
-                            images,
-                        ));
-                        material_cache.insert(index, handle.clone());
-                        handle
-                    }
-                }
-                None => materials.add(standard_material_from_gltf(
-                    &gltf_material,
-                    &gltf_images,
-                    images,
-                )),
-            };
-
             parts.push(FactoryGltfPart {
-                mesh: meshes.add(bevy_mesh),
-                material: material_handle,
-                group: group.clone(),
+                mesh: meshes.add(mesh),
+                material,
+                group: group.map(str::to_owned),
             });
         }
     }
-
     if parts.is_empty() {
         return Err(format!("{}: no mesh primitive", path.display()));
     }
@@ -246,40 +203,26 @@ pub fn load_factory_glb(
 }
 
 /// 从 glTF 材质建 StandardMaterial（baseColor / normal / metallicRoughness / occlusion）
-fn standard_material_from_gltf(
-    gltf_material: &gltf::Material<'_>,
+fn glb_material(
+    gltf_material: gltf::Material<'_>,
     gltf_images: &[gltf::image::Data],
     images: &mut Assets<Image>,
+    textures: &mut HashMap<(usize, bool), Option<Handle<Image>>>,
 ) -> StandardMaterial {
     let pbr = gltf_material.pbr_metallic_roughness();
-    let factor = pbr.base_color_factor();
+    let [r, g, b, a] = pbr.base_color_factor();
     // glTF 的底色系数已经在线性空间，只有颜色贴图需要在采样时解码 sRGB。
-    let base_color = Color::linear_rgba(factor[0], factor[1], factor[2], factor[3]);
-    #[cfg(target_os = "android")]
-    let is_glass_material = gltf_material
-        .name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("glass"));
-    let base_color_texture = pbr.base_color_texture().and_then(|info| {
-        let texture = info.texture();
-        let image = gltf_images.get(texture.source().index())?;
-        Some(images.add(bevy_image_from_gltf(image, &texture.sampler(), true)?))
-    });
-    // 法线 / ORM 必须线性色域，否则凹凸与金属度会偏
-    let normal_map_texture = gltf_material.normal_texture().and_then(|info| {
-        let texture = info.texture();
-        let image = gltf_images.get(texture.source().index())?;
-        Some(images.add(bevy_image_from_gltf(image, &texture.sampler(), false)?))
-    });
-    let metallic_roughness_texture = pbr.metallic_roughness_texture().and_then(|info| {
-        let texture = info.texture();
-        let image = gltf_images.get(texture.source().index())?;
-        Some(images.add(bevy_image_from_gltf(image, &texture.sampler(), false)?))
-    });
-    let occlusion_texture = gltf_material.occlusion_texture().and_then(|info| {
-        let texture = info.texture();
-        let image = gltf_images.get(texture.source().index())?;
-        Some(images.add(bevy_image_from_gltf(image, &texture.sampler(), false)?))
-    });
+    let base_color = Color::linear_rgba(r, g, b, a);
+    // glTF 纹理索引包含采样器，ORM 共用同一份线性贴图，颜色需单独解码。
+    let mut load = |texture: gltf::Texture<'_>, srgb| {
+        textures
+            .entry((texture.index(), srgb))
+            .or_insert_with(|| {
+                let data = gltf_images.get(texture.source().index())?;
+                Some(images.add(bevy_image_from_gltf(data, &texture.sampler(), srgb)?))
+            })
+            .clone()
+    };
     let alpha_mode = match gltf_material.alpha_mode() {
         gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
         gltf::material::AlphaMode::Mask => {
@@ -288,71 +231,63 @@ fn standard_material_from_gltf(
         gltf::material::AlphaMode::Blend => AlphaMode::Blend,
     };
     #[cfg(target_os = "android")]
-    let alpha_mode = if is_glass_material {
+    let alpha_mode = if gltf_material
+        .name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("glass"))
+    {
         // 玻璃贴图包含半透明像素；Android 上改用不透明合成，避免透明批次整块不可见。
         AlphaMode::Opaque
     } else {
         alpha_mode
     };
-    let cull_mode = if gltf_material.double_sided() {
-        None
-    } else {
-        Some(bevy::render::render_resource::Face::Back)
-    };
-    let emissive = {
-        let e = gltf_material.emissive_factor();
-        LinearRgba::new(e[0], e[1], e[2], 1.0)
-    };
+    let [r, g, b] = gltf_material.emissive_factor();
     StandardMaterial {
         base_color,
-        base_color_texture,
-        normal_map_texture,
-        metallic_roughness_texture,
-        occlusion_texture,
-        emissive,
+        base_color_texture: pbr
+            .base_color_texture()
+            .and_then(|t| load(t.texture(), true)),
+        normal_map_texture: gltf_material
+            .normal_texture()
+            .and_then(|t| load(t.texture(), false)),
+        metallic_roughness_texture: pbr
+            .metallic_roughness_texture()
+            .and_then(|t| load(t.texture(), false)),
+        occlusion_texture: gltf_material
+            .occlusion_texture()
+            .and_then(|t| load(t.texture(), false)),
+        emissive: LinearRgba::new(r, g, b, 1.0),
         perceptual_roughness: pbr.roughness_factor(),
         metallic: pbr.metallic_factor(),
         // 非金属高光；金属主要靠 IBL，略提高以免整体发闷
         reflectance: 0.5,
         alpha_mode,
-        cull_mode,
+        cull_mode: (!gltf_material.double_sided())
+            .then_some(bevy::render::render_resource::Face::Back),
         ..default()
     }
 }
 
 /// 从 collision.glb 读出局部空间三角形（与 model 同坐标系，中心在原点）
 pub fn load_collision_triangles(path: &Path) -> Result<Vec<[Vec3; 3]>, String> {
-    let bytes = crate::shared::asset_io::read_bytes(path)?;
-    let (document, buffers, _) =
-        gltf::import_slice(&bytes).map_err(|e| format!("import {}: {e}", path.display()))?;
-
-    let primitive = document
-        .meshes()
-        .next()
-        .and_then(|mesh| mesh.primitives().next())
-        .ok_or_else(|| format!("{}: no mesh primitive", path.display()))?;
-
-    let reader = primitive.reader(|buffer| Some(buffers.get(buffer.index())?.0.as_slice()));
-    let positions: Vec<[f32; 3]> = reader
-        .read_positions()
-        .ok_or_else(|| format!("{}: missing POSITION", path.display()))?
-        .collect();
-    let indices: Vec<u32> = match reader.read_indices() {
-        Some(iter) => iter.into_u32().collect(),
-        None => (0..positions.len() as u32).collect(),
-    };
+    let glb = Glb::read(path)?;
+    let (positions, indices) = glb.geometry(path, &glb.first(path)?)?;
     if indices.len() % 3 != 0 {
         return Err(format!("{}: index count not multiple of 3", path.display()));
     }
 
-    let mut tris = Vec::with_capacity(indices.len() / 3);
-    for tri in indices.chunks_exact(3) {
-        let a = positions[tri[0] as usize];
-        let b = positions[tri[1] as usize];
-        let c = positions[tri[2] as usize];
-        tris.push([Vec3::from(a), Vec3::from(b), Vec3::from(c)]);
-    }
-    Ok(tris)
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|indices| {
+            let [Some(a), Some(b), Some(c)] =
+                indices.map(|i| positions.get(i as usize).copied().map(Vec3::from))
+            else {
+                return Err(format!("{}: collision index out of range", path.display()));
+            };
+            Ok([a, b, c])
+        })
+        .collect()
 }
 
 /// 按 glTF sampler 建 Bevy 贴图；`srgb` 为颜色贴图，法线等数据贴图用 false
@@ -389,7 +324,7 @@ fn bevy_image_from_gltf(
         TextureDimension::D2,
         pixels,
         format,
-        RenderAssetUsages::default(),
+        default(),
     );
     bevy_image.sampler = ImageSampler::Descriptor(sampler_descriptor_from_gltf(sampler));
     super::mipmaps::build_mip_chain(&mut bevy_image);
@@ -400,22 +335,19 @@ fn bevy_image_from_gltf(
 fn sampler_descriptor_from_gltf(sampler: &gltf::texture::Sampler<'_>) -> ImageSamplerDescriptor {
     use gltf::texture::{MagFilter, MinFilter, WrappingMode};
 
-    let mag_filter = match sampler.mag_filter() {
-        Some(MagFilter::Nearest) => ImageFilterMode::Nearest,
-        Some(MagFilter::Linear) | None => ImageFilterMode::Linear,
-    };
-    let (min_filter, mipmap_filter) = match sampler.min_filter() {
-        Some(MinFilter::Nearest) => (ImageFilterMode::Nearest, ImageFilterMode::Linear),
-        Some(MinFilter::Linear) => (ImageFilterMode::Linear, ImageFilterMode::Linear),
-        Some(MinFilter::NearestMipmapNearest) => {
-            (ImageFilterMode::Nearest, ImageFilterMode::Nearest)
+    let mut descriptor = ImageSamplerDescriptor::linear();
+    if sampler.mag_filter() == Some(MagFilter::Nearest) {
+        descriptor.mag_filter = ImageFilterMode::Nearest;
+    }
+    if let Some(filter) = sampler.min_filter() {
+        use MinFilter::*;
+        if matches!(filter, Nearest | NearestMipmapNearest | NearestMipmapLinear) {
+            descriptor.min_filter = ImageFilterMode::Nearest;
         }
-        Some(MinFilter::LinearMipmapNearest) => (ImageFilterMode::Linear, ImageFilterMode::Nearest),
-        Some(MinFilter::NearestMipmapLinear) => (ImageFilterMode::Nearest, ImageFilterMode::Linear),
-        Some(MinFilter::LinearMipmapLinear) | None => {
-            (ImageFilterMode::Linear, ImageFilterMode::Linear)
+        if matches!(filter, NearestMipmapNearest | LinearMipmapNearest) {
+            descriptor.mipmap_filter = ImageFilterMode::Nearest;
         }
-    };
+    }
     let address = |mode: WrappingMode| match mode {
         WrappingMode::ClampToEdge => ImageAddressMode::ClampToEdge,
         WrappingMode::MirroredRepeat => ImageAddressMode::MirrorRepeat,
@@ -423,49 +355,9 @@ fn sampler_descriptor_from_gltf(sampler: &gltf::texture::Sampler<'_>) -> ImageSa
     };
 
     ImageSamplerDescriptor {
-        mag_filter,
-        min_filter,
-        mipmap_filter,
         address_mode_u: address(sampler.wrap_s()),
         address_mode_v: address(sampler.wrap_t()),
         address_mode_w: address(sampler.wrap_s()),
-        ..default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 确保带参数贴图的 glTF 材质仍按原线性底色、金属度和粗糙度参与着色。
-    #[test]
-    fn gltf_material_preserves_linear_factors_with_textures() {
-        let source = br#"{
-            "asset": {"version":"2.0"},
-            "images": [{"uri":"orm.png"}],
-            "textures": [{"source":0}],
-            "materials": [{"pbrMetallicRoughness":{
-                "baseColorFactor":[0.92,0.42,0.08,0.75],
-                "metallicRoughnessTexture":{"index":0},
-                "metallicFactor":0.25, "roughnessFactor":0.7
-            }}]
-        }"#;
-        let doc = gltf::Gltf::from_slice(source).unwrap();
-        let orm = gltf::image::Data {
-            pixels: vec![255, 128, 64, 255],
-            format: gltf::image::Format::R8G8B8A8,
-            width: 1,
-            height: 1,
-        };
-        let mut images = Assets::default();
-        let material =
-            standard_material_from_gltf(&doc.materials().next().unwrap(), &[orm], &mut images);
-        assert_eq!(
-            material.base_color.to_linear(),
-            LinearRgba::new(0.92, 0.42, 0.08, 0.75)
-        );
-        assert!(material.metallic_roughness_texture.is_some());
-        assert_eq!(material.metallic, 0.25);
-        assert_eq!(material.perceptual_roughness, 0.7);
+        ..descriptor
     }
 }

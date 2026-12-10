@@ -23,7 +23,7 @@ pub fn block_face_highlight_transform(block_pos: IVec3, normal: IVec3) -> Transf
 }
 
 /// 世界方块实体所属渲染层
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BlockEntityLayer {
     /// 工厂/材料：可做移动动画，有 BlockId
     Animatable,
@@ -47,7 +47,7 @@ impl BlockEntityLayer {
 }
 
 /// 场景中已生成的方块实体标记
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub struct BlockEntity {
     pub pos: IVec3,
     pub id: crate::game::blocks::BlockId,
@@ -62,11 +62,6 @@ pub struct FactoryDebugOverlay;
 /// 游玩场景根标记（灯光、准星等）
 #[derive(Component, Default)]
 pub struct GameplayScene;
-
-/// 鼠标悬停方块线框
-#[derive(Component)]
-#[require(NotShadowCaster)]
-pub struct HoverMarker;
 
 /// 瞄准面高亮平面
 #[derive(Component)]
@@ -85,11 +80,6 @@ pub struct StructureBounds {
     pub min: IVec3,
     pub max: IVec3,
 }
-
-/// 放置预览方块标记
-#[derive(Component)]
-#[require(NotShadowCaster)]
-pub struct PlacementPreview;
 
 /// 编辑操作预览标记
 #[derive(Component)]
@@ -143,7 +133,7 @@ impl BlockIconAssets {
 }
 
 /// 图标离屏渲染实体标记
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct BlockIconRenderEntity;
 
 /// 图标离屏场景根（渲染结束后可整体销毁）

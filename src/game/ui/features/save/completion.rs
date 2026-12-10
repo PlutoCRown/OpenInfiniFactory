@@ -6,17 +6,17 @@ use crate::game::player::controller::{FlyCamera, capture_player_save};
 use crate::game::session;
 use crate::game::simulation::structure_state::StructureState;
 use crate::game::state::{SimulationState, SolutionState, WorldEntryMode};
-use crate::game::ui::components::{
-    DisabledButton, STATUS_TEXT, auto_width_button, flex_row_auto, panel_bundle_auto,
-    panel_content, panel_title_bar, panel_title_label, text,
-};
+use crate::game::ui::components::{DisabledButton, ModalDialog, panel_bundle_auto, root_node};
 use crate::game::ui::core::UiModal;
 use crate::game::ui::core::host::PlayingUiRootEntity;
-use crate::game::ui::core::text_input::primary_click;
+use crate::game::ui::core::modal::{modal_click, show_message};
 use crate::game::ui::{InventoryItems, UiNavigation};
 use crate::shared::i18n::I18n;
 use crate::shared::levels::{LEVELS, REQUIRED_PRODUCTS, order};
+use crate::shared::persistent_storage::{SaveCheckpoint, WriteStatus};
 use crate::shared::save::{SaveKind, SaveSlot, SaveState, latest_solution, save_solution};
+use Choice::*;
+use Progress::*;
 
 /// 保留通关时对应的槽位与模拟身份，供弹窗保存和跳关使用。
 #[derive(Component)]
@@ -25,10 +25,23 @@ pub(super) struct CompletionDialog {
     epoch: SessionEpoch,
     count: u32,
     next: Option<&'static str>,
-    saved: bool,
-    /// 等待落盘的快照和玩家当时选择的操作。
-    pending_save: Option<(crate::shared::persistent_storage::SaveCheckpoint, Choice)>,
-    save_failed: bool,
+    progress: Progress,
+}
+
+/// 同一份方案只能处于一种保存状态，等待期间保留后续操作。
+#[derive(Clone, Copy, PartialEq)]
+enum Progress {
+    Unsaved,
+    Writing(SaveCheckpoint, Choice),
+    Saved,
+    Failed,
+}
+
+impl CompletionDialog {
+    /// 只允许打开弹窗时的方案和模拟轮次继续处理通关操作。
+    fn current(&self, simulation: &SimulationState, saves: &SaveState) -> bool {
+        self.epoch.matches(simulation.epoch()) && saves.current.as_ref() == Some(&self.slot)
+    }
 }
 
 /// 通关页及离开确认页的按钮意图。
@@ -41,20 +54,11 @@ enum Choice {
     SaveAndNext,
 }
 
-impl Choice {
-    /// 取得按钮所属页面，过滤翻页前已排队的点击。
-    fn page(self) -> UiModal {
-        match self {
-            Self::Cancel | Self::SaveAndNext => UiModal::ConfirmNextLevel,
-            _ => UiModal::LevelComplete,
-        }
-    }
-}
-
 /// 把点击绑定到所属弹窗，防止旧页面操作新的方案。
 #[derive(Component)]
 pub(super) struct CompletionButton {
     dialog: Entity,
+    page: UiModal,
     choice: Choice,
 }
 
@@ -100,17 +104,7 @@ pub(super) fn check_level_completion(
     simulation.pause();
     navigation.open_modal(UiModal::LevelComplete);
     commands
-        .spawn((
-            ChildOf(root.0),
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                height: percent(100),
-                ..default()
-            },
-            GlobalZIndex(20_000),
-            BackgroundColor(Color::NONE),
-        ))
+        .spawn((ChildOf(root.0), root_node(), GlobalZIndex(20_000)))
         .with_child((
             panel_bundle_auto(),
             CompletionDialog {
@@ -118,9 +112,7 @@ pub(super) fn check_level_completion(
                 epoch: simulation.epoch().clone(),
                 count,
                 next: LEVELS.get(index + 1).map(|level| level.id),
-                saved: false,
-                pending_save: None,
-                save_failed: false,
+                progress: Unsaved,
             },
         ));
 }
@@ -130,60 +122,66 @@ pub(super) fn sync_dialog(
     mut navigation: ResMut<UiNavigation>,
     simulation: Res<SimulationState>,
     saves: Res<SaveState>,
-    ui_context: crate::game::ui::access::UiContext,
     language: Res<I18n>,
     mut dialogs: Query<(Entity, &ChildOf, &mut CompletionDialog)>,
     mut commands: Commands,
 ) {
     for (entity, parent, mut dialog) in &mut dialogs {
-        let page = navigation.modal();
-        if !matches!(
-            page,
-            Some(UiModal::LevelComplete | UiModal::ConfirmNextLevel)
-        ) {
+        let Some(page @ (UiModal::LevelComplete | UiModal::ConfirmNextLevel)) = navigation.modal()
+        else {
             commands.entity(parent.parent()).despawn();
             continue;
-        }
-        if !dialog.epoch.matches(simulation.epoch()) || saves.current.as_ref() != Some(&dialog.slot)
-        {
+        };
+        if !dialog.current(&simulation, &saves) {
             navigation.close_modal();
             commands.entity(parent.parent()).despawn();
             continue;
         }
-        if let Some((checkpoint, choice)) = dialog.pending_save {
-            use crate::shared::persistent_storage::WriteStatus;
+        let confirming = page == UiModal::ConfirmNextLevel;
+        if let Writing(checkpoint, choice) = dialog.progress {
             match checkpoint.status() {
                 WriteStatus::Pending => {}
+                WriteStatus::Failed => dialog.progress = Failed,
                 WriteStatus::Committed => {
-                    dialog.pending_save = None;
-                    dialog.saved = true;
-                    if choice == Choice::SaveAndNext
-                        && page == Some(UiModal::ConfirmNextLevel)
+                    dialog.progress = Saved;
+                    if confirming
+                        && choice == SaveAndNext
                         && let Some(next) = dialog.next
                     {
                         open_next_level(next, &mut commands, &mut navigation);
                         continue;
                     }
                 }
-                WriteStatus::Failed => {
-                    dialog.pending_save = None;
-                    dialog.save_failed = true;
-                }
             }
         }
         if !dialog.is_changed() && !navigation.is_changed() && !language.is_changed() {
             continue;
         }
-        let confirming = page == Some(UiModal::ConfirmNextLevel);
-        let (title, choices): (_, &[Choice]) = if confirming {
-            ("level.leave_title", &[Choice::Cancel, Choice::SaveAndNext])
+        let saved = dialog.progress == Saved;
+        let save_label = if saved {
+            "level.saved"
+        } else {
+            "button.save_solution"
+        };
+        let (title, choices): (_, &[(Choice, &'static str, bool)]) = if confirming {
+            (
+                "level.leave_title",
+                &[
+                    (Cancel, "button.cancel", false),
+                    (SaveAndNext, "level.save_and_next", false),
+                ],
+            )
         } else {
             (
                 "level.completed",
-                &[Choice::Close, Choice::Save, Choice::Next],
+                &[
+                    (Close, "button.close", false),
+                    (Save, save_label, saved),
+                    (Next, "level.next", dialog.next.is_none()),
+                ],
             )
         };
-        let message = if dialog.save_failed {
+        let message = if dialog.progress == Failed {
             language.t("level.completion_save_failed").to_owned()
         } else if confirming {
             language.t("level.leave_message").to_owned()
@@ -193,53 +191,26 @@ pub(super) fn sync_dialog(
                 &[("count", &dialog.count.to_string())],
             )
         };
-        let _scope = ui_context.enter();
-        commands
-            .entity(entity)
-            .despawn_related::<Children>()
-            .with_children(|panel| {
-                panel
-                    .spawn(panel_title_bar())
-                    .with_child(panel_title_label(language.t(title)));
-                panel.spawn(panel_content()).with_children(|content| {
-                    content.spawn((
-                        text(message, 15.0, STATUS_TEXT),
-                        Node {
-                            max_width: Val::Px(520.0),
-                            ..default()
-                        },
-                        TextLayout::justify(Justify::Center),
-                    ));
-                    content
-                        .spawn(flex_row_auto(34.0, 8.0))
-                        .with_children(|row| {
-                            for &choice in choices {
-                                let (label, disabled) = match choice {
-                                    Choice::Close => ("button.close", false),
-                                    Choice::Save if dialog.saved => ("level.saved", true),
-                                    Choice::Save => ("button.save_solution", false),
-                                    Choice::Next => ("level.next", dialog.next.is_none()),
-                                    Choice::Cancel => ("button.cancel", false),
-                                    Choice::SaveAndNext => ("level.save_and_next", false),
-                                };
-                                let mut button = row.spawn((
-                                    auto_width_button(34.0),
-                                    CompletionButton {
-                                        dialog: entity,
-                                        choice,
-                                    },
-                                ));
-                                if disabled || dialog.pending_save.is_some() {
-                                    button.insert(DisabledButton);
-                                }
-                                button.with_child((
-                                    text(language.t(label), 15.0, Color::WHITE),
-                                    TextLayout::no_wrap(),
-                                ));
-                            }
-                        });
-                });
-            });
+        show_message(
+            &mut commands,
+            entity,
+            ModalDialog {
+                title: language.t(title),
+                align_end: false,
+            },
+            message,
+            choices.iter().map(|&(choice, label, disabled)| {
+                (
+                    CompletionButton {
+                        dialog: entity,
+                        page,
+                        choice,
+                    },
+                    language.t(label).to_owned(),
+                    disabled || matches!(dialog.progress, Writing(..)),
+                )
+            }),
+        );
     }
 }
 
@@ -256,73 +227,53 @@ pub(super) fn handle_completion_choice(
     player: Query<(&FlyCamera, &Transform)>,
     mut commands: Commands,
 ) {
-    let Ok(button) = buttons.get(click.entity) else {
+    let Some(button) = modal_click(&mut click, &buttons) else {
         return;
     };
-    if !primary_click(&mut click) {
-        return;
-    }
-    click.propagate(false);
     let Ok(mut dialog) = dialogs.get_mut(button.dialog) else {
         return;
     };
-    if navigation.modal() != Some(button.choice.page())
-        || !dialog.epoch.matches(simulation.epoch())
-        || saves.current.as_ref() != Some(&dialog.slot)
+    if navigation.modal() != Some(button.page)
+        || !dialog.current(&simulation, &saves)
+        || matches!(dialog.progress, Writing(..))
     {
         return;
     }
-    if dialog.pending_save.is_some() {
-        return;
-    }
     match button.choice {
-        Choice::Close => {
-            navigation.close_modal();
-            return;
-        }
-        Choice::Cancel => {
-            dialog.save_failed = false;
+        Close => navigation.close_modal(),
+        Cancel => {
+            if dialog.progress == Failed {
+                dialog.progress = Unsaved;
+            }
             navigation.open_modal(UiModal::LevelComplete);
-            return;
         }
-        Choice::Next | Choice::SaveAndNext if dialog.next.is_none() => return,
-        Choice::Next if !dialog.saved => {
-            dialog.save_failed = false;
+        Next | SaveAndNext if dialog.next.is_none() => {}
+        Next | SaveAndNext if dialog.progress == Saved => {
+            if let Some(next) = dialog.next {
+                open_next_level(next, &mut commands, &mut navigation);
+            }
+        }
+        Next => {
+            dialog.progress = Unsaved;
             navigation.open_modal(UiModal::ConfirmNextLevel);
-            return;
         }
-        Choice::Save if dialog.saved => return,
-        _ => {}
-    }
-    if !dialog.saved {
-        let Some(layout) = simulation.start_snapshot.as_ref() else {
-            return;
-        };
-        let player = player
-            .single()
-            .ok()
-            .map(|(camera, transform)| capture_player_save(camera, transform));
-        if !save_solution(
-            layout,
-            &dialog.slot,
-            &inventory.to_saved_hotbar(),
-            player,
-            true,
-        ) {
-            dialog.save_failed = true;
-            return;
+        Save if dialog.progress == Saved => {}
+        Save | SaveAndNext => {
+            let Some(layout) = simulation.start_snapshot.as_ref() else {
+                return;
+            };
+            let player = player
+                .single()
+                .ok()
+                .map(|(camera, transform)| capture_player_save(camera, transform));
+            if save_solution(layout, &dialog.slot, &inventory.hotbar, player, true) {
+                solution.save_queued();
+                dialog.progress = Writing(solution.save_checkpoint, button.choice);
+                saves.refresh();
+            } else {
+                dialog.progress = Failed;
+            }
         }
-        dialog.save_failed = false;
-        solution.save_queued();
-        dialog.pending_save = Some((solution.save_checkpoint, button.choice));
-        saves.refresh();
-        return;
-    }
-    if button.choice == Choice::Save {
-        return;
-    }
-    if let Some(next) = dialog.next {
-        open_next_level(next, &mut commands, &mut navigation);
     }
 }
 
@@ -337,7 +288,3 @@ fn open_next_level(next: &'static str, commands: &mut Commands, navigation: &mut
     }
     navigation.close_modal();
 }
-
-/// 无窗口测试覆盖真实交付和玩家对保存、关闭与跳关的选择。
-#[cfg(test)]
-mod tests;

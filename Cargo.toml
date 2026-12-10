@@ -32,7 +32,6 @@ required-features = ["native-tools"]
 bevy = { version = "0.20.1", features = ["wav", "complex_script_segmentation"] }
 gltf = "1.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
-inventory = "0.3"
 oif-sim = { path = "crates/oif-sim" }
 paste = "1"
 ron = "0.8"

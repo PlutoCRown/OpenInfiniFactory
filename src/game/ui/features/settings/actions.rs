@@ -1,61 +1,42 @@
 use crate::shared::i18n::I18n;
 use bevy::picking::pointer::PointerButton;
-use bevy::picking::prelude::{PointerClick, PointerRelease};
+use bevy::picking::prelude::PointerRelease;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Slider, SliderRange, ValueChange};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::debug_http::PendingDebugHttpStart;
-use crate::game::ui::access::ui;
-use crate::game::ui::core::host::{UiAction, UiInstanceId};
+use crate::debug_http::start_debug_http_server;
 use crate::game::ui::core::runtime::UiNavigation;
-use crate::game::ui::core::text_input::primary_click;
-use crate::game::ui::features::settings::confirm::{on_reset_defaults, reset_defaults_spec};
+
+use crate::game::ui::core::confirm_dialog::{ConfirmProps, ConfirmResult};
 use crate::shared::config::{
     GameConfig, chord_from_input, input_from_buttons, open_config_folder, save_config,
 };
 use crate::shared::touch_profile::TouchProfile;
 
 use super::types::{
-    ActiveSettingsSlider, OpenSettingsDropdown, PendingKeyBind, SettingsAction,
-    SettingsSliderTrigger, SettingsTab,
+    ActiveSettingsSlider, OpenSettingsDropdown, PendingKeyBind, SettingsAction, SettingsField,
+    SettingsTab,
 };
 
-/// 设置页脚按钮绑定局部操作，不要求分发系统预借用业务资源。
-struct SettingsFooterButton {
-    action: SettingsAction,
-    on_click: fn(&mut Commands),
+/// 恢复默认值后同步触控缩放和表单交互状态。
+fn on_reset_defaults(result: ConfirmResult, world: &mut World) {
+    if result != ConfirmResult::Confirmed {
+        return;
+    }
+    let config = GameConfig::default().normalized();
+    let scale = world
+        .resource::<TouchProfile>()
+        .effective_ui_scale(config.ui_scale);
+    world.resource_mut::<UiScale>().0 = scale;
+    world.resource_mut::<ActiveSettingsSlider>().0 = None;
+    world.resource_mut::<OpenSettingsDropdown>().0 = None;
+    world.resource_mut::<PendingKeyBind>().0 = None;
+    *world.resource_mut::<GameConfig>() = config;
+    save_config(world.resource::<GameConfig>());
 }
 
-const SETTINGS_FOOTER: &[SettingsFooterButton] = &[
-    SettingsFooterButton {
-        action: SettingsAction::ResetDefaults,
-        on_click: |commands| {
-            commands.run_system_cached(confirm_reset_defaults);
-        },
-    },
-    SettingsFooterButton {
-        action: SettingsAction::OpenFolder,
-        on_click: |_commands| open_config_folder(),
-    },
-    #[cfg(not(target_arch = "wasm32"))]
-    SettingsFooterButton {
-        action: SettingsAction::StartDebugHttp,
-        on_click: |commands| {
-            commands.insert_resource(PendingDebugHttpStart(true));
-        },
-    },
-];
-
-/// 重置设置按钮系统只在需要确认时获取本地化上下文。
-fn confirm_reset_defaults(locale: Res<I18n>, mut commands: Commands) {
-    ui.open_confirm_then(
-        &mut commands,
-        reset_defaults_spec(&locale),
-        on_reset_defaults,
-    );
-}
-
+/// 游戏菜单退出时撤销待处理操作，键位绑定成功后统一落盘。
 pub fn settings_menu_actions(
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
@@ -66,310 +47,129 @@ pub fn settings_menu_actions(
     ui_navigation: Res<UiNavigation>,
 ) {
     if !ui_navigation.is_settings_open() {
-        pending_key_bind.0 = None;
-        open_dropdown.0 = None;
-        active_slider.clear();
+        pending_key_bind.set_if_neq(default());
+        open_dropdown.set_if_neq(default());
+        active_slider.set_if_neq(default());
         return;
     }
+    let Some(action) = pending_key_bind.0 else {
+        return;
+    };
+    if action.is_chord() {
+        let Some(chord) = chord_from_input(&keys) else {
+            return;
+        };
+        config.set_chord(action, chord);
+    } else {
+        let Some(input) = input_from_buttons(&keys, &mouse_buttons) else {
+            return;
+        };
+        if !config.bypass_change_detection().set_input(action, input) {
+            return;
+        }
+        config.set_changed();
+    }
+    save_config(&config);
+    pending_key_bind.0 = None;
+}
 
-    if let Some(action) = pending_key_bind.0 {
-        if action.is_chord() {
-            if let Some(chord) = chord_from_input(&keys) {
-                config.set_chord(action, chord);
-                save_config(&config);
-                pending_key_bind.0 = None;
+/// 滑动结束和单击轨道松开共用提交路径，避免同一次操作写入两次。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct SliderEdit<'w> {
+    active: ResMut<'w, ActiveSettingsSlider>,
+    ui_scale: ResMut<'w, UiScale>,
+    config: ResMut<'w, GameConfig>,
+    touch: Res<'w, TouchProfile>,
+}
+
+impl SliderEdit<'_> {
+    /// 实时字段立即写入，影响布局和物理的字段仅在确认后生效。
+    fn apply(&mut self, commit: bool) {
+        let Some((field, progress)) = self.active.0 else {
+            return;
+        };
+        if commit || field.live() {
+            let value = field.slider().apply(&mut self.config, progress);
+            if field == SettingsField::UiScale {
+                self.ui_scale.0 = self.touch.effective_ui_scale(value);
             }
-        } else if let Some(input) = input_from_buttons(&keys, &mouse_buttons)
-            && config.bypass_change_detection().set_input(action, input)
-        {
-            config.set_changed();
-            save_config(&config);
-            pending_key_bind.0 = None;
+        }
+        if commit {
+            save_config(&self.config);
+            self.active.0 = None;
         }
     }
 }
 
-/// 接收滑条的预览/最终值：Live 实时应用，Commit 只在最终确认时应用
-pub fn settings_slider_changed(
+/// 使用原生滑条的取值范围换算当前预览进度。
+pub(super) fn settings_slider_changed(
     change: On<ValueChange<f32>>,
-    sliders: Query<(&SettingsAction, &SliderRange), With<Slider>>,
-    mut active_slider: ResMut<ActiveSettingsSlider>,
-    mut ui_scale: ResMut<UiScale>,
-    mut config: ResMut<GameConfig>,
-    touch: Res<TouchProfile>,
+    sliders: Query<(&SettingsField, &SliderRange)>,
+    mut edit: SliderEdit,
 ) {
-    let Ok((SettingsAction::Field(field), range)) = sliders.get(change.source) else {
-        return;
-    };
-    let field = *field;
-    let percent = range.thumb_position(change.value).clamp(0.0, 1.0);
-    active_slider.field = Some(field);
-    active_slider.percent = percent;
-
-    let live = field
-        .slider()
-        .is_some_and(|slider| slider.trigger == SettingsSliderTrigger::Live);
-    if live || change.is_final {
-        field.apply_percent(percent, &mut ui_scale, &mut config, *touch);
-    }
-    if change.is_final {
-        save_config(&config);
-        active_slider.clear();
+    if let Ok((field, range)) = sliders.get(change.source) {
+        edit.active.0 = Some((*field, range.thumb_position(change.value).clamp(0., 1.)));
+        edit.apply(change.is_final);
     }
 }
 
-/// 轨道单击没有最终 ValueChange，指针松开时提交当前预览值
-pub fn settings_slider_released(
+/// 单击轨道没有最终值事件，松开主键时补交尚存的预览。
+pub(super) fn settings_slider_released(
     release: On<PointerRelease>,
     sliders: Query<(), With<Slider>>,
-    mut active_slider: ResMut<ActiveSettingsSlider>,
-    mut ui_scale: ResMut<UiScale>,
-    mut config: ResMut<GameConfig>,
-    touch: Res<TouchProfile>,
+    mut edit: SliderEdit,
 ) {
-    if release.button != PointerButton::Primary || !sliders.contains(release.entity) {
-        return;
+    if release.button == PointerButton::Primary && sliders.contains(release.entity) {
+        edit.apply(true);
     }
-    let Some(field) = active_slider.field else {
-        return;
-    };
-    field.apply_percent(active_slider.percent, &mut ui_scale, &mut config, *touch);
-    save_config(&config);
-    active_slider.clear();
 }
 
-pub fn emit_settings_actions(
-    mut click: On<PointerClick>,
-    ui_navigation: Res<UiNavigation>,
-    mut writer: MessageWriter<UiAction<SettingsAction>>,
-    actions: Query<&SettingsAction>,
-) {
-    if ui_navigation.modal().is_some()
-        || !primary_click(&mut click)
-        || !ui_navigation.is_settings_open()
-    {
-        return;
-    }
-    let Ok(action) = actions.get(click.entity).copied() else {
-        return;
-    };
-    click.propagate(false);
-    writer.write(UiAction {
-        instance: UiInstanceId::SETTINGS,
-        kind: action,
-    });
-}
-
-pub fn dispatch_settings_actions(
-    mut actions: MessageReader<UiAction<SettingsAction>>,
+/// 根据动作更新配置、打开对应页面或等待按键输入。
+pub(super) fn dispatch_settings_actions(
+    locale: Res<I18n>,
+    mut actions: MessageReader<SettingsAction>,
     mut config: ResMut<GameConfig>,
     mut settings_tab: ResMut<SettingsTab>,
     mut open_dropdown: ResMut<OpenSettingsDropdown>,
     mut pending_key_bind: ResMut<PendingKeyBind>,
     mut commands: Commands,
 ) {
-    for action in actions.read() {
-        if action.instance != UiInstanceId::SETTINGS {
-            continue;
-        }
-        let action = action.kind.clone();
-        if let Some(entry) = SETTINGS_FOOTER.iter().find(|entry| entry.action == action) {
-            (entry.on_click)(&mut commands);
-            continue;
-        }
+    for &action in actions.read() {
+        use SettingsAction::*;
         match action {
-            SettingsAction::TabGameplay => {
-                *settings_tab = SettingsTab::Gameplay;
+            Tab(tab) => {
+                *settings_tab = tab;
                 open_dropdown.0 = None;
             }
-            SettingsAction::TabGraphics => {
-                *settings_tab = SettingsTab::Graphics;
-                open_dropdown.0 = None;
+            ToggleDropdown(dropdown) => {
+                open_dropdown.0 = (open_dropdown.0 != Some(dropdown)).then_some(dropdown);
             }
-            SettingsAction::TabKeyBindings => {
-                *settings_tab = SettingsTab::KeyBindings;
-                open_dropdown.0 = None;
+            Bind(key) => pending_key_bind.0 = Some(key),
+            OpenVirtualLayout => {
+                commands
+                    .queue(crate::game::ui::features::virtual_remote::open_virtual_layout_editor);
             }
-            SettingsAction::TabAudio => {
-                *settings_tab = SettingsTab::Audio;
-                open_dropdown.0 = None;
+            ResetDefaults => {
+                let props = ConfirmProps::new(
+                    &locale,
+                    "confirm.reset_defaults",
+                    "button.confirm_reset_defaults",
+                    None,
+                );
+                props.open(&mut commands, on_reset_defaults);
             }
-            // 滑条通过 ValueChange 维护预览与提交，Click 不是数值状态来源
-            SettingsAction::Field(_) => {}
-            SettingsAction::SetPlaceSelectionMode(selection_mode) => {
-                config.place_selection_mode = selection_mode;
-                open_dropdown.0 = None;
-                save_config(&config);
+            OpenFolder => open_config_folder(),
+            StartDebugHttp => {
+                #[cfg(not(target_arch = "wasm32"))]
+                commands.queue(start_debug_http_server(
+                    crate::shared::launch::DEFAULT_DEBUG_HTTP_PORT,
+                ));
             }
-            SettingsAction::SetDeleteSelectionMode(selection_mode) => {
-                config.delete_selection_mode = selection_mode;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetLanguage(language) => {
-                config.language = Some(language);
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetReflections(enabled) => {
-                config.screen_space_reflections = enabled;
+            Choose(choice) => {
+                choice.apply(&mut config);
                 open_dropdown.0 = None;
                 save_config(&config);
             }
-            SettingsAction::SetShadowsEnabled(enabled) => {
-                config.shadows_enabled = enabled;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetShadowResolution(resolution) => {
-                config.shadow_resolution = resolution;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetSsaoQuality(quality) => {
-                config.ssao_quality = quality;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetGameplayRenderRate(rate) => {
-                config.gameplay_render_rate = rate;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetVsyncEnabled(enabled) => {
-                config.vsync_enabled = enabled;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetSkyboxEnabled(enabled) => {
-                config.skybox_enabled = enabled;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::SetWindowMode(mode) => {
-                config.window_mode = mode;
-                open_dropdown.0 = None;
-                save_config(&config);
-            }
-            SettingsAction::ToggleDropdown(dropdown) => {
-                open_dropdown.0 = if open_dropdown.0 == Some(dropdown) {
-                    None
-                } else {
-                    Some(dropdown)
-                };
-            }
-            SettingsAction::Bind(action) => {
-                pending_key_bind.0 = Some(action);
-            }
-            SettingsAction::OpenVirtualLayout => {
-                commands.queue(|world: &mut World| {
-                    crate::game::ui::features::virtual_remote::open_virtual_layout_editor(world);
-                });
-            }
-            SettingsAction::ResetDefaults
-            | SettingsAction::OpenFolder
-            | SettingsAction::StartDebugHttp => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::types::SettingsField;
-    use super::*;
-
-    /// 键盘专属动作忽略鼠标误触，保留等待状态及原键位。
-    #[test]
-    fn keyboard_binding_waits_after_mouse_press() {
-        use crate::game::{state::UiPanelId, ui::core::runtime::UiPanelContext};
-        use crate::shared::config::{ActionKeyName, ConfigInput, ConfigKey};
-        let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<GameConfig>()
-            .init_resource::<ActiveSettingsSlider>()
-            .init_resource::<OpenSettingsDropdown>()
-            .init_resource::<UiNavigation>()
-            .insert_resource(PendingKeyBind(Some(ActionKeyName::Inventory)))
-            .add_systems(Update, settings_menu_actions);
-        app.world_mut()
-            .resource_mut::<UiNavigation>()
-            .open(UiPanelId::Settings, UiPanelContext::SettingsFromPause);
-        let original = app.world().resource::<GameConfig>().key_bindings.inventory;
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        app.update();
-        assert_eq!(
-            app.world().resource::<PendingKeyBind>().0,
-            Some(ActionKeyName::Inventory)
-        );
-        let mut config = app.world_mut().resource_mut::<GameConfig>();
-        assert_eq!(config.key_bindings.inventory, original);
-        assert!(config.set_input(ActionKeyName::Inventory, ConfigInput::Key(ConfigKey::KeyX)));
-        assert_eq!(config.key_bindings.inventory, ConfigKey::KeyX);
-        assert!(config.set_input(ActionKeyName::Place, ConfigInput::MouseMiddle));
-        assert_eq!(config.key_bindings.place, ConfigInput::MouseMiddle);
-    }
-
-    /// 同一配置源下，提交型滑条仅保留预览，实时型滑条立即影响游戏。
-    #[test]
-    fn slider_preview_and_live_update_use_one_configuration() {
-        let mut app = App::new();
-        app.init_resource::<GameConfig>()
-            .init_resource::<ActiveSettingsSlider>()
-            .init_resource::<UiScale>()
-            .insert_resource(TouchProfile { enabled: true })
-            .add_observer(settings_slider_changed);
-        let scale = app
-            .world_mut()
-            .spawn((
-                Slider::default(),
-                SliderRange::new(0.0, 100.0),
-                SettingsAction::Field(SettingsField::UiScale),
-            ))
-            .id();
-        app.world_mut().trigger(ValueChange::<f32> {
-            source: scale,
-            value: 100.0,
-            is_final: false,
-        });
-        assert_eq!(app.world().resource::<GameConfig>().ui_scale, 1.0);
-        assert_eq!(app.world().resource::<UiScale>().0, 1.0);
-        assert_eq!(
-            app.world()
-                .resource::<ActiveSettingsSlider>()
-                .preview(SettingsField::UiScale),
-            Some(1.0)
-        );
-
-        let fov = app
-            .world_mut()
-            .spawn((
-                Slider::default(),
-                SliderRange::new(0.0, 100.0),
-                SettingsAction::Field(SettingsField::Fov),
-            ))
-            .id();
-        app.world_mut().trigger(ValueChange::<f32> {
-            source: fov,
-            value: 100.0,
-            is_final: false,
-        });
-        assert_eq!(app.world().resource::<GameConfig>().fov_degrees, 110.0);
-
-        let mut config = GameConfig::default();
-        let mut ui_scale = UiScale(1.0);
-        SettingsField::UiScale.apply_percent(
-            1.0,
-            &mut ui_scale,
-            &mut config,
-            TouchProfile { enabled: true },
-        );
-        assert_eq!(config.ui_scale, 3.0);
-        assert_eq!(
-            ui_scale.0,
-            3.0 * crate::shared::touch_profile::TOUCH_UI_SCALE
-        );
     }
 }

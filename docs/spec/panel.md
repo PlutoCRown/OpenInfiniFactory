@@ -112,7 +112,7 @@ fn open_pause_menu(ui: &mut UiTree, commands: &mut Commands, save_kind: SaveKind
             }
         },
         on_save: move || {
-            commands.queue(|world| session::save_current_world_in_world(world));
+            session::save_current_world(commands);
         },
     });
 }

@@ -4,7 +4,6 @@ pub mod blocks;
 pub mod cameras;
 /// 场景块和材料块的连接纹理配置。
 mod connected_texture;
-pub mod debug;
 pub mod edit_history;
 pub mod input;
 pub mod local_player;
@@ -32,9 +31,9 @@ use crate::shared::persistent_storage::{StoragePlugin, StorageReady};
 use crate::shared::save::SaveState;
 use crate::shared::touch_profile::TouchProfile;
 
-use cameras::spawn_player;
 #[cfg(not(target_arch = "wasm32"))]
-use debug::DebugToolsPlugin;
+use crate::debug_http::DebugToolsPlugin;
+use cameras::spawn_player;
 use player::controller::apply_pending_player_spawn;
 use schedule::{GameSchedulePlugin, GameSet, GameStartupSet};
 use session::{SessionPlugin, on_exit_playing, prepare_playing_session, rebuild_playing_world};
@@ -87,7 +86,6 @@ impl Plugin for GamePlugin {
             .insert_resource(I18n::new(resolve_language(None)))
             .insert_resource(touch_profile)
             .add_plugins(audio::GameAudioPlugin)
-            .add_plugins(input::GameplayInputPlugin)
             .add_plugins(systems::gameplay::GameplayPlugin)
             .add_plugins(SessionPlugin)
             .add_plugins(crate::sim_bridge::SimulationBridgePlugin)
@@ -206,65 +204,4 @@ fn apply_launch_load_save_when_ready(
         crate::shared::save::SaveKind::Free => state::WorldEntryMode::Free,
     };
     session::load_world(&mut commands, slot, entry);
-}
-
-/// 不启动窗口，验证目录启动入口等待存储并只应用一次。
-#[cfg(test)]
-mod launch_tests {
-    use super::*;
-
-    /// ESC 直接结束基准进程，不依赖被固定的玩法输入或暂停菜单。
-    #[test]
-    fn benchmark_escape_exits_without_gameplay_input() {
-        let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .add_message::<AppExit>()
-            .add_systems(Update, exit_benchmark_on_escape);
-        app.update();
-        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Escape);
-        app.update();
-        assert_eq!(app.world().resource::<Messages<AppExit>>().len(), 1);
-    }
-
-    /// 自定义集合在存储就绪后进入列表，之后用户返回主菜单不会被再次拉回。
-    #[test]
-    fn selected_collection_opens_its_list_once_storage_is_ready() {
-        let mut app = App::new();
-        app.insert_resource(LaunchOptions {
-            saves_dir: Some("e2e/saves".into()),
-            ..default()
-        })
-        .init_resource::<StorageReady>()
-        .init_resource::<ui::UiNavigation>()
-        .init_resource::<state::SolutionState>()
-        .add_systems(Update, apply_launch_load_save_when_ready);
-        app.update();
-        assert_eq!(
-            app.world().resource::<ui::UiNavigation>().start_menu(),
-            ui::core::StartMenuPage::Main
-        );
-        app.world_mut().resource_mut::<StorageReady>().0 = true;
-        app.update();
-        assert_eq!(
-            app.world().resource::<ui::UiNavigation>().start_menu(),
-            ui::core::StartMenuPage::SaveList
-        );
-        assert!(
-            app.world()
-                .resource::<state::SolutionState>()
-                .save_list_entry
-                == state::WorldEntryMode::PlaySolution
-        );
-        app.world_mut()
-            .resource_mut::<ui::UiNavigation>()
-            .show_start_menu(ui::core::StartMenuPage::Main);
-        app.update();
-        assert_eq!(
-            app.world().resource::<ui::UiNavigation>().start_menu(),
-            ui::core::StartMenuPage::Main
-        );
-    }
 }

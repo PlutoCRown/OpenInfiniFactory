@@ -4347,10 +4347,10 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "glam",
- "inventory",
  "paste",
  "serde",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -4374,7 +4374,6 @@ dependencies = [
  "bevy",
  "gltf",
  "image",
- "inventory",
  "js-sys",
  "oif-sim",
  "paste",

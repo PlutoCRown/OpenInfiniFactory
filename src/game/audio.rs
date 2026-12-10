@@ -11,6 +11,7 @@ use crate::game::player::controller::FlyCamera;
 use crate::game::state::SimulationState;
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 
+/// 空间音效的最大可听距离。
 const MAX_SOUND_DISTANCE: f32 = 24.0;
 /// 交互反馈（放置/删除/按钮等）相对音效音量的倍率；2D 直达耳朵后比空间音更响，压到约 1/3。
 const UI_FEEDBACK_GAIN: f32 = 1.0 / 3.0;
@@ -29,78 +30,44 @@ pub struct PlaySound {
     pub speed: f32,
 }
 
-/// 游戏内可播放的基础音效分类。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SoundId {
-    UiClick,
-    BlockPlace,
-    BlockBreak,
-    SelectionTick,
-    MachineWork,
-    MachineMotor,
-    Weld,
-    PusherExtend,
-    PusherRetract,
-    DrillBreak,
-    SciFi,
-    Acceptance,
-}
+/// 根据音效名生成资源表，避免加载和查询使用不同的文件名。
+macro_rules! sound_assets {
+    ($($sound:ident),+ $(,)?) => {
+        /// 游戏内可播放的基础音效分类。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum SoundId { $($sound),+ }
 
-/// 启动时加载的音频资源集合，具体声音以后可以继续替换为正式素材。
-#[derive(Resource)]
-struct SoundAssets {
-    music: Handle<AudioSource>,
-    ui_click: Handle<AudioSource>,
-    block_place: Handle<AudioSource>,
-    block_break: Handle<AudioSource>,
-    selection_tick: Handle<AudioSource>,
-    machine_work: Handle<AudioSource>,
-    machine_motor: Handle<AudioSource>,
-    weld: Handle<AudioSource>,
-    pusher_extend: Handle<AudioSource>,
-    pusher_retract: Handle<AudioSource>,
-    drill_break: Handle<AudioSource>,
-    sci_fi: Handle<AudioSource>,
-    acceptance: Handle<AudioSource>,
-}
+        /// 在同一张表里保留每个音效的强句柄。
+        #[derive(Resource)]
+        struct SoundAssets {
+            music: Handle<AudioSource>,
+            effects: Box<[Handle<AudioSource>]>,
+        }
 
-impl FromWorld for SoundAssets {
-    fn from_world(world: &mut World) -> Self {
-        let asset_server = world.resource::<AssetServer>();
-        Self {
-            music: asset_server.load("audio/music.wav"),
-            ui_click: asset_server.load("audio/ui_click.wav"),
-            block_place: asset_server.load("audio/block_place.wav"),
-            block_break: asset_server.load("audio/block_break.wav"),
-            selection_tick: asset_server.load("audio/selection_tick.wav"),
-            machine_work: asset_server.load("audio/machine_work.wav"),
-            machine_motor: asset_server.load("audio/machine_motor.wav"),
-            weld: asset_server.load("audio/weld.wav"),
-            pusher_extend: asset_server.load("audio/pusher_extend.wav"),
-            pusher_retract: asset_server.load("audio/pusher_retract.wav"),
-            drill_break: asset_server.load("audio/drill_break.wav"),
-            sci_fi: asset_server.load("audio/sci_fi.wav"),
-            acceptance: asset_server.load("audio/acceptance.wav"),
+        impl FromWorld for SoundAssets {
+            /// 按枚举顺序加载同名音效。
+            fn from_world(world: &mut World) -> Self {
+                let server = world.resource::<AssetServer>();
+                paste::paste! {
+                    Self {
+                        music: server.load("audio/music.wav"),
+                        effects: Box::new([$(server.load(concat!("audio/", stringify!([<$sound:snake>]), ".wav"))),+]),
+                    }
+                }
+            }
         }
     }
 }
 
+sound_assets! {
+    UiClick, BlockPlace, BlockBreak, SelectionTick, MachineWork, MachineMotor, Weld,
+    PusherExtend, PusherRetract, DrillBreak, SciFi, Acceptance,
+}
+
 impl SoundAssets {
+    /// 以枚举下标复用已加载的资源。
     fn source(&self, sound: SoundId) -> Handle<AudioSource> {
-        match sound {
-            SoundId::UiClick => self.ui_click.clone(),
-            SoundId::BlockPlace => self.block_place.clone(),
-            SoundId::BlockBreak => self.block_break.clone(),
-            SoundId::SelectionTick => self.selection_tick.clone(),
-            SoundId::MachineWork => self.machine_work.clone(),
-            SoundId::MachineMotor => self.machine_motor.clone(),
-            SoundId::Weld => self.weld.clone(),
-            SoundId::PusherExtend => self.pusher_extend.clone(),
-            SoundId::PusherRetract => self.pusher_retract.clone(),
-            SoundId::DrillBreak => self.drill_break.clone(),
-            SoundId::SciFi => self.sci_fi.clone(),
-            SoundId::Acceptance => self.acceptance.clone(),
-        }
+        self.effects[sound as usize].clone()
     }
 }
 
@@ -118,6 +85,7 @@ struct MachineAudioLoop {
 pub struct GameAudioPlugin;
 
 impl Plugin for GameAudioPlugin {
+    /// 按模拟阶段的提交顺序更新音效。
     fn build(&self, app: &mut App) {
         app.add_message::<PlaySound>()
             .init_resource::<SoundAssets>()
@@ -160,10 +128,7 @@ fn play_sound_events(
     listener: Query<&GlobalTransform, With<FlyCamera>>,
     mut scheduled: Local<Vec<(PlaySound, f32)>>,
 ) {
-    let listener_position = listener
-        .single()
-        .ok()
-        .map(|transform| transform.translation());
+    let listener_position = listener.single().ok().map(GlobalTransform::translation);
     scheduled.extend(events.read().map(|event| (*event, event.delay.max(0.0))));
     let mut index = 0;
     while index < scheduled.len() {
@@ -177,32 +142,26 @@ fn play_sound_events(
             event.sound,
             SoundId::UiClick | SoundId::BlockPlace | SoundId::BlockBreak | SoundId::SelectionTick
         );
-        if let (false, Some(position)) = (ui_feedback, event.position) {
-            let distance_gain = listener_position
-                .map(|listener| distance_gain(listener.distance(position)))
-                .unwrap_or(1.0);
-            commands.spawn((
-                AudioPlayer::new(assets.source(event.sound)),
-                PlaybackSettings::DESPAWN
-                    .with_spatial(true)
-                    .with_speed(event.speed.max(0.01))
-                    .with_volume(Volume::Linear(
-                        settings.master_volume * settings.sfx_volume * event.gain * distance_gain,
-                    )),
-                Transform::from_translation(position),
-            ));
+        let position = event.position.filter(|_| !ui_feedback);
+        let gain = if ui_feedback {
+            UI_FEEDBACK_GAIN
         } else {
-            commands.spawn((
-                AudioPlayer::new(assets.source(event.sound)),
-                PlaybackSettings::DESPAWN
-                    .with_speed(event.speed.max(0.01))
-                    .with_volume(Volume::Linear(
-                        settings.master_volume
-                            * settings.sfx_volume
-                            * event.gain
-                            * if ui_feedback { UI_FEEDBACK_GAIN } else { 1.0 },
-                    )),
-            ));
+            listener_position
+                .zip(position)
+                .map_or(1.0, |(listener, source)| {
+                    distance_gain(listener.distance(source))
+                })
+        };
+        let volume = settings.master_volume * settings.sfx_volume * event.gain * gain;
+        let mut source = commands.spawn((
+            AudioPlayer::new(assets.source(event.sound)),
+            PlaybackSettings::DESPAWN
+                .with_spatial(position.is_some())
+                .with_speed(event.speed.max(0.01))
+                .with_volume(Volume::Linear(volume)),
+        ));
+        if let Some(position) = position {
+            source.insert(Transform::from_translation(position));
         }
     }
 }
@@ -218,10 +177,7 @@ fn sync_machine_audio_loops(
     listener: Query<&GlobalTransform, With<FlyCamera>>,
     loops: Query<(Entity, &MachineAudioLoop)>,
 ) {
-    let listener_position = listener
-        .single()
-        .ok()
-        .map(|transform| transform.translation());
+    let listener_position = listener.single().ok().map(GlobalTransform::translation);
     let mut ranked: Vec<(f32, IVec3)> = if simulation.running {
         world
             .blocks()
@@ -246,26 +202,26 @@ fn sync_machine_audio_loops(
         Vec::new()
     };
     ranked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    if ranked.len() > MAX_MACHINE_AUDIO_LOOPS {
-        ranked.truncate(MAX_MACHINE_AUDIO_LOOPS);
-    }
-    let desired: HashSet<IVec3> = ranked.into_iter().map(|(_, pos)| pos).collect();
+    let mut desired: HashSet<_> = ranked
+        .into_iter()
+        .take(MAX_MACHINE_AUDIO_LOOPS)
+        .map(|(_, pos)| pos)
+        .collect();
 
     for (entity, audio_loop) in &loops {
-        if !desired.contains(&audio_loop.pos) {
+        if !desired.remove(&audio_loop.pos) {
             commands.entity(entity).despawn();
         }
     }
 
-    let existing: HashSet<IVec3> = loops.iter().map(|(_, audio_loop)| audio_loop.pos).collect();
-    for pos in desired.difference(&existing) {
+    for pos in desired {
         commands.spawn((
-            MachineAudioLoop { pos: *pos },
-            AudioPlayer::new(assets.machine_motor.clone()),
+            MachineAudioLoop { pos },
+            AudioPlayer::new(assets.source(SoundId::MachineMotor)),
             PlaybackSettings::LOOP
                 .with_spatial(true)
                 .with_volume(Volume::Linear(settings.master_volume * settings.sfx_volume)),
-            Transform::from_translation(grid_to_world(*pos)),
+            Transform::from_translation(grid_to_world(pos)),
         ));
     }
 }
@@ -290,18 +246,14 @@ fn update_machine_audio_volumes(
     listener: Query<&GlobalTransform, With<FlyCamera>>,
     mut loops: Query<(&Transform, &mut SpatialAudioSink), With<MachineAudioLoop>>,
 ) {
-    let Some(listener) = listener
-        .single()
-        .ok()
-        .map(|transform| transform.translation())
-    else {
+    let Ok(listener) = listener.single() else {
         return;
     };
     for (transform, mut sink) in &mut loops {
         sink.set_volume(Volume::Linear(
             settings.master_volume
                 * settings.sfx_volume
-                * distance_gain(listener.distance(transform.translation)),
+                * distance_gain(listener.translation().distance(transform.translation)),
         ));
     }
 }

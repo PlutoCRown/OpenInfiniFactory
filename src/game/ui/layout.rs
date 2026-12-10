@@ -1,19 +1,15 @@
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
-use super::components::{absolute_text_bundle, root_node};
+use super::components::{absolute_text_bundle, overlay_node, root_node};
 use super::screens::{
     spawn_carried_label, spawn_hotbar, spawn_inventory_panel, spawn_item_tooltip,
 };
-use super::types::{
-    Crosshair, InGameHudVisibility, PlayingUiRoot, StatusText, StatusTextKind, UiRoot,
-};
+use super::types::{HudPart, PlayingUiRoot, StatusText};
 use crate::game::cameras::{GameplayViewBackdrop, GameplayViewImage};
 use crate::game::session::SessionBusy;
-use crate::game::state::{BuilderMode, SolutionState, WorldEntryMode};
-use crate::game::ui::access::ui_icons;
-use crate::game::ui::core::UiMountState;
-use crate::game::ui::core::host::{PlayingUiRootEntity, UiHostMountRoot, UiRootEntity};
+use crate::game::state::{BuilderMode, SolutionState};
+use crate::game::ui::core::host::{PlayingUiRootEntity, UiRootEntity, mount_view};
 use crate::game::ui::features::session_busy::spawn_session_busy_overlay;
 use crate::game::ui::features::virtual_remote::spawn_virtual_remote;
 use crate::shared::touch_profile::TouchProfile;
@@ -21,131 +17,61 @@ use crate::shared::touch_profile::TouchProfile;
 /// 启动时只建空菜单根；主菜单/存档列表/对话框按需挂载
 pub fn setup_menu_ui(world: &mut World) {
     let mut commands = world.commands();
-    let root = commands.spawn((root_node(), UiRoot)).id();
+    let root = commands.spawn(root_node()).id();
     commands
         .spawn((root_node(), Pickable::IGNORE, GlobalZIndex(30_000)))
         .with_children(spawn_item_tooltip);
     commands.insert_resource(UiRootEntity(root));
 }
 
-fn spawn_gameplay_view_backdrop(root: &mut ChildSpawnerCommands, image: Handle<Image>) {
-    root.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            position_type: PositionType::Absolute,
-            ..default()
-        },
-        ImageNode::new(image),
-        GameplayViewBackdrop,
-        Pickable::IGNORE,
-    ));
-}
-
-pub fn setup_playing_ui_system(world: &mut World) {
-    let locale = &world.resource::<I18n>().clone();
-    let _ui_scope = crate::game::ui::access::enter_ui_world(world);
-    let Some(view) = world.get_resource::<GameplayViewImage>() else {
-        return;
-    };
-    let image = view.0.clone();
-    let touch = world
-        .get_resource::<TouchProfile>()
-        .copied()
-        .unwrap_or(TouchProfile { enabled: false });
-    let builder_mode = world
-        .get_resource::<BuilderMode>()
-        .copied()
-        .unwrap_or(BuilderMode::Edit);
-    let entry = world
-        .get_resource::<SolutionState>()
-        .map(|state| state.entry)
-        .unwrap_or(WorldEntryMode::EditPuzzle);
-    let busy = world
-        .get_resource::<SessionBusy>()
-        .copied()
-        .unwrap_or_default();
-    let mut commands = world.commands();
-    let inventory = setup_playing_ui(
-        locale,
-        &mut commands,
-        image,
-        touch,
-        builder_mode,
-        entry,
-        busy,
-    );
-    drop(commands);
-    world.resource_mut::<UiMountState>().inventory = Some(inventory);
-}
-
-/// 返回背包挂载根实体（常驻，用 Display 显隐）
-pub fn setup_playing_ui(
-    locale: &I18n,
-    commands: &mut Commands,
-    view_image: Handle<Image>,
-    touch: TouchProfile,
-    builder_mode: BuilderMode,
-    entry: WorldEntryMode,
-    busy: SessionBusy,
-) -> Entity {
-    let mut inventory_mount = None;
+/// 读取进入世界时的显示资源，背包随游玩根一起挂载和销毁。
+pub fn setup_playing_ui_system(
+    mut commands: Commands,
+    locale: Res<I18n>,
+    view: Res<GameplayViewImage>,
+    touch: Res<TouchProfile>,
+    mode: Res<BuilderMode>,
+    solution: Res<SolutionState>,
+    busy: Res<SessionBusy>,
+) {
     let root = commands
         .spawn((root_node(), PlayingUiRoot))
         .with_children(|root| {
-            spawn_gameplay_view_backdrop(root, view_image);
+            root.spawn((
+                root_node(),
+                ImageNode::new(view.0.clone()),
+                GameplayViewBackdrop,
+                Pickable::IGNORE,
+            ));
             spawn_status_overlays(root);
             spawn_hotbar(root);
             spawn_carried_label(root);
             super::systems::nametag::spawn_aim_nametag(root);
-            spawn_session_busy_overlay(locale, root, busy);
+            spawn_session_busy_overlay(&locale, root, *busy);
             spawn_virtual_remote(root, &touch, false);
-            inventory_mount = Some(
-                root.spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        position_type: PositionType::Absolute,
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                    UiHostMountRoot,
-                    Pickable::IGNORE,
-                ))
-                .with_children(|container| {
-                    spawn_inventory_panel(locale, container, builder_mode, entry, touch);
-                })
-                .id(),
-            );
         })
         .id();
     commands.insert_resource(PlayingUiRootEntity(root));
-    inventory_mount.expect("inventory mount")
+    mount_view(&mut commands, root, |parent| {
+        spawn_inventory_panel(&locale, parent, *mode, solution.entry, *touch)
+    });
 }
 
+/// 准星显示尺寸。
 const CROSSHAIR_SIZE: f32 = 28.0;
 
+/// 在视口中心显示不拦截输入的准星。
 fn spawn_crosshair(root: &mut ChildSpawnerCommands) {
-    let image = ui_icons().crosshair;
-
     root.spawn((
         Node {
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            position_type: PositionType::Absolute,
-            display: Display::Flex,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-            ..default()
+            ..overlay_node()
         },
-        Crosshair,
-        InGameHudVisibility,
+        HudPart::Crosshair,
         // 高于 3D 底图，低于热栏(5) / 面板，避免被后挂载的全屏透明层盖住
         GlobalZIndex(1),
-        Pickable {
-            should_block_lower: false,
-            is_hoverable: false,
-        },
+        Pickable::IGNORE,
     ))
     .with_children(|overlay| {
         overlay.spawn((
@@ -154,8 +80,8 @@ fn spawn_crosshair(root: &mut ChildSpawnerCommands) {
                 height: Val::Px(CROSSHAIR_SIZE),
                 ..default()
             },
+            super::components::UiIcon::Crosshair,
             ImageNode {
-                image,
                 color: Color::srgba(1.0, 1.0, 1.0, 0.85),
                 ..default()
             },
@@ -164,36 +90,21 @@ fn spawn_crosshair(root: &mut ChildSpawnerCommands) {
     });
 }
 
+/// 在准星两侧展示世界状态和模拟提示。
 fn spawn_status_overlays(root: &mut ChildSpawnerCommands) {
     // 与斜杠调试面板 DEBUG_FONT_SIZE(16) 同像素；text 管线会再 ×1.5
     const STATUS_FONT: f32 = 16.0 / 1.5;
     spawn_crosshair(root);
-    root.spawn((
-        absolute_text_bundle(
-            "",
-            STATUS_FONT,
-            Color::WHITE,
-            Some(Val::Px(18.0)),
-            None,
-            Some(Val::Px(18.0)),
-            None,
-        ),
-        TextLayout::no_wrap(),
-        StatusText(StatusTextKind::Gameplay),
-        InGameHudVisibility,
-    ));
-    root.spawn((
-        absolute_text_bundle(
-            "",
-            STATUS_FONT,
-            Color::WHITE,
-            None,
-            Some(Val::Px(18.0)),
-            None,
-            Some(Val::Px(18.0)),
-        ),
-        TextLayout::no_wrap(),
-        StatusText(StatusTextKind::SimulationOverlay),
-        InGameHudVisibility,
-    ));
+    let edge = Some(Val::Px(18.0));
+    for (kind, left, right) in [
+        (StatusText::Gameplay, edge, None),
+        (StatusText::SimulationOverlay, None, edge),
+    ] {
+        root.spawn((
+            absolute_text_bundle("", STATUS_FONT, Color::WHITE, left, right, left, right),
+            TextLayout::no_wrap(),
+            kind,
+            HudPart::Status,
+        ));
+    }
 }

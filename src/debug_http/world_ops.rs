@@ -3,7 +3,7 @@ use bevy::prelude::IVec3;
 use crate::game::blocks::{BlockData, BlockKind, all_blocks};
 use crate::game::simulation::markers::refresh_static_generated_markers;
 use crate::game::world::direction::Facing;
-use crate::shared::save::{SaveSlot, load_world};
+use crate::shared::save::{SaveSlot, decode_save_slot};
 use oif_sim::SimSession;
 
 /// 无头服务复用客户端资源扫描器，确保碰撞、连接面和材料属性一致。
@@ -29,33 +29,22 @@ pub fn parse_block_kind_exact(name: &str) -> Option<BlockKind> {
         return None;
     }
     let lower = name.to_ascii_lowercase();
-    oif_sim::blocks::ensure_fallback_scene_catalog();
-    oif_sim::blocks::ensure_fallback_material_catalog();
-    oif_sim::blocks::ensure_fallback_stamp_catalog();
-    if oif_sim::blocks::scene_catalog()
-        .id_by_string(&lower)
-        .is_some()
-    {
-        return Some(BlockKind::Scene(oif_sim::blocks::resolve_scene_id(&lower)));
-    }
-    if oif_sim::blocks::material_catalog()
-        .id_by_string(&lower)
-        .is_some()
-    {
-        return Some(BlockKind::Material(oif_sim::blocks::resolve_material_id(
-            &lower,
-        )));
-    }
-    if let Some(id) = oif_sim::blocks::stamp_catalog().id_by_string(&lower) {
-        return Some(BlockKind::Stamp(id));
-    }
-    if let Some(kind) = all_blocks()
-        .into_iter()
-        .find(|kind| format!("{:?}", kind).eq_ignore_ascii_case(name))
+    use oif_sim::blocks as catalog;
+    if let Some(kind) = catalog::scene_id_by_string(&lower)
+        .map(BlockKind::Scene)
+        .or_else(|| catalog::material_id_by_string(&lower).map(BlockKind::Material))
+        .or_else(|| catalog::stamp_id_by_string(&lower).map(BlockKind::Stamp))
     {
         return Some(kind);
     }
-    None
+    all_blocks()
+        .into_iter()
+        .find(|kind| format!("{kind:?}").eq_ignore_ascii_case(name))
+}
+
+/// 查询与放置都拒绝未知方块，并原样返回调用方提供的名称。
+pub(super) fn required_kind(name: &str) -> Result<BlockKind, String> {
+    parse_block_kind_exact(name).ok_or_else(|| format!("unknown block kind `{name}`"))
 }
 
 /// 解析朝向名
@@ -69,11 +58,6 @@ pub fn parse_facing(name: &str) -> Option<Facing> {
     }
 }
 
-/// 重置无头会话
-pub fn reset_session(core: &mut SimSession) {
-    core.reset();
-}
-
 /// 在包容 AABB 内批量放置；返回成功坐标与跳过坐标
 pub fn place_blocks_box(
     world: &mut oif_sim::WorldBlocks,
@@ -82,8 +66,8 @@ pub fn place_blocks_box(
     kind: BlockKind,
     facing: Facing,
 ) -> (Vec<IVec3>, Vec<IVec3>) {
-    let min = IVec3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z));
-    let max = IVec3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z));
+    let min = a.min(b);
+    let max = a.max(b);
     let mut placed = Vec::new();
     let mut skipped = Vec::new();
     for x in min.x..=max.x {
@@ -105,15 +89,16 @@ pub fn place_blocks_box(
     (placed, skipped)
 }
 
-/// 把存档载入无头会话，返回加载耗时毫秒
+/// 完整解码后再切换无头世界，加载失败保留当前模拟与回滚点。
 pub fn load_save_into_session(core: &mut SimSession, name: &str) -> Result<f64, String> {
     let started = std::time::Instant::now();
-    reset_session(core);
-    let mut world = std::mem::take(&mut core.world);
     let slot =
         SaveSlot::from_storage_path(name).ok_or_else(|| format!("invalid save path `{name}`"))?;
-    load_world(&mut world, &slot).ok_or_else(|| format!("save `{name}` not found"))?;
+    let mut world = decode_save_slot(&slot)
+        .ok_or_else(|| format!("save `{name}` not found"))?
+        .world;
     refresh_static_generated_markers(&mut world);
+    core.reset();
     core.world = world;
     Ok(started.elapsed().as_secs_f64() * 1000.0)
 }

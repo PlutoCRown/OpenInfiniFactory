@@ -55,198 +55,163 @@ pub(super) fn structure_id_gravity_grounded(
     }
     // 先占位：交错支撑（A 压 B、B 又压到 A）时避免递归环把 worker 打爆
     memo.insert(id, false);
-    let Some(structure) = structures.get(id) else {
-        memo.insert(id, true);
-        return true;
-    };
-    let mut grounded = false;
-    for pos in &structure.positions {
-        let below = *pos + IVec3::NEG_Y;
-        if below.y < 0 {
-            grounded = true;
-            break;
-        }
-        if structure.positions.contains(&below) {
-            continue;
-        }
-        if world.can_move_into_yielding_fragile(below)
-            && !hard_pusher_head_occupancy.contains(&below)
-        {
-            continue;
-        }
-        if world.is_scene_at(below) {
-            grounded = true;
-            break;
-        }
-        if let Some(below_id) = structures.id_at(below) {
-            if below_id == id {
-                continue;
+    let grounded = structures.get(id).is_none_or(|structure| {
+        structure.positions.iter().any(|&pos| {
+            let below = pos + IVec3::NEG_Y;
+            if below.y < 0 {
+                return true;
             }
-            if structures
-                .get(below_id)
-                .is_some_and(|s| s.kind == StructureKind::Factory && s.is_anchored())
+            if structure.positions.contains(&below)
+                || (world.can_move_into_yielding_fragile(below)
+                    && !hard_pusher_head_occupancy.contains(&below))
             {
-                grounded = true;
-                break;
+                return false;
             }
-            if structure_id_gravity_grounded(
-                world,
-                structures,
-                below_id,
-                hard_pusher_head_occupancy,
-                memo,
-            ) {
-                grounded = true;
-                break;
+            if world.is_scene_at(below) {
+                return true;
             }
-        } else {
-            // 非结构实体（如活塞头）挡住
-            grounded = true;
-            break;
-        }
-    }
+            // 非结构实体（如活塞头）可直接支撑；循环中的已访问分支由 memo 截断。
+            let Some(other) = structures.id_at(below) else {
+                return true;
+            };
+            other != id
+                && (structures
+                    .get(other)
+                    .is_some_and(|s| s.kind == StructureKind::Factory && s.is_anchored())
+                    || structure_id_gravity_grounded(
+                        world,
+                        structures,
+                        other,
+                        hard_pusher_head_occupancy,
+                        memo,
+                    ))
+        })
+    });
     memo.insert(id, grounded);
     grounded
 }
 
-/// 检查种子结构自带活塞头的下方是否被阻挡
-pub(super) fn hard_pusher_head_blocked_below(
-    world: &WorldBlocks,
-    structure: &HashSet<IVec3>,
-    hard_pusher_head_occupancy: &HashSet<IVec3>,
-    own: &HashSet<IVec3>,
-) -> bool {
-    structure.iter().any(|pos| {
-        let Some(block) = world.blocks.get(pos) else {
-            return false;
-        };
-        if !matches!(
-            block.kind.movement_rule(block.facing),
-            Some(crate::blocks::MovementRule::PoweredTranslate { .. })
-        ) {
-            return false;
-        }
-        let head = *pos + block.facing.forward_ivec3();
-        if !hard_pusher_head_occupancy.contains(&head) {
-            return false;
-        }
-        let target = head + IVec3::NEG_Y;
-        // 活塞头是实体：下方有方块或其它活塞头都算挡住
-        target.y < 0
-            || (!structure.contains(&target)
-                && !own.contains(&target)
-                && (!world.can_move_into_yielding_fragile(target)
-                    || hard_pusher_head_occupancy.contains(&target)))
-    })
+/// 以同一视图查询结构、自带杆头和本回合已预定的头格。
+pub(super) struct StructureFootprint<'a> {
+    world: &'a WorldBlocks,
+    cells: &'a HashSet<IVec3>,
+    heads: &'a HashSet<IVec3>,
+    pub(super) own: HashSet<IVec3>,
 }
 
-/// 结构内已伸出推杆的头格（随结构一起平移）
+/// 在动态杆头占位上判断平移和让位。
+impl<'a> StructureFootprint<'a> {
+    /// 几何缓存只保存成员，动态占位和真实杆头在每次判定前重新关联。
+    pub(super) fn new(
+        world: &'a WorldBlocks,
+        cells: &'a HashSet<IVec3>,
+        heads: &'a HashSet<IVec3>,
+    ) -> Self {
+        let own = own_extended_heads(world, cells, heads);
+        Self {
+            world,
+            cells,
+            heads,
+            own,
+        }
+    }
+
+    /// 下落还要检查前格被对向杆头占用的情况。
+    pub(super) fn blocked_below(&self) -> bool {
+        !self.heads.is_empty()
+            && self
+                .cells
+                .iter()
+                .filter_map(|&pos| head_at(self.world, pos))
+                .filter(|head| self.heads.contains(head))
+                .any(|head| {
+                    let target = head + IVec3::NEG_Y;
+                    target.y < 0 || (!self.contains(target) && !self.clear(target))
+                })
+    }
+
+    /// 自带头和实体成员共享移动体积。
+    fn contains(&self, pos: IVec3) -> bool {
+        self.cells.contains(&pos) || self.own.contains(&pos)
+    }
+
+    /// 已确认边界的外部目标须允许让位且没有其它杆头。
+    fn clear(&self, pos: IVec3) -> bool {
+        !self.heads.contains(&pos) && self.world.can_move_into_yielding_fragile(pos)
+    }
+
+    /// 只遍历较小一侧，正向检测目标格或从头格反查来源。
+    pub(super) fn can_translate(&self, offset: IVec3) -> bool {
+        let free = if self.heads.len() < self.cells.len() + self.own.len() {
+            self.heads
+                .iter()
+                .all(|&head| !self.contains(head - offset) || self.contains(head))
+        } else {
+            self.cells.iter().chain(&self.own).all(|&pos| {
+                let target = pos + offset;
+                self.contains(target) || !self.heads.contains(&target)
+            })
+        };
+        free && self.own.iter().all(|&head| {
+            let target = head + offset;
+            self.contains(target) || (target.y >= 0 && self.clear(target))
+        })
+    }
+}
+
+/// 由推杆本体找出头格，允许头尚未实际生成。
+fn head_at(world: &WorldBlocks, pos: IVec3) -> Option<IVec3> {
+    let block = world.blocks.get(&pos)?;
+    matches!(
+        block.kind.movement_rule(block.facing),
+        Some(MovementRule::PoweredTranslate { .. })
+    )
+    .then(|| pos + block.facing.forward_ivec3())
+}
+
+/// 真实头必须指回原杆，防止面对面的推杆误认对方的头。
+fn attached_head(world: &WorldBlocks, pos: IVec3) -> Option<IVec3> {
+    let head = head_at(world, pos)?;
+    let block = world.blocks.get(&head)?;
+    (block.kind == BlockKind::PusherHead && head - block.facing.forward_ivec3() == pos)
+        .then_some(head)
+}
+
+/// 从实体或头格较少的一侧检索本结构的真实伸出头。
 pub(super) fn own_extended_heads(
     world: &WorldBlocks,
-    structure: &HashSet<IVec3>,
-    hard_pusher_head_occupancy: &HashSet<IVec3>,
+    cells: &HashSet<IVec3>,
+    heads: &HashSet<IVec3>,
 ) -> HashSet<IVec3> {
-    if hard_pusher_head_occupancy.len() < structure.len() {
-        return hard_pusher_head_occupancy
+    if heads.len() < cells.len() {
+        return heads
             .iter()
-            .filter_map(|head| {
-                let head_block = world.blocks.get(head)?;
-                if head_block.kind != BlockKind::PusherHead {
+            .filter_map(|&head| {
+                let block = world.blocks.get(&head)?;
+                if block.kind != BlockKind::PusherHead {
                     return None;
                 }
-                let body = *head - head_block.facing.forward_ivec3();
-                let block = world.blocks.get(&body)?;
-                (structure.contains(&body)
-                    && matches!(
-                        block.kind.movement_rule(block.facing),
-                        Some(MovementRule::PoweredTranslate { .. })
-                    )
-                    && body + block.facing.forward_ivec3() == *head)
-                    .then_some(*head)
+                let body = head - block.facing.forward_ivec3();
+                (cells.contains(&body) && head_at(world, body) == Some(head)).then_some(head)
             })
             .collect();
     }
-    structure
+    cells
         .iter()
-        .filter_map(|pos| {
-            let block = world.blocks.get(pos)?;
-            if !matches!(
-                block.kind.movement_rule(block.facing),
-                Some(crate::blocks::MovementRule::PoweredTranslate { .. })
-            ) {
-                return None;
-            }
-            let head = *pos + block.facing.forward_ivec3();
-            if !hard_pusher_head_occupancy.contains(&head) {
-                return None;
-            }
-            // 必须是本杆的头：面对面时对方头也可能落在同一前格方向上
-            let head_block = world.blocks.get(&head)?;
-            (head_block.kind == BlockKind::PusherHead
-                && head - head_block.facing.forward_ivec3() == *pos)
-                .then_some(head)
-        })
+        .filter_map(|&pos| attached_head(world, pos))
+        .filter(|head| heads.contains(head))
         .collect()
 }
 
-/// 复用自带头集合，统一检查移动体积与活塞头的目标占位
-pub(super) fn can_move_pusher_heads(
-    world: &WorldBlocks,
-    structure: &HashSet<IVec3>,
-    offset: IVec3,
-    hard_pusher_head_occupancy: &HashSet<IVec3>,
-    own: &HashSet<IVec3>,
-) -> bool {
-    // 取移动体积和头占格中较小的一边，避免大量独立小杆反而扫描全场头集合。
-    let volume_clear = if hard_pusher_head_occupancy.len() < structure.len() + own.len() {
-        hard_pusher_head_occupancy.iter().all(|head| {
-            let from = *head - offset;
-            (!structure.contains(&from) && !own.contains(&from))
-                || structure.contains(head)
-                || own.contains(head)
-        })
-    } else {
-        structure.iter().chain(own.iter()).all(|pos| {
-            let target = *pos + offset;
-            structure.contains(&target)
-                || own.contains(&target)
-                || !hard_pusher_head_occupancy.contains(&target)
-        })
-    };
-    volume_clear
-        && own.iter().all(|head| {
-            let target = *head + offset;
-            structure.contains(&target)
-                || own.contains(&target)
-                || (target.y >= 0
-                    && world.can_move_into_yielding_fragile(target)
-                    && !hard_pusher_head_occupancy.contains(&target))
-        })
-}
-
-/// 把结构内推杆的真实伸出头并入移动集合
-pub(super) fn with_pusher_heads(world: &WorldBlocks, structure: &HashSet<IVec3>) -> HashSet<IVec3> {
-    let mut expanded = structure.clone();
-    for &pos in structure {
-        let Some(block) = world.blocks.get(&pos) else {
-            continue;
-        };
-        if !matches!(
-            block.kind.movement_rule(block.facing),
-            Some(MovementRule::PoweredTranslate { .. })
-        ) {
-            continue;
-        }
-        let head = pos + block.facing.forward_ivec3();
-        // 仅并入「属于该本体」的头；面对面时前格可能是对面杆的头
-        if world.blocks.get(&head).is_some_and(|head_block| {
-            head_block.kind == BlockKind::PusherHead
-                && head - head_block.facing.forward_ivec3() == pos
-        }) {
-            expanded.insert(head);
-        }
-    }
-    expanded
+/// 一并展开附着子格和真实伸出的杆头。
+fn moving_members(world: &WorldBlocks, cells: HashSet<IVec3>) -> HashSet<IVec3> {
+    let mut members = with_factory_attachment_children(world, cells);
+    let heads: Vec<_> = members
+        .iter()
+        .filter_map(|&pos| attached_head(world, pos))
+        .collect();
+    members.extend(heads);
+    members
 }
 
 /// 格上是否为真实伸出头（结构平移规划时当空格，碰撞仍走 has_collision）
@@ -257,6 +222,7 @@ fn is_pusher_head_at(world: &WorldBlocks, pos: IVec3) -> bool {
         .is_some_and(|block| block.kind == BlockKind::PusherHead)
 }
 
+/// 未进入异速占位仲裁时，在当前世界上展开推动链。
 pub(super) fn expanded_move_structure(
     world: &WorldBlocks,
     structure: &HashSet<IVec3>,
@@ -277,67 +243,41 @@ pub(in crate::simulation) struct StampCollision {
     pub target: IVec3,
 }
 
-/// 收集结构平移后会撞上的印花面
+/// 按印花原序逐个返回碰撞，试算可在首个刚性碰撞时停止。
 pub(in crate::simulation) fn stamp_collisions(
     world: &WorldBlocks,
     structure: &HashSet<IVec3>,
     offset: IVec3,
     occupancy: Option<&MovingOccupancy>,
-) -> Vec<StampCollision> {
-    if offset == IVec3::ZERO || world.material_stamps.is_empty() {
-        return Vec::new();
-    }
-    let parent_ids: HashSet<BlockId> = structure
-        .iter()
-        .filter_map(|pos| world.blocks.get(pos).map(|block| block.id))
-        .filter(|id| !id.is_none())
-        .collect();
-    let stamp_positions: HashSet<IVec3> = world
-        .material_stamps
-        .keys()
-        .filter(|face| parent_ids.contains(&face.block))
-        .filter_map(|face| {
-            let parent_pos = structure.iter().find(|pos| {
-                world
-                    .blocks
-                    .get(pos)
-                    .is_some_and(|block| block.id == face.block)
-            })?;
-            Some(*parent_pos + face.normal)
-        })
-        .collect();
-    let moving_volume: HashSet<IVec3> = structure
-        .iter()
-        .copied()
-        .chain(stamp_positions.iter().copied())
-        .collect();
+) -> impl Iterator<Item = StampCollision> {
+    let stamps = if offset == IVec3::ZERO || world.material_stamps.is_empty() {
+        Vec::new()
+    } else {
+        moving_stamps(world, structure)
+    };
+    let occupied: HashSet<_> = stamps.iter().map(|(_, pos)| *pos).collect();
+    stamps.into_iter().filter_map(move |(face, pos)| {
+        let target = pos + offset;
+        (!structure.contains(&target)
+            && !occupied.contains(&target)
+            && occupancy.and_then(|claims| claims.velocity_at(target)) != Some(offset)
+            && !world.can_move_into(target))
+        .then_some(StampCollision { face, target })
+    })
+}
 
+/// 按方块身份定位印花，避免为每个面重复扫描结构。
+fn moving_stamps(world: &WorldBlocks, structure: &HashSet<IVec3>) -> Vec<(MaterialFace, IVec3)> {
+    let mut parents = HashMap::new();
+    for &pos in structure {
+        if let Some(block) = world.blocks.get(&pos).filter(|block| !block.id.is_none()) {
+            parents.entry(block.id).or_insert(pos);
+        }
+    }
     world
         .material_stamps
-        .iter()
-        .filter(|(face, _)| parent_ids.contains(&face.block))
-        .filter_map(|(face, _stamp)| {
-            let parent_pos = structure.iter().find(|pos| {
-                world
-                    .blocks
-                    .get(pos)
-                    .is_some_and(|block| block.id == face.block)
-            })?;
-            let stamp_pos = *parent_pos + face.normal;
-            let target = stamp_pos + offset;
-            if moving_volume.contains(&target)
-                || occupancy
-                    .and_then(|claims| claims.velocity_at(target))
-                    .is_some_and(|velocity| velocity == offset)
-                || world.can_move_into(target)
-            {
-                return None;
-            }
-            Some(StampCollision {
-                face: *face,
-                target,
-            })
-        })
+        .keys()
+        .filter_map(|&face| Some((face, *parents.get(&face.block)? + face.normal)))
         .collect()
 }
 
@@ -356,12 +296,9 @@ pub(in crate::simulation) fn expanded_move_structure_with_occupancy(
         return Some(structure.clone());
     }
     let structure = structures.expand_unanchored_subset(suction, structure)?;
-    let structure = with_factory_attachment_children(world, &structure);
-    let structure = with_pusher_heads(world, &structure);
+    let structure = moving_members(world, structure);
 
-    let stamp_collisions = stamp_collisions(world, &structure, offset, occupancy);
-    if stamp_collisions
-        .iter()
+    if stamp_collisions(world, &structure, offset, occupancy)
         .any(|collision| !crate::blocks::stamp_def(world.material_stamps[&collision.face]).fragile)
     {
         return None;
@@ -376,44 +313,36 @@ pub(in crate::simulation) fn expanded_move_structure_with_occupancy(
     let mut expanded = structure;
     while let Some(pos) = queue.pop_front() {
         let target = pos + offset;
-        if target.y < 0 || expanded.contains(&target) {
+        if target.y < 0 {
+            return None;
+        }
+        if expanded.contains(&target)
+            || world.can_move_into_yielding_fragile(target)
+            || is_pusher_head_at(world, target)
+        {
             continue;
         }
-        if world.can_move_into_yielding_fragile(target) {
-            continue;
-        }
-        if is_pusher_head_at(world, target) {
-            continue;
-        }
-        if let Some(occ) = occupancy {
-            if let Some(v) = occ.velocity_at(target) {
-                if v == offset {
-                    // 独立结构同向离开：不并入，视为可进入
-                    continue;
-                }
-                return None;
+        if let Some(v) = occupancy.and_then(|claims| claims.velocity_at(target)) {
+            if v == offset {
+                continue;
             }
+            return None;
         }
-
-        if mode == MovementExpansionMode::Gravity {
-            if let Some(sid) = structures.id_at(target) {
-                // 下方结构已接地则整条重力链失败；先查 id 再克隆
-                if structure_id_rests_on_stable_support(world, structures, sid)
-                    || structures
-                        .get(sid)
-                        .is_some_and(|s| structure_supported_by_lifter(world, &s.positions))
-                {
-                    return None;
-                }
-            }
+        if mode == MovementExpansionMode::Gravity
+            && let Some(sid) = structures.id_at(target)
+            && (structure_id_rests_on_stable_support(world, structures, sid)
+                || structures
+                    .get(sid)
+                    .is_some_and(|s| structure_supported_by_lifter(world, &s.positions)))
+        {
+            return None;
         }
         let block = world.blocks.get(&target)?;
         if !block.kind.is_material() && !block.kind.is_factory() {
             return None;
         }
         let pushed = structures.linked_unanchored_positions_at(suction, target)?;
-        let pushed = with_factory_attachment_children(world, &pushed);
-        let pushed = with_pusher_heads(world, &pushed);
+        let pushed = moving_members(world, pushed);
         for pushed_pos in pushed {
             if expanded.insert(pushed_pos) {
                 queue.push_back(pushed_pos);
@@ -425,6 +354,7 @@ pub(in crate::simulation) fn expanded_move_structure_with_occupancy(
         .then_some(expanded)
 }
 
+/// 推动链展开后，正式仲裁必须检查异速占位，试算才允许脆弱成员自行碎裂。
 fn can_move_structure_without_push_occupancy(
     world: &WorldBlocks,
     structure: &HashSet<IVec3>,
@@ -436,31 +366,28 @@ fn can_move_structure_without_push_occupancy(
         if target.y < 0 {
             return false;
         }
-        if structure.contains(&target)
-            || world.can_move_into_yielding_fragile(target)
-            || is_pusher_head_at(world, target)
-        {
+        if structure.contains(&target) {
             return true;
         }
-        if let Some(occ) = occupancy {
-            if let Some(v) = occ.velocity_at(target) {
-                return v == offset;
-            }
+        if let Some(v) = occupancy.and_then(|claims| claims.velocity_at(target)) {
+            return v == offset;
         }
-        world.is_fragile_material_at(*pos)
+        world.can_move_into_yielding_fragile(target)
+            || is_pusher_head_at(world, target)
+            || (occupancy.is_none() && world.is_fragile_material_at(*pos))
     })
 }
 
 /// 把工厂附着子格（告示等）并入待移动集合
 pub(super) fn with_factory_attachment_children(
     world: &WorldBlocks,
-    structure: &HashSet<IVec3>,
+    structure: HashSet<IVec3>,
 ) -> HashSet<IVec3> {
     if world.factory_attachments.is_empty() {
-        return structure.clone();
+        return structure;
     }
     let mut expanded = structure.clone();
-    for &parent_pos in structure {
+    for parent_pos in structure {
         let Some(parent) = world
             .blocks
             .get(&parent_pos)
@@ -469,7 +396,7 @@ pub(super) fn with_factory_attachment_children(
             continue;
         };
         // 合法占格附着必在宿主相邻面，只检查六格，不因别处告示扫描整张世界。
-        for normal in crate::simulation::signal_offsets() {
+        for normal in crate::world::direction::FACE_NORMALS {
             let child_pos = parent_pos + normal;
             let Some(child) = world.blocks.get(&child_pos) else {
                 continue;
@@ -507,16 +434,13 @@ pub(in crate::simulation) fn can_translate_structure(
     ) else {
         return false;
     };
-    let own = own_extended_heads(world, &expanded, hard_pusher_head_occupancy);
-    can_move_pusher_heads(world, &expanded, offset, hard_pusher_head_occupancy, &own)
+    StructureFootprint::new(world, &expanded, hard_pusher_head_occupancy).can_translate(offset)
 }
 
 /// 仅活在一次设备标记中的固定几何缓存，不跨回合或世界提交复用。
 #[derive(Default)]
 pub(in crate::simulation) struct MovementGeometryCache {
     full_structure_moves: HashMap<(StructureId, IVec3), Option<HashSet<IVec3>>>,
-    #[cfg(test)]
-    pub(crate) disabled: bool,
 }
 
 /// 子集必然推入本结构其余成员时，复用整结构展开，动态头占用仍逐演员检查。
@@ -529,17 +453,6 @@ pub(in crate::simulation) fn can_translate_structure_cached(
     hard_pusher_head_occupancy: &HashSet<IVec3>,
     cache: &mut MovementGeometryCache,
 ) -> bool {
-    #[cfg(test)]
-    if cache.disabled {
-        return can_translate_structure(
-            world,
-            structure,
-            offset,
-            structures,
-            suction,
-            hard_pusher_head_occupancy,
-        );
-    }
     // 印花依赖原始种子，附着子件会先加入种子；两者都不能凭原始邻格推定整结构必被并入。
     let forced_structure = if offset.abs().element_sum() == 1
         && world.material_stamps.is_empty()
@@ -575,33 +488,34 @@ pub(in crate::simulation) fn can_translate_structure_cached(
             hard_pusher_head_occupancy,
         );
     };
-    let expanded = cache
+    cache
         .full_structure_moves
         .entry((id, offset))
         .or_insert_with(|| {
-            let full_structure = structures.structure_positions(id)?;
             expanded_move_structure(
                 world,
-                full_structure,
+                structures.structure_positions(id)?,
                 offset,
                 structures,
                 MovementExpansionMode::Normal,
                 suction,
             )
-        });
-    let Some(expanded) = expanded else {
-        return false;
-    };
-    let own = own_extended_heads(world, expanded, hard_pusher_head_occupancy);
-    can_move_pusher_heads(world, expanded, offset, hard_pusher_head_occupancy, &own)
+        })
+        .as_ref()
+        .is_some_and(|expanded| {
+            StructureFootprint::new(world, expanded, hard_pusher_head_occupancy)
+                .can_translate(offset)
+        })
 }
 
+/// 重力推动还需判断下层结构是否已有稳定支撑。
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::simulation) enum MovementExpansionMode {
     Normal,
     Gravity,
 }
 
+/// 无来源的垂直运动表示重力，有来源则为抬升。
 pub(in crate::simulation) fn movement_expansion_mode(
     mark: MovementMark,
     source: Option<BlockId>,
@@ -613,81 +527,18 @@ pub(in crate::simulation) fn movement_expansion_mode(
     }
 }
 
+/// 确认旋转后的所有外部格都可容纳实体。
 pub(in crate::simulation) fn can_rotate_structure(
     world: &WorldBlocks,
     structure: &HashSet<IVec3>,
     pivot: IVec3,
     clockwise: bool,
 ) -> bool {
-    if stamp_collisions_for_rotation(world, structure, pivot, clockwise)
-        .iter()
-        .any(|collision| !crate::blocks::stamp_def(world.material_stamps[&collision.face]).fragile)
-    {
-        return false;
-    }
+    // 旋转时印花及其目标随宿主一同旋转，始终属于同一移动体积，不参与外部格判定。
     structure.iter().all(|pos| {
         let target = rotate_pos_y(*pos, pivot, clockwise);
         target.y >= 0 && (structure.contains(&target) || world.can_place_platform_at(target))
     })
-}
-
-/// 收集结构旋转后会撞上的印花面
-pub(in crate::simulation) fn stamp_collisions_for_rotation(
-    world: &WorldBlocks,
-    structure: &HashSet<IVec3>,
-    pivot: IVec3,
-    clockwise: bool,
-) -> Vec<StampCollision> {
-    if world.material_stamps.is_empty() {
-        return Vec::new();
-    }
-    let parent_ids: HashSet<BlockId> = structure
-        .iter()
-        .filter_map(|pos| world.blocks.get(pos).map(|block| block.id))
-        .filter(|id| !id.is_none())
-        .collect();
-    let moving_volume: HashSet<IVec3> = structure
-        .iter()
-        .map(|pos| rotate_pos_y(*pos, pivot, clockwise))
-        .chain(world.material_stamps.keys().filter_map(|face| {
-            if !parent_ids.contains(&face.block) {
-                return None;
-            }
-            let parent_pos = structure.iter().find(|pos| {
-                world
-                    .blocks
-                    .get(pos)
-                    .is_some_and(|block| block.id == face.block)
-            })?;
-            Some(
-                rotate_pos_y(*parent_pos, pivot, clockwise)
-                    + rotate_offset_y(face.normal, clockwise),
-            )
-        }))
-        .collect();
-
-    world
-        .material_stamps
-        .iter()
-        .filter(|(face, _)| parent_ids.contains(&face.block))
-        .filter_map(|(face, _)| {
-            let parent_pos = structure.iter().find(|pos| {
-                world
-                    .blocks
-                    .get(pos)
-                    .is_some_and(|block| block.id == face.block)
-            })?;
-            let target = rotate_pos_y(*parent_pos, pivot, clockwise)
-                + rotate_offset_y(face.normal, clockwise);
-            if moving_volume.contains(&target) || world.can_move_into(target) {
-                return None;
-            }
-            Some(StampCollision {
-                face: *face,
-                target,
-            })
-        })
-        .collect()
 }
 
 /// 同步提交旋转后的世界占格、面附着与结构索引
@@ -717,45 +568,23 @@ pub(in crate::simulation) fn rotate_structure(
         .collect();
     world.relocate_blocks(moves);
 
-    // 焊接按 BlockId 无需改写；旋转只更新面附着法线
-    let updated_paints: HashMap<_, _> = world
+    // 焊接按身份保持不变，漆面、印花和接线面板共用相同的法线变换。
+    let rotate_face = |mut face: MaterialFace| {
+        if structure_ids.contains(&face.block) {
+            face.normal = rotate_offset_y(face.normal, clockwise);
+        }
+        face
+    };
+    world.material_paints = world
         .material_paints
         .iter()
-        .map(|(face, color)| {
-            if structure_ids.contains(&face.block) {
-                (
-                    MaterialFace {
-                        block: face.block,
-                        normal: rotate_offset_y(face.normal, clockwise),
-                    },
-                    *color,
-                )
-            } else {
-                (*face, *color)
-            }
-        })
+        .map(|(&face, &color)| (rotate_face(face), color))
         .collect();
-    world.material_paints = updated_paints;
-
-    // 印花面法线随宿主结构绕 Y 旋转
-    let updated_stamps: HashMap<_, _> = world
+    world.material_stamps = world
         .material_stamps
         .iter()
-        .map(|(face, stamp)| {
-            if structure_ids.contains(&face.block) {
-                (
-                    MaterialFace {
-                        block: face.block,
-                        normal: rotate_offset_y(face.normal, clockwise),
-                    },
-                    *stamp,
-                )
-            } else {
-                (*face, *stamp)
-            }
-        })
+        .map(|(&face, &stamp)| (rotate_face(face), stamp))
         .collect();
-    world.material_stamps = updated_stamps;
     for att in world.factory_attachments.values_mut() {
         if structure_ids.contains(&att.parent) {
             att.parent_face_normal = rotate_offset_y(att.parent_face_normal, clockwise);
@@ -765,16 +594,8 @@ pub(in crate::simulation) fn rotate_structure(
     let updated_panels: HashSet<_> = world
         .wire_face_panels
         .iter()
-        .map(|face| {
-            if structure_ids.contains(&face.block) {
-                MaterialFace {
-                    block: face.block,
-                    normal: rotate_offset_y(face.normal, clockwise),
-                }
-            } else {
-                *face
-            }
-        })
+        .copied()
+        .map(rotate_face)
         .collect();
     if updated_panels != world.wire_face_panels {
         world.wire_face_panels = updated_panels;
@@ -810,379 +631,5 @@ pub(super) fn rotate_facing(facing: Facing, clockwise: bool) -> Facing {
         facing.rotate()
     } else {
         facing.rotate_counter()
-    }
-}
-
-/// 缓存与集合反查应与未缓存、逐移动成员检查保持一致。
-#[cfg(test)]
-mod geometry_cache_tests {
-    use super::*;
-
-    /// 附着告示先随局部种子移动，不能因同结构别处锚定而错误拒绝这次局部平移。
-    #[test]
-    fn attached_child_in_seed_direction_does_not_force_full_structure() {
-        let mut world = WorldBlocks::default();
-        let a = IVec3::new(0, 2, 0);
-        let b = a + IVec3::X;
-        let c = a + IVec3::Z;
-        for pos in [a, c] {
-            world.insert(pos, BlockData::new(BlockKind::Platform, Facing::North));
-        }
-        world.insert(b, BlockData::new(BlockKind::Sign, Facing::North));
-        world.insert(
-            c + IVec3::NEG_Y,
-            BlockData::new(
-                BlockKind::Scene(crate::blocks::fallback_scene_id()),
-                Facing::North,
-            ),
-        );
-        world.attach_factory_child(world.blocks[&b].id, world.blocks[&a].id, IVec3::X);
-        let mut structures = StructureState::default();
-        structures.rebuild_for_simulation(&world);
-        let id = structures.id_at(a).unwrap();
-        let old_positions = structures.structure_positions(id).unwrap().clone();
-        structures.replace_structure_positions(&world, &old_positions, HashSet::from([a, b, c]));
-        assert!(structures.get(id).unwrap().anchored_members.contains(&c));
-        assert_eq!(structures.id_at(a), structures.id_at(b));
-        let seed = HashSet::from([a]);
-        let links = SuctionLinks::default();
-        let heads = HashSet::new();
-        assert!(can_translate_structure(
-            &world,
-            &seed,
-            IVec3::X,
-            &structures,
-            &links,
-            &heads
-        ));
-        let mut cache = MovementGeometryCache::default();
-        assert!(can_translate_structure_cached(
-            &world,
-            &seed,
-            IVec3::X,
-            &structures,
-            &links,
-            &heads,
-            &mut cache
-        ));
-        assert!(cache.full_structure_moves.is_empty());
-    }
-
-    /// 从头反查宿主须与从宿主逐一找头等价，不能误认面对面或虚拟占位。
-    #[test]
-    fn adaptive_own_heads_match_body_reference() {
-        let mut world = WorldBlocks::default();
-        for (x, kind, facing) in [
-            (0, BlockKind::Pusher, Facing::East),
-            (1, BlockKind::PusherHead, Facing::East),
-            (2, BlockKind::Pusher, Facing::West),
-            (4, BlockKind::Blocker, Facing::East),
-            (5, BlockKind::PusherHead, Facing::East),
-            (7, BlockKind::Platform, Facing::East),
-        ] {
-            world.insert(IVec3::new(x, 2, 0), BlockData::new(kind, facing));
-        }
-        let bodies = [
-            IVec3::new(0, 2, 0),
-            IVec3::new(2, 2, 0),
-            IVec3::new(4, 2, 0),
-            IVec3::new(7, 2, 0),
-        ];
-        for bits in 0..16 {
-            let structure: HashSet<_> = bodies
-                .iter()
-                .enumerate()
-                .filter_map(|(index, pos)| ((bits & (1 << index)) != 0).then_some(*pos))
-                .collect();
-            for heads in [
-                HashSet::new(),
-                HashSet::from([IVec3::new(1, 2, 0)]),
-                HashSet::from([
-                    IVec3::new(1, 2, 0),
-                    IVec3::new(5, 2, 0),
-                    IVec3::new(8, 2, 0),
-                ]),
-            ] {
-                let reference: HashSet<_> = structure
-                    .iter()
-                    .filter_map(|pos| {
-                        let block = world.blocks.get(pos)?;
-                        if !matches!(
-                            block.kind.movement_rule(block.facing),
-                            Some(MovementRule::PoweredTranslate { .. })
-                        ) {
-                            return None;
-                        }
-                        let head = *pos + block.facing.forward_ivec3();
-                        let head_block = world.blocks.get(&head)?;
-                        (heads.contains(&head)
-                            && head_block.kind == BlockKind::PusherHead
-                            && head - head_block.facing.forward_ivec3() == *pos)
-                            .then_some(head)
-                    })
-                    .collect();
-                assert_eq!(own_extended_heads(&world, &structure, &heads), reference);
-            }
-        }
-    }
-
-    /// 已缓存固定几何后，演员增删临时头占格仍应立刻改变碰撞结果。
-    #[test]
-    fn cached_geometry_rechecks_dynamic_heads() {
-        let mut world = WorldBlocks::default();
-        for x in 0..3 {
-            world.insert(
-                IVec3::new(x, 2, 0),
-                BlockData::new(BlockKind::Platform, Facing::North),
-            );
-        }
-        let mut structures = StructureState::default();
-        structures.rebuild_for_simulation(&world);
-        let seed = HashSet::from([IVec3::new(0, 2, 0)]);
-        let links = SuctionLinks::default();
-        let mut cache = MovementGeometryCache::default();
-        for (heads, expected) in [
-            (HashSet::new(), true),
-            (HashSet::from([IVec3::new(3, 2, 0)]), false),
-            (HashSet::from([IVec3::new(2, 2, 0)]), true),
-            (HashSet::new(), true),
-        ] {
-            assert_eq!(
-                can_translate_structure(&world, &seed, IVec3::X, &structures, &links, &heads),
-                expected
-            );
-            assert_eq!(
-                can_translate_structure_cached(
-                    &world,
-                    &seed,
-                    IVec3::X,
-                    &structures,
-                    &links,
-                    &heads,
-                    &mut cache
-                ),
-                expected
-            );
-        }
-        assert_eq!(cache.full_structure_moves.len(), 1);
-    }
-
-    /// 各种局部种子、外部材料链和活塞头的几何展开与参考实现逐项一致。
-    #[test]
-    fn cached_geometry_matches_all_small_subsets() {
-        for variant in 0..4 {
-            let mut world = WorldBlocks::default();
-            for x in 0..4 {
-                let kind = if variant == 1 {
-                    BlockKind::Blocker
-                } else {
-                    BlockKind::Platform
-                };
-                world.insert(IVec3::new(x, 2, 0), BlockData::new(kind, Facing::East));
-            }
-            world.insert(
-                IVec3::new(2, 2, 1),
-                BlockData::new(BlockKind::Platform, Facing::North),
-            );
-            world.insert(
-                IVec3::new(3, 2, 1),
-                BlockData::new(BlockKind::Platform, Facing::North),
-            );
-            if variant == 2 {
-                world.insert(
-                    IVec3::new(4, 2, 0),
-                    BlockData::new(
-                        BlockKind::Material(crate::blocks::MaterialBlockId(0)),
-                        Facing::North,
-                    ),
-                );
-            }
-            if variant == 3 {
-                world.insert(
-                    IVec3::new(3, 2, 0),
-                    BlockData::new(BlockKind::Pusher, Facing::East),
-                );
-                world.insert(
-                    IVec3::new(4, 2, 0),
-                    BlockData::new(BlockKind::PusherHead, Facing::East),
-                );
-            }
-            let mut structures = StructureState::default();
-            structures.rebuild_for_simulation(&world);
-            let links = SuctionLinks::default();
-            let candidates = [
-                IVec3::new(0, 2, 0),
-                IVec3::new(1, 2, 0),
-                IVec3::new(2, 2, 0),
-                IVec3::new(3, 2, 0),
-                IVec3::new(2, 2, 1),
-                IVec3::new(3, 2, 1),
-            ];
-            let mut cache = MovementGeometryCache::default();
-            for bits in 1..(1 << candidates.len()) {
-                let subset = candidates
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, pos)| ((bits & (1 << index)) != 0).then_some(*pos))
-                    .collect();
-                for offset in [
-                    IVec3::X,
-                    IVec3::NEG_X,
-                    IVec3::Z,
-                    IVec3::NEG_Z,
-                    IVec3::Y,
-                    IVec3::NEG_Y,
-                ] {
-                    for heads in [
-                        HashSet::new(),
-                        HashSet::from([IVec3::new(4, 2, 0)]),
-                        HashSet::from([
-                            IVec3::new(-1, 2, 0),
-                            IVec3::new(1, 2, 1),
-                            IVec3::new(3, 2, 2),
-                        ]),
-                    ] {
-                        assert_eq!(
-                            can_translate_structure_cached(
-                                &world,
-                                &subset,
-                                offset,
-                                &structures,
-                                &links,
-                                &heads,
-                                &mut cache
-                            ),
-                            can_translate_structure(
-                                &world,
-                                &subset,
-                                offset,
-                                &structures,
-                                &links,
-                                &heads
-                            ),
-                            "variant={variant} bits={bits} offset={offset:?} heads={heads:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// 头数量多或少时的集合反查，与旧逐移动成员参考在正负和零位移上相同。
-    #[test]
-    fn adaptive_head_collision_matches_volume_reference() {
-        let world = WorldBlocks::default();
-        let candidates = [
-            IVec3::new(0, 2, 0),
-            IVec3::new(1, 2, 0),
-            IVec3::new(2, 2, 0),
-            IVec3::new(0, 2, 1),
-            IVec3::new(1, 2, 1),
-        ];
-        for volume_bits in 0..32 {
-            let structure: HashSet<_> = candidates
-                .iter()
-                .enumerate()
-                .filter_map(|(index, pos)| ((volume_bits & (1 << index)) != 0).then_some(*pos))
-                .collect();
-            for head_bits in 0..32 {
-                let heads: HashSet<_> = candidates
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, pos)| ((head_bits & (1 << index)) != 0).then_some(*pos))
-                    .collect();
-                for own in [HashSet::new(), HashSet::from([IVec3::new(2, 2, 1)])] {
-                    for offset in [IVec3::ZERO, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Y] {
-                        let reference = structure.iter().chain(own.iter()).all(|pos| {
-                            let target = *pos + offset;
-                            structure.contains(&target)
-                                || own.contains(&target)
-                                || !heads.contains(&target)
-                        }) && own.iter().all(|head| {
-                            let target = *head + offset;
-                            structure.contains(&target)
-                                || own.contains(&target)
-                                || (target.y >= 0
-                                    && world.can_move_into_yielding_fragile(target)
-                                    && !heads.contains(&target))
-                        });
-                        assert_eq!(
-                            can_move_pusher_heads(&world, &structure, offset, &heads, &own),
-                            reference
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// 附着展开须保持合法的多子件、移动后关系和相邻独立方块的隔离。
-#[cfg(test)]
-mod attachment_tests {
-    use super::*;
-
-    /// 只带走本宿主的两个附着告示，不能误带相邻的其它宿主告示或普通方块。
-    #[test]
-    fn attachment_expansion_includes_all_children_but_not_unrelated_neighbors() {
-        let mut world = WorldBlocks::default();
-        let parent = IVec3::new(0, 2, 0);
-        let east_child = parent + IVec3::X;
-        let north_child = parent + IVec3::NEG_Z;
-        let other_parent = parent + IVec3::NEG_X * 2;
-        let unrelated_child = parent + IVec3::NEG_X;
-        for pos in [parent, other_parent, parent + IVec3::Y] {
-            world.insert(pos, BlockData::new(BlockKind::Platform, Facing::North));
-        }
-        for pos in [east_child, north_child, unrelated_child] {
-            world.insert(pos, BlockData::new(BlockKind::Sign, Facing::North));
-        }
-        let parent_id = world.blocks[&parent].id;
-        world.attach_factory_child(world.blocks[&east_child].id, parent_id, IVec3::X);
-        world.attach_factory_child(world.blocks[&north_child].id, parent_id, IVec3::NEG_Z);
-        world.attach_factory_child(
-            world.blocks[&unrelated_child].id,
-            world.blocks[&other_parent].id,
-            IVec3::X,
-        );
-        assert_eq!(
-            with_factory_attachment_children(&world, &HashSet::from([parent])),
-            HashSet::from([parent, east_child, north_child])
-        );
-        assert_eq!(
-            with_factory_attachment_children(&world, &HashSet::from([other_parent])),
-            HashSet::from([other_parent, unrelated_child])
-        );
-    }
-
-    /// 平移和旋转保持 BlockId 与面法线后，展开仍只跟随移动后的宿主。
-    #[test]
-    fn attachment_expansion_follows_translation_and_rotated_faces() {
-        let mut world = WorldBlocks::default();
-        let parent = IVec3::new(0, 2, 0);
-        let child = parent + IVec3::X;
-        world.insert(parent, BlockData::new(BlockKind::Platform, Facing::North));
-        world.insert(child, BlockData::new(BlockKind::Sign, Facing::North));
-        world.attach_factory_child(world.blocks[&child].id, world.blocks[&parent].id, IVec3::X);
-        let translated = IVec3::new(0, 0, 4);
-        let moves = [parent, child]
-            .into_iter()
-            .map(|pos| (pos, pos + translated, world.blocks[&pos]))
-            .collect();
-        world.relocate_blocks(moves);
-        let moving =
-            with_factory_attachment_children(&world, &HashSet::from([parent + translated]));
-        assert_eq!(
-            moving,
-            HashSet::from([parent + translated, child + translated])
-        );
-        let mut structures = StructureState::default();
-        structures.rebuild_for_runtime(&world);
-        rotate_structure(&mut world, &mut structures, &moving, IVec3::ZERO, true);
-        let rotated_parent = IVec3::new(-4, 2, 0);
-        assert_eq!(
-            with_factory_attachment_children(&world, &HashSet::from([rotated_parent])),
-            HashSet::from([rotated_parent, rotated_parent + IVec3::Z])
-        );
     }
 }

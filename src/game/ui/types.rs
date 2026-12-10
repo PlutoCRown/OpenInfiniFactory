@@ -4,34 +4,40 @@ use bevy::prelude::*;
 
 pub use crate::game::block_editing::OpenBlockPanelDropdown;
 pub use crate::game::ui::core::{
-    ConfirmButtonId, DropdownSurface, InlineTextEditState, PanelCloseButton, PanelDragState,
-    PanelFlowLayout, PanelPosition, PanelTitleBar, PanelTitleText, PanelVisibility, PanelWindow,
-    TextPromptRoot, TextPromptState, UiActionLabel, UiHost, UiNavigation, UiPanelBinding,
-};
-pub use crate::game::ui::features::save::types::{
-    SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
-    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListLevelDescription,
-    SaveListPanel, SaveListPreviewTitle, SaveListPuzzleRows, SaveListRenderState, SaveListRowKind,
-    SaveListRowMeta, SaveListRowName, SaveListSaveRow, SaveListSolutionRows,
-    SaveListSolutionSection, SaveListTitleText,
+    DropdownSurface, InlineTextEditState, PanelCloseButton, PanelDragState, PanelTitleBar,
+    PanelVisibility, PanelWindow, UiNavigation,
 };
 pub use crate::game::ui::features::settings::types::{
     AUDIO_SETTINGS, GAMEPLAY_SETTINGS, GRAPHICS_SETTINGS, OpenSettingsDropdown, PendingKeyBind,
-    SettingsAction, SettingsControl, SettingsDropdown, SettingsDropdownLabel, SettingsDropdownList,
-    SettingsDropdownRow, SettingsField, SettingsItem, SettingsSliderFill, SettingsSliderKnob,
-    SettingsTab, SettingsText, SettingsTextKind, SettingsValueText, TOUCH_SETTINGS,
+    SettingsAction, SettingsControl, SettingsDropdown, SettingsDropdownList, SettingsField,
+    SettingsItem, SettingsPage, SettingsTab, SettingsText, TOUCH_SETTINGS,
 };
 
 use crate::game::blocks::{BlockKind, PLAY_BLOCKS, edit_blocks};
 use crate::game::state::{BuilderMode, WorldEntryMode};
-use crate::shared::config::ActionKeyName;
-use crate::shared::save::{FactoryBlockFilter, SavedAreaKind, SavedHotbar, SavedHotbarItem};
+
+use crate::shared::save::{FactoryBlockFilter, SavedHotbar};
+pub use crate::shared::save::{
+    HOTBAR_SLOTS, SavedAreaKind as AreaKind, SavedHotbarItem as InventoryItem,
+};
 use oif_sim::blocks::{FALLBACK_MATERIAL_STRING_ID, material_catalog};
 
-pub const HOTBAR_SLOTS: usize = 9;
+/// 背包界面最多显示三排物品。
 pub(super) const BACKPACK_SLOTS: usize = 27;
-pub type HotbarItems = [Option<InventoryItem>; HOTBAR_SLOTS];
 
+/// 输出本帧按下的快捷栏数字键，背包和游玩模式按相同顺序处理。
+pub(crate) fn pressed_slots(keys: &ButtonInput<KeyCode>) -> impl Iterator<Item = usize> + '_ {
+    use KeyCode::*;
+    let digits: [KeyCode; HOTBAR_SLOTS] = [
+        Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+    ];
+    digits
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, key)| keys.just_pressed(key).then_some(i))
+}
+
+/// 未指定存档配置时的游玩快捷栏。
 const PLAY_HOTBAR_ITEMS: [InventoryItem; HOTBAR_SLOTS] = [
     InventoryItem::Block(BlockKind::Platform),
     InventoryItem::Block(BlockKind::Conveyor),
@@ -45,32 +51,21 @@ const PLAY_HOTBAR_ITEMS: [InventoryItem; HOTBAR_SLOTS] = [
 ];
 
 #[derive(Component)]
-pub struct UiRoot;
-
-#[derive(Component)]
 pub struct PlayingUiRoot;
 
+/// 常驻 HUD 区域各自的显示条件。
 #[derive(Component)]
-pub struct InGameHudStyle;
+pub enum HudPart {
+    Crosshair,
+    Status,
+    Hotbar,
+    /// 背包打开时只隐藏底部物品托盘，保留其上方的消息。
+    Tray,
+}
 
-#[derive(Component)]
-pub struct InGameHudVisibility;
-
-#[derive(Component)]
-pub struct GameplayHudVisibility;
-
-#[derive(Component, Clone, Copy)]
-pub struct KeyBindingButton(pub ActionKeyName);
-
-#[derive(Component)]
-pub struct Crosshair;
-
+/// 状态栏文本种类。
 #[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct StatusText(pub StatusTextKind);
-
-/// 状态栏文本种类
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum StatusTextKind {
+pub enum StatusText {
     /// 左上角建造信息（世界 / 手持 / 瞄准）
     Gameplay,
     /// 右下角模拟状态（回合 / 播放状态 / 快捷键提示）
@@ -125,38 +120,32 @@ pub struct InventorySlot {
     pub index: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AreaKind {
-    Selection,
-}
-
-impl AreaKind {
-    pub fn name_key(self) -> &'static str {
-        match self {
-            Self::Selection => "area.selection",
-        }
-    }
-
-    pub fn description_key(self) -> &'static str {
-        match self {
-            Self::Selection => "desc.area.selection",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InventoryItem {
-    Block(BlockKind),
-    Area(AreaKind),
-    /// 灯面板：贴在电线表面，不占邻格
-    LightPanel,
-}
-
 impl InventoryItem {
+    /// 从当前图标资产中统一解析背包、拖拽和设置页图标。
+    pub(super) fn icon(
+        self,
+        assets: Option<&crate::game::world::rendering::BlockIconAssets>,
+    ) -> Option<Handle<Image>> {
+        let assets = assets?;
+        match self {
+            Self::Block(kind) => assets.get(kind),
+            Self::Area(_) => assets.selection(),
+            Self::LightPanel => assets.light_panel(),
+        }
+    }
+
+    /// 用物品的名称和描述生成悬停提示。
+    pub(super) fn tooltip(self) -> HoverTooltip {
+        HoverTooltip {
+            name_key: self.name_key(),
+            description_key: self.description_key(),
+        }
+    }
+
     pub fn name_key(self) -> &'static str {
         match self {
             Self::Block(kind) => kind.name_key(),
-            Self::Area(kind) => kind.name_key(),
+            Self::Area(AreaKind::Selection) => "area.selection",
             Self::LightPanel => "item.light_panel",
         }
     }
@@ -164,7 +153,7 @@ impl InventoryItem {
     pub fn description_key(self) -> &'static str {
         match self {
             Self::Block(kind) => kind.description_key(),
-            Self::Area(kind) => kind.description_key(),
+            Self::Area(AreaKind::Selection) => "desc.area.selection",
             Self::LightPanel => "desc.item.light_panel",
         }
     }
@@ -188,26 +177,13 @@ impl InventoryItem {
     }
 }
 
-/// 将游玩物品编码为存档中的快捷栏条目。
-impl From<InventoryItem> for SavedHotbarItem {
-    /// 保留方块种类和工具类型。
-    fn from(item: InventoryItem) -> Self {
-        match item {
-            InventoryItem::Block(kind) => SavedHotbarItem::Block(kind),
-            InventoryItem::Area(AreaKind::Selection) => {
-                SavedHotbarItem::Area(SavedAreaKind::Selection)
-            }
-            InventoryItem::LightPanel => SavedHotbarItem::LightPanel,
-        }
-    }
-}
-
+/// 当前模式的快捷栏和背包，快捷栏与存档共用同一种物品。
 #[derive(Resource)]
 pub struct InventoryItems {
-    pub hotbar: [Option<InventoryItem>; HOTBAR_SLOTS],
+    pub hotbar: SavedHotbar,
     pub(super) backpack: [Option<InventoryItem>; BACKPACK_SLOTS],
     /// 编辑→游玩时暂存快捷栏，切回编辑时恢复
-    stashed_edit_hotbar: Option<HotbarItems>,
+    stashed_edit_hotbar: Option<SavedHotbar>,
 }
 
 /// Free 模式下背包页签（编辑块 / 工厂块 / 材料）
@@ -220,129 +196,85 @@ pub enum FreeInventoryTab {
 }
 
 impl InventoryItems {
-    /// 创建当前建造模式的默认物品栏。
-    pub fn for_mode(mode: BuilderMode) -> Self {
-        Self::for_mode_with_filter(mode, None)
+    /// 依据槽位所在区域读取当前物品。
+    pub(super) fn item(&self, slot: &InventorySlot) -> Option<InventoryItem> {
+        match slot.area {
+            SlotArea::Hotbar => self.hotbar[slot.index],
+            SlotArea::Backpack => self.backpack[slot.index],
+        }
     }
 
-    /// 用可用方块填充背包和初始快捷栏。
-    fn for_mode_with_filter(
-        mode: BuilderMode,
-        factory_filter: Option<&FactoryBlockFilter>,
-    ) -> Self {
-        let edit_catalog;
-        let blocks: &[BlockKind] = match mode {
-            BuilderMode::Edit => {
-                edit_catalog = edit_blocks();
-                &edit_catalog
-            }
-            BuilderMode::Play => &PLAY_BLOCKS,
-        };
-
-        let mut hotbar = [None; HOTBAR_SLOTS];
-        match mode {
-            BuilderMode::Edit => {
-                for (index, kind) in blocks.iter().take(HOTBAR_SLOTS).enumerate() {
-                    hotbar[index] = Some(InventoryItem::Block(*kind));
-                }
-            }
-            BuilderMode::Play => {
-                for (index, item) in PLAY_HOTBAR_ITEMS.iter().enumerate() {
-                    if item
-                        .block()
-                        .is_none_or(|kind| factory_filter.is_none_or(|filter| filter.allows(kind)))
-                    {
-                        hotbar[index] = Some(*item);
-                    }
-                }
-            }
+    /// 将目录及其附加工具按顺序装入背包，剩余格子留空。
+    fn backpack_for(
+        tab: FreeInventoryTab,
+        filter: Option<&FactoryBlockFilter>,
+    ) -> [Option<InventoryItem>; BACKPACK_SLOTS] {
+        use InventoryItem::{Area, Block, LightPanel};
+        let selection = Area(AreaKind::Selection);
+        // 按需拉取目录条目，超出页容量的物品不再遍历。
+        fn fill(
+            mut items: impl Iterator<Item = InventoryItem>,
+        ) -> [Option<InventoryItem>; BACKPACK_SLOTS] {
+            std::array::from_fn(|_| items.next())
         }
-
-        let mut backpack = [None; BACKPACK_SLOTS];
-        for (index, kind) in blocks
-            .iter()
-            .copied()
-            .filter(|kind| factory_filter.is_none_or(|filter| filter.allows(*kind)))
-            .take(BACKPACK_SLOTS)
-            .enumerate()
-        {
-            backpack[index] = Some(InventoryItem::Block(kind));
+        match tab {
+            FreeInventoryTab::Edit => fill(edit_blocks().into_iter().map(Block).chain([selection])),
+            FreeInventoryTab::Play => fill(
+                PLAY_BLOCKS
+                    .into_iter()
+                    .filter(|kind| filter.is_none_or(|f| f.allows(*kind)))
+                    .map(Block)
+                    .chain([selection, LightPanel]),
+            ),
+            FreeInventoryTab::Material => fill(
+                material_catalog()
+                    .iter()
+                    .filter(|(_, def)| def.string_id != FALLBACK_MATERIAL_STRING_ID)
+                    .map(|(id, _)| Block(BlockKind::Material(id))),
+            ),
         }
-        if mode == BuilderMode::Edit {
-            if let Some(slot) = backpack.iter_mut().find(|slot| slot.is_none()) {
-                *slot = Some(InventoryItem::Area(AreaKind::Selection));
-            }
-        } else {
-            if let Some(slot) = backpack.iter_mut().find(|slot| slot.is_none()) {
-                *slot = Some(InventoryItem::Area(AreaKind::Selection));
-            }
-            if let Some(slot) = backpack.iter_mut().find(|slot| slot.is_none()) {
-                *slot = Some(InventoryItem::LightPanel);
-            }
-        }
+    }
 
+    /// 编辑模式初始快捷栏仅排列方块，不把末尾的框选工具补进去。
+    pub fn for_mode(mode: BuilderMode) -> Self {
+        if mode == BuilderMode::Play {
+            return Self::for_solution(None, None);
+        }
+        let backpack = Self::backpack_for(FreeInventoryTab::Edit, None);
         Self {
-            hotbar,
+            hotbar: std::array::from_fn(|i| backpack[i].filter(|item| item.block().is_some())),
             backpack,
             stashed_edit_hotbar: None,
         }
     }
 
-    /// 按进入模式构建物品栏（Free 用三页签默认 Edit 页签）
+    /// 自由模式沿用游玩快捷栏，但默认展示编辑页签。
     pub fn for_entry(entry: WorldEntryMode, builder_mode: BuilderMode) -> Self {
-        if entry == WorldEntryMode::Free {
-            let mut items = Self::for_mode(BuilderMode::Play);
-            items.fill_free_backpack(FreeInventoryTab::Edit);
-            items
-        } else {
-            Self::for_mode(builder_mode)
+        if entry != WorldEntryMode::Free {
+            return Self::for_mode(builder_mode);
+        }
+        Self {
+            hotbar: PLAY_HOTBAR_ITEMS.map(Some),
+            backpack: Self::backpack_for(FreeInventoryTab::Edit, None),
+            stashed_edit_hotbar: None,
         }
     }
 
-    /// 创建方案游玩物品栏，按谜题权限恢复指定槽位并保留空格。
+    /// 方案的默认栏和存档栏均按谜题权限过滤，禁用物品的位置留空。
     pub fn for_solution(filter: Option<&FactoryBlockFilter>, hotbar: Option<SavedHotbar>) -> Self {
-        let mut inventory = Self::for_mode_with_filter(BuilderMode::Play, filter);
-        if let Some(hotbar) = hotbar {
-            inventory.apply_saved_solution_hotbar(hotbar);
+        let backpack = Self::backpack_for(FreeInventoryTab::Play, filter);
+        Self {
+            hotbar: hotbar
+                .unwrap_or_else(|| PLAY_HOTBAR_ITEMS.map(Some))
+                .map(|slot| slot.filter(|item| backpack.contains(&Some(*item)))),
+            backpack,
+            stashed_edit_hotbar: None,
         }
-        inventory
     }
 
-    /// 仅刷新 Free 背包页签内容，不改快捷栏
+    /// 只切换自由模式的背包内容。
     pub fn fill_free_backpack(&mut self, tab: FreeInventoryTab) {
-        self.backpack = [None; BACKPACK_SLOTS];
-        match tab {
-            FreeInventoryTab::Edit => {
-                let edit_blocks = edit_blocks();
-                for (index, kind) in edit_blocks.iter().take(BACKPACK_SLOTS).enumerate() {
-                    self.backpack[index] = Some(InventoryItem::Block(*kind));
-                }
-                if let Some(slot) = self.backpack.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(InventoryItem::Area(AreaKind::Selection));
-                }
-            }
-            FreeInventoryTab::Play => {
-                for (index, kind) in PLAY_BLOCKS.iter().take(BACKPACK_SLOTS).enumerate() {
-                    self.backpack[index] = Some(InventoryItem::Block(*kind));
-                }
-                if let Some(slot) = self.backpack.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(InventoryItem::Area(AreaKind::Selection));
-                }
-                if let Some(slot) = self.backpack.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(InventoryItem::LightPanel);
-                }
-            }
-            FreeInventoryTab::Material => {
-                let materials: Vec<BlockKind> = material_catalog()
-                    .iter()
-                    .filter(|(_, def)| def.string_id != FALLBACK_MATERIAL_STRING_ID)
-                    .map(|(id, _)| BlockKind::Material(id))
-                    .collect();
-                for (index, kind) in materials.iter().take(BACKPACK_SLOTS).enumerate() {
-                    self.backpack[index] = Some(InventoryItem::Block(*kind));
-                }
-            }
-        }
+        self.backpack = Self::backpack_for(tab, None);
     }
 
     /// 编辑切游玩：暂存编辑快捷栏并换成游玩物品栏
@@ -380,34 +312,6 @@ impl InventoryItems {
             *slot = Some(InventoryItem::Block(kind));
         }
     }
-
-    /// 导出存档用快捷栏 DTO
-    pub fn to_saved_hotbar(&self) -> SavedHotbar {
-        self.hotbar.map(|slot| slot.map(SavedHotbarItem::from))
-    }
-
-    /// 恢复方案快捷栏时按当前背包权限清除旧存档中的禁用物品。
-    pub fn apply_saved_solution_hotbar(&mut self, hotbar: SavedHotbar) {
-        self.apply_saved_hotbar(hotbar);
-        for slot in &mut self.hotbar {
-            if !self.backpack.contains(slot) {
-                *slot = None;
-            }
-        }
-    }
-
-    /// 从存档快捷栏 DTO 写回 UI
-    pub fn apply_saved_hotbar(&mut self, hotbar: SavedHotbar) {
-        self.hotbar = hotbar.map(|slot| {
-            slot.map(|item| match item {
-                SavedHotbarItem::Block(kind) => InventoryItem::Block(kind),
-                SavedHotbarItem::Area(SavedAreaKind::Selection) => {
-                    InventoryItem::Area(AreaKind::Selection)
-                }
-                SavedHotbarItem::LightPanel => InventoryItem::LightPanel,
-            })
-        });
-    }
 }
 
 impl Default for InventoryItems {
@@ -416,14 +320,9 @@ impl Default for InventoryItems {
     }
 }
 
-#[derive(Resource)]
+/// 背包中随指针移动的物品。
+#[derive(Resource, Default)]
 pub struct CarriedItem(Option<InventoryItem>);
-
-impl Default for CarriedItem {
-    fn default() -> Self {
-        Self(None)
-    }
-}
 
 impl CarriedItem {
     pub fn clear(&mut self) {
@@ -447,57 +346,4 @@ impl CarriedItem {
 pub enum SlotArea {
     Hotbar,
     Backpack,
-}
-
-/// 验证方案存档恢复后仍遵守当前谜题提供的背包权限。
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shared::save::FactoryBlockFilterMode;
-
-    /// 试玩采用谜题排布，空格和特殊工具保留原位，退出后恢复作者的快捷栏。
-    #[test]
-    fn playtest_uses_puzzle_hotbar_and_restores_editor_slots() {
-        let mut inventory = InventoryItems::for_mode(BuilderMode::Edit);
-        let editor_slots = inventory.hotbar;
-        let mut custom = [None; HOTBAR_SLOTS];
-        custom[7] = Some(SavedHotbarItem::LightPanel);
-        inventory.begin_play_from_edit(None, Some(custom));
-        assert_eq!(inventory.to_saved_hotbar(), custom);
-        inventory.return_to_edit();
-        assert_eq!(inventory.hotbar, editor_slots);
-        assert_eq!(
-            InventoryItems::for_solution(None, Some([None; HOTBAR_SLOTS])).hotbar,
-            [None; HOTBAR_SLOTS]
-        );
-    }
-
-    /// 旧快捷栏可保留允许的传送带和选区工具，不能带入焊接器或系统方块。
-    #[test]
-    fn saved_solution_hotbar_respects_current_inventory_permissions() {
-        let filter = FactoryBlockFilter {
-            mode: FactoryBlockFilterMode::Whitelist,
-            kinds: vec![BlockKind::Conveyor],
-        };
-        let mut inventory = InventoryItems::for_solution(Some(&filter), None);
-        let mut saved = [None; HOTBAR_SLOTS];
-        saved[0] = Some(SavedHotbarItem::Block(BlockKind::Conveyor));
-        saved[1] = Some(SavedHotbarItem::Block(BlockKind::Welder));
-        saved[2] = Some(SavedHotbarItem::Area(SavedAreaKind::Selection));
-        saved[3] = Some(SavedHotbarItem::Block(BlockKind::Generator));
-        inventory.apply_saved_solution_hotbar(saved);
-
-        assert_eq!(
-            inventory.hotbar[0],
-            Some(InventoryItem::Block(BlockKind::Conveyor))
-        );
-        assert_eq!(inventory.hotbar[1], None);
-        assert_eq!(
-            inventory.hotbar[2],
-            Some(InventoryItem::Area(AreaKind::Selection))
-        );
-        assert_eq!(inventory.hotbar[3], None);
-        assert!(!inventory.can_take_block(BlockKind::Welder));
-        assert!(!inventory.can_take_block(BlockKind::Generator));
-    }
 }

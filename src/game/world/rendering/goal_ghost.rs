@@ -1,28 +1,60 @@
 //! 验收器游玩态：半透明目标材料 + 自下而上扫光
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
-    TextureDimension, TextureFormat,
+    AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat,
 };
-use bevy::shader::ShaderRef;
 
-/// 验收器幽灵材质插件
-pub struct GoalGhostPlugin;
+use super::{BlockEntityIndex, BlockEntityLayer};
+use crate::game::state::{BuilderMode, GameMode};
+use crate::game::world::grid::WorldBlocks;
+use crate::game::world::render_assets::WorldRenderAssets;
 
-impl Plugin for GoalGhostPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<GoalGhostMaterial>::default());
-        app.add_systems(
-            Update,
-            super::goal_visual_sync::sync_goal_play_visual_on_builder_mode
-                .in_set(crate::game::schedule::GameSet::SimulationControls)
-                .after(crate::game::systems::simulation_controls::simulation_controls),
-        );
+use super::SceneChunkMeshes;
+use super::scene_render::{SceneRenderMut, VisualFrame};
+use crate::game::blocks::BlockKind;
+
+/// 模式切换只替换系统层验收器，保留同格材料、工厂动画和静态分块。
+pub(super) fn sync_goal_play_visual_on_builder_mode(
+    mode: Res<State<GameMode>>,
+    builder_mode: Res<BuilderMode>,
+    render_assets: Option<ResMut<WorldRenderAssets>>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    world: Res<WorldBlocks>,
+    mut block_index: ResMut<BlockEntityIndex>,
+    mut chunks: ResMut<SceneChunkMeshes>,
+) {
+    if *mode.get() != GameMode::Playing {
+        return;
+    }
+    let Some(mut render_assets) = render_assets else {
+        return;
+    };
+    let play = *builder_mode == BuilderMode::Play;
+    if render_assets
+        .goal_play_visual
+        .is_none_or(|current| current == play)
+    {
+        return;
+    }
+    render_assets.set_goal_play_visual(play);
+    let mut scene = SceneRenderMut {
+        commands: &mut commands,
+        meshes: &mut meshes,
+        render_assets: &render_assets,
+        block_index: &mut block_index,
+        scene_chunks: &mut chunks,
+    };
+    let animations = default();
+    let frame = VisualFrame::editing(&world, &animations);
+    for (&pos, &data) in world.system_blocks() {
+        if data.kind == BlockKind::Goal {
+            scene.despawn_at(BlockEntityLayer::System, pos);
+            frame.spawn(&mut scene, pos, data);
+        }
     }
 }
 
@@ -43,52 +75,6 @@ pub struct GoalGhostMaterial {
     #[texture(1)]
     #[sampler(2)]
     pub base_color_texture: Handle<Image>,
-}
-
-impl Material for GoalGhostMaterial {
-    fn fragment_shader() -> ShaderRef {
-        "shaders/goal_ghost_material.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode {
-        #[cfg(target_os = "android")]
-        {
-            // Android GLES/Vulkan 设备上透明自定义材质可能被深度测试整批丢弃；
-            // 保留扫光 shader，但用不透明合成确保验收块本体可见。
-            return AlphaMode::Opaque;
-        }
-        #[cfg(not(target_os = "android"))]
-        AlphaMode::Blend
-    }
-
-    fn depth_bias(&self) -> f32 {
-        super::depth_bias::GOAL_GHOST
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
-
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        if let Some(depth) = &mut descriptor.depth_stencil {
-            depth.depth_write_enabled = Some(false);
-            // 与 StandardMaterial 一样写入 GPU constant bias（否则只有半透明排序用到 depth_bias()）
-            #[cfg(not(target_os = "android"))]
-            {
-                depth.bias.constant = super::depth_bias::GOAL_GHOST as i32;
-            }
-        }
-        Ok(())
-    }
 }
 
 /// 由标准材质生成验收器幽灵材质

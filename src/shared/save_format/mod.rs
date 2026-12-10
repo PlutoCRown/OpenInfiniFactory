@@ -1,13 +1,15 @@
 mod block_kind;
 mod settings;
 
+use super::save::SaveKind;
 use bevy::prelude::*;
 use oif_sim::Facing;
-use oif_sim::blocks::{save_stores_facing, BlockData, BlockKind};
-use oif_sim::world::grid::BlockSettings;
+use oif_sim::blocks::{BlockData, BlockKind, PersistentLayer, save_stores_facing};
+use oif_sim::world::grid::{BlockSettings, WorldBlocks};
+use settings::Field;
 
 pub use block_kind::{decode_kind, encode_kind};
-pub use settings::{read_settings, write_settings};
+pub use settings::read_settings;
 
 pub const MAGIC: &[u8; 4] = b"OIF\0";
 /// blocks.bin 当前布局：scene + system + factory + wire_face_panels；string_ids 恒开启
@@ -51,377 +53,276 @@ impl std::fmt::Display for SaveFormatError {
 impl std::error::Error for SaveFormatError {}
 
 /// blocks.bin 读取游标
-pub struct Cursor<'a> {
-    data: &'a [u8],
-    pos: usize,
+pub struct Cursor<'a>(&'a [u8]);
+
+/// 固定宽度整数均按小端序读取，截断输入统一报告 EOF。
+macro_rules! read_numbers {
+    ($($ty:ident),*) => { paste::paste! {
+        $(/// 读取一个小端整数。
+        pub fn [<read_ $ty>](&mut self) -> Result<$ty, SaveFormatError> {
+            let raw = self.read_bytes(size_of::<$ty>())?;
+            Ok($ty::from_le_bytes(raw.try_into().unwrap()))
+        })*
+    }};
 }
 
 impl<'a> Cursor<'a> {
+    /// 从切片起点开始解码。
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self(data)
     }
 
+    /// 返回尚未消费的字节。
     pub fn remaining(&self) -> &[u8] {
-        &self.data[self.pos..]
+        self.0
     }
 
-    pub fn read_u8(&mut self) -> Result<u8, SaveFormatError> {
-        if self.pos >= self.data.len() {
-            return Err(SaveFormatError::UnexpectedEof);
-        }
-        let value = self.data[self.pos];
-        self.pos += 1;
-        Ok(value)
+    read_numbers!(u8, u16, u32, u64, i32);
+
+    /// 读取网格坐标或面法向量。
+    fn read_pos(&mut self) -> Result<IVec3, SaveFormatError> {
+        Ok(IVec3::new(
+            self.read_i32()?,
+            self.read_i32()?,
+            self.read_i32()?,
+        ))
     }
 
-    pub fn read_u16(&mut self) -> Result<u16, SaveFormatError> {
-        let bytes = self.read_bytes(2)?;
-        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
-    }
-
-    pub fn read_u32(&mut self) -> Result<u32, SaveFormatError> {
-        let bytes = self.read_bytes(4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
-    pub fn read_u64(&mut self) -> Result<u64, SaveFormatError> {
-        let bytes = self.read_bytes(8)?;
-        Ok(u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]))
-    }
-
-    pub fn read_i32(&mut self) -> Result<i32, SaveFormatError> {
-        let bytes = self.read_bytes(4)?;
-        Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
+    /// 只有完整取得所需字节后才推进游标。
     pub fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], SaveFormatError> {
-        if self.pos + len > self.data.len() {
-            return Err(SaveFormatError::UnexpectedEof);
-        }
-        let slice = &self.data[self.pos..self.pos + len];
-        self.pos += len;
-        Ok(slice)
+        let (head, rest) = self
+            .0
+            .split_at_checked(len)
+            .ok_or(SaveFormatError::UnexpectedEof)?;
+        self.0 = rest;
+        Ok(head)
     }
 
-    pub fn read_string(&mut self) -> Result<String, SaveFormatError> {
+    /// 字符串资源名只在需要持有或报错时才复制。
+    fn read_str(&mut self) -> Result<&'a str, SaveFormatError> {
         let len = self.read_u16()? as usize;
-        let bytes = self.read_bytes(len)?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| SaveFormatError::InvalidSettings)
+        std::str::from_utf8(self.read_bytes(len)?).map_err(|_| SaveFormatError::InvalidSettings)
+    }
+
+    /// 对必须写入运行时配置的文本取得所有权。
+    pub fn read_string(&mut self) -> Result<String, SaveFormatError> {
+        self.read_str().map(str::to_owned)
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SavedBlock {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-    pub kind: BlockKind,
-    pub facing: Option<Facing>,
-    pub settings: Option<BlockSettings>,
+/// 二进制文件中的方块段，场景段使用资源名，其他段使用数字标签。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Scene,
+    System,
+    Factory,
 }
 
-impl SavedBlock {
-    pub fn pos(&self) -> IVec3 {
-        IVec3::new(self.x, self.y, self.z)
+/// 编解码共用固定段序，未启用的段仍需写入空计数或完整校验。
+fn sections(kind: SaveKind) -> [(Section, bool); 3] {
+    let puzzle = kind != SaveKind::Solution;
+    [
+        (Section::Scene, puzzle),
+        (Section::System, puzzle),
+        (Section::Factory, kind != SaveKind::Puzzle),
+    ]
+}
+
+/// 单条解码记录，插入世界时分配运行时标识。
+type SavedBlock = (IVec3, BlockData, Option<BlockSettings>);
+
+/// 解码时直接构建世界，工厂附件重建后再按坐标挂载面板。
+#[derive(Default)]
+pub struct SaveBlocksData {
+    pub(super) world: WorldBlocks,
+    pub(super) panels: Vec<(IVec3, IVec3)>,
+}
+
+/// 单次写入共享资源目录快照，避免按场景方块逐个复制目录。
+#[derive(Default)]
+struct Encoder {
+    bytes: Vec<u8>,
+    scene: std::cell::OnceCell<oif_sim::blocks::SceneBlockCatalog>,
+    material: std::cell::OnceCell<oif_sim::blocks::MaterialBlockCatalog>,
+    stamp: std::cell::OnceCell<oif_sim::blocks::StampMaterialCatalog>,
+    paint: std::cell::OnceCell<oif_sim::blocks::PaintMaterialCatalog>,
+}
+
+impl Encoder {
+    /// 段长在写完后回填，无需先收集方块或复制配置。
+    fn section<T>(&mut self, items: impl Iterator<Item = T>, mut write: impl FnMut(&mut Self, T)) {
+        let offset = self.bytes.len();
+        self.bytes.extend(0u32.to_le_bytes());
+        let mut count = 0u32;
+        for item in items {
+            write(self, item);
+            count += 1;
+        }
+        self.bytes[offset..offset + 4].copy_from_slice(&count.to_le_bytes());
     }
 
-    pub fn to_block_data(&self) -> BlockData {
-        BlockData::new(self.kind, self.facing.unwrap_or(Facing::North))
-    }
-
-    pub fn from_block_data(pos: IVec3, data: BlockData) -> Self {
-        let facing = save_stores_facing(data.kind).then_some(data.facing);
-        Self {
-            x: pos.x,
-            y: pos.y,
-            z: pos.z,
-            kind: data.kind,
-            facing,
-            settings: None,
+    /// 坐标、种类、标志字节、朝向和设置按原有顺序写入。
+    fn block(&mut self, pos: IVec3, block: &BlockData, settings: Option<&BlockSettings>) {
+        pos.write(self);
+        match block.kind {
+            BlockKind::Scene(id) => {
+                let catalog = self.scene.get_or_init(oif_sim::blocks::scene_catalog);
+                let key = catalog
+                    .string_id(id)
+                    .unwrap_or(oif_sim::blocks::FALLBACK_SCENE_STRING_ID);
+                self.bytes.extend((key.len() as u16).to_le_bytes());
+                self.bytes.extend(key.as_bytes());
+            }
+            kind => {
+                self.bytes.push(encode_kind(kind));
+                match kind {
+                    BlockKind::Material(id) => id.write(self),
+                    BlockKind::Stamp(id) => {
+                        let catalog = self.stamp.get_or_init(oif_sim::blocks::stamp_catalog);
+                        write_string(&mut self.bytes, catalog.string_id(id).unwrap_or("unknown"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let facing = save_stores_facing(block.kind);
+        self.bytes
+            .push(facing as u8 | ((settings.is_some() as u8) << 1));
+        if facing {
+            block.facing.write(self);
+        }
+        if let Some(settings) = settings {
+            settings::write_settings(self, block.kind, settings);
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SavedWireFacePanel {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-    pub nx: i32,
-    pub ny: i32,
-    pub nz: i32,
-}
-
-impl SavedWireFacePanel {
-    pub fn pos(&self) -> IVec3 {
-        IVec3::new(self.x, self.y, self.z)
+/// 按场景、系统、工厂、线面板顺序直接编码世界，保留不适用的空段。
+pub(crate) fn encode_blocks(world: &WorldBlocks, kind: SaveKind) -> Vec<u8> {
+    use PersistentLayer::{Puzzle, SolutionFactory};
+    let mut out = Encoder::default();
+    out.bytes.extend(MAGIC);
+    out.bytes.extend(VERSION.to_le_bytes());
+    for (section, enabled) in sections(kind) {
+        let (source, layer) = match section {
+            Section::Scene => (world.blocks(), Puzzle),
+            Section::System => (world.system_blocks(), Puzzle),
+            Section::Factory => (world.blocks(), SolutionFactory),
+        };
+        let items = enabled
+            .then_some(source)
+            .into_iter()
+            .flatten()
+            .filter(|(_, data)| data.kind.persistent_layer() == Some(layer));
+        out.section(items, |out, (&pos, data)| {
+            let settings = if section == Section::Scene {
+                None
+            } else {
+                world.block_settings().get(&pos)
+            };
+            out.block(pos, data, settings);
+        });
     }
-
-    pub fn normal(&self) -> IVec3 {
-        IVec3::new(self.nx, self.ny, self.nz)
+    let mut positions = std::collections::HashMap::new();
+    if kind != SaveKind::Puzzle && !world.wire_face_panels().is_empty() {
+        positions.extend(world.blocks().iter().map(|(&pos, block)| (block.id, pos)));
     }
+    let panels = world
+        .wire_face_panels()
+        .iter()
+        .filter_map(|face| Some((positions.get(&face.block)?, face.normal)));
+    out.section(panels, |out, (pos, normal)| {
+        pos.write(out);
+        normal.write(out);
+    });
+    out.bytes
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SaveBlocksData {
-    pub scene_blocks: Vec<SavedBlock>,
-    pub system_blocks: Vec<SavedBlock>,
-    pub factory_blocks: Vec<SavedBlock>,
-    pub wire_face_panels: Vec<SavedWireFacePanel>,
-}
-
-pub fn encode_blocks(data: &SaveBlocksData) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    write_scene_section(&mut out, &data.scene_blocks);
-    write_section(&mut out, &data.system_blocks);
-    write_section(&mut out, &data.factory_blocks);
-    write_panel_section(&mut out, &data.wire_face_panels);
-    out
-}
-
+/// 解析完整存档，保留全部可恢复数据。
 pub fn decode_blocks(bytes: &[u8]) -> Result<SaveBlocksData, SaveFormatError> {
+    let mut blocks = SaveBlocksData::default();
+    parse_blocks(bytes, SaveKind::Free, Some(&mut blocks))?;
+    Ok(blocks)
+}
+
+/// 只读取元数据时仍校验每一条二进制记录，但不缓存各层方块。
+pub(super) fn parse_blocks(
+    bytes: &[u8],
+    kind: SaveKind,
+    mut target: Option<&mut SaveBlocksData>,
+) -> Result<(), SaveFormatError> {
     let mut cursor = Cursor::new(bytes);
-    if cursor.read_bytes(4)? != MAGIC {
+    if cursor.read_bytes(MAGIC.len())? != MAGIC {
         return Err(SaveFormatError::InvalidMagic);
     }
     let version = cursor.read_u16()?;
     if version != VERSION {
         return Err(SaveFormatError::UnsupportedVersion(version));
     }
-    let scene_blocks = read_scene_section(&mut cursor, true)?;
-    let system_blocks = read_section(&mut cursor)?;
-    let factory_blocks = read_section(&mut cursor)?;
-    let wire_face_panels = read_panel_section(&mut cursor)?;
+    for (section, enabled) in sections(kind) {
+        if section == Section::Factory
+            && kind != SaveKind::Solution
+            && let Some(data) = &mut target
+        {
+            data.world.resync_acceptor_structures();
+        }
+        for _ in 0..cursor.read_u32()? {
+            let (pos, block, settings) = read_block(&mut cursor, section)?;
+            if !enabled
+                || (section == Section::Factory
+                    && block.kind.persistent_layer() != Some(PersistentLayer::SolutionFactory))
+            {
+                continue;
+            }
+            if let Some(data) = &mut target {
+                data.world.insert(pos, block);
+                if let Some(settings) = settings {
+                    data.world.set_block_settings(pos, settings);
+                }
+            }
+        }
+    }
+    for _ in 0..cursor.read_u32()? {
+        let panel = (cursor.read_pos()?, cursor.read_pos()?);
+        if kind != SaveKind::Puzzle
+            && let Some(data) = &mut target
+        {
+            data.panels.push(panel);
+        }
+    }
     if !cursor.remaining().is_empty() {
         return Err(SaveFormatError::UnexpectedEof);
     }
-    Ok(SaveBlocksData {
-        scene_blocks,
-        system_blocks,
-        factory_blocks,
-        wire_face_panels,
-    })
+    Ok(())
 }
 
-fn write_scene_section(out: &mut Vec<u8>, blocks: &[SavedBlock]) {
-    out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
-    for block in blocks {
-        write_scene_block(out, block);
-    }
-}
-
-fn write_scene_block(out: &mut Vec<u8>, block: &SavedBlock) {
-    out.extend_from_slice(&block.x.to_le_bytes());
-    out.extend_from_slice(&block.y.to_le_bytes());
-    out.extend_from_slice(&block.z.to_le_bytes());
-    let string_id = scene_string_id(block.kind);
-    let bytes = string_id.as_bytes();
-    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
-    out.extend_from_slice(bytes);
-    let has_facing = block.facing.is_some();
-    out.push(has_facing as u8);
-    if let Some(facing) = block.facing {
-        out.push(encode_facing(facing));
-    }
-}
-
-fn scene_string_id(kind: BlockKind) -> String {
-    match kind {
-        BlockKind::Scene(id) => oif_sim::blocks::scene_catalog()
-            .string_id(id)
-            .unwrap_or(oif_sim::blocks::FALLBACK_SCENE_STRING_ID)
-            .to_string(),
-        // 防御：不应出现
-        other => format!("{other:?}").to_ascii_lowercase(),
-    }
-}
-
-fn read_scene_section(
-    cursor: &mut Cursor<'_>,
-    with_facing: bool,
-) -> Result<Vec<SavedBlock>, SaveFormatError> {
-    let count = cursor.read_u32()? as usize;
-    let mut blocks = Vec::with_capacity(count);
-    for _ in 0..count {
-        blocks.push(read_scene_block(cursor, with_facing)?);
-    }
-    Ok(blocks)
-}
-
-fn read_scene_block(
-    cursor: &mut Cursor<'_>,
-    with_facing: bool,
-) -> Result<SavedBlock, SaveFormatError> {
-    let x = cursor.read_i32()?;
-    let y = cursor.read_i32()?;
-    let z = cursor.read_i32()?;
-    let string_id = cursor.read_string()?;
-    let kind = BlockKind::Scene(oif_sim::blocks::resolve_scene_id(&string_id));
-    let facing = if with_facing {
-        let flags = cursor.read_u8()?;
-        if flags & 1 != 0 {
-            Some(decode_facing(cursor.read_u8()?)?)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    Ok(SavedBlock {
-        x,
-        y,
-        z,
-        kind,
-        facing,
-        settings: None,
-    })
-}
-
-fn write_section(out: &mut Vec<u8>, blocks: &[SavedBlock]) {
-    out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
-    for block in blocks {
-        write_block(out, block);
-    }
-}
-
-fn write_panel_section(out: &mut Vec<u8>, panels: &[SavedWireFacePanel]) {
-    out.extend_from_slice(&(panels.len() as u32).to_le_bytes());
-    for panel in panels {
-        out.extend_from_slice(&panel.x.to_le_bytes());
-        out.extend_from_slice(&panel.y.to_le_bytes());
-        out.extend_from_slice(&panel.z.to_le_bytes());
-        out.extend_from_slice(&panel.nx.to_le_bytes());
-        out.extend_from_slice(&panel.ny.to_le_bytes());
-        out.extend_from_slice(&panel.nz.to_le_bytes());
-    }
-}
-
+/// 写入字符串的字节长度和内容。
 fn write_string(out: &mut Vec<u8>, value: &str) {
-    let bytes = value.as_bytes();
-    let len = bytes.len().min(u16::MAX as usize) as u16;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&bytes[..len as usize]);
+    let len = value.len().min(u16::MAX as usize);
+    out.extend((len as u16).to_le_bytes());
+    out.extend(&value.as_bytes()[..len]);
 }
 
-fn write_block(out: &mut Vec<u8>, block: &SavedBlock) {
-    out.extend_from_slice(&block.x.to_le_bytes());
-    out.extend_from_slice(&block.y.to_le_bytes());
-    out.extend_from_slice(&block.z.to_le_bytes());
-    out.push(encode_kind(block.kind));
-    // Material/Stamp 在种类字节后写字符串 id
-    match block.kind {
-        BlockKind::Material(id) => {
-            oif_sim::blocks::ensure_fallback_material_catalog();
-            let catalog = oif_sim::blocks::material_catalog();
-            let string_id = catalog
-                .string_id(id)
-                .unwrap_or(oif_sim::blocks::FALLBACK_MATERIAL_STRING_ID);
-            write_string(out, string_id);
+/// 读取场景字符串或普通方块标签，缺省朝向按北方还原。
+fn read_block(c: &mut Cursor<'_>, section: Section) -> Result<SavedBlock, SaveFormatError> {
+    let pos = c.read_pos()?;
+    let kind = if section == Section::Scene {
+        BlockKind::scene(c.read_str()?)
+    } else {
+        match c.read_u8()? {
+            block_kind::MATERIAL => BlockKind::Material(Field::read(c, true)?),
+            block_kind::STAMP => BlockKind::Stamp(Field::read(c, true)?),
+            other => decode_kind(other)?,
         }
-        BlockKind::Stamp(id) => {
-            oif_sim::blocks::ensure_fallback_stamp_catalog();
-            let catalog = oif_sim::blocks::stamp_catalog();
-            let string_id = catalog.string_id(id).unwrap_or("unknown");
-            write_string(out, string_id);
-        }
-        _ => {}
-    }
-    let has_facing = block.facing.is_some();
-    let has_settings = block.settings.is_some();
-    out.push((has_facing as u8) | ((has_settings as u8) << 1));
-    if let Some(facing) = block.facing {
-        out.push(encode_facing(facing));
-    }
-    if let Some(settings) = &block.settings {
-        write_settings(out, block.kind, settings);
-    }
-}
-
-fn read_section(cursor: &mut Cursor<'_>) -> Result<Vec<SavedBlock>, SaveFormatError> {
-    let count = cursor.read_u32()? as usize;
-    let mut blocks = Vec::with_capacity(count);
-    for _ in 0..count {
-        blocks.push(read_block(cursor)?);
-    }
-    Ok(blocks)
-}
-
-fn read_panel_section(cursor: &mut Cursor<'_>) -> Result<Vec<SavedWireFacePanel>, SaveFormatError> {
-    let count = cursor.read_u32()? as usize;
-    let mut panels = Vec::with_capacity(count);
-    for _ in 0..count {
-        panels.push(SavedWireFacePanel {
-            x: cursor.read_i32()?,
-            y: cursor.read_i32()?,
-            z: cursor.read_i32()?,
-            nx: cursor.read_i32()?,
-            ny: cursor.read_i32()?,
-            nz: cursor.read_i32()?,
-        });
-    }
-    Ok(panels)
-}
-
-fn read_block(cursor: &mut Cursor<'_>) -> Result<SavedBlock, SaveFormatError> {
-    let x = cursor.read_i32()?;
-    let y = cursor.read_i32()?;
-    let z = cursor.read_i32()?;
-    let kind_u8 = cursor.read_u8()?;
-    let kind = match kind_u8 {
-        29 => {
-            let string_id = cursor.read_string()?;
-            BlockKind::Material(oif_sim::blocks::resolve_material_id(&string_id))
-        }
-        38 => {
-            let string_id = cursor.read_string()?;
-            oif_sim::blocks::ensure_fallback_stamp_catalog();
-            oif_sim::blocks::stamp_catalog()
-                .id_by_string(&string_id)
-                .map(BlockKind::Stamp)
-                .ok_or(SaveFormatError::UnknownStampMaterialId(string_id))?
-        }
-        other => decode_kind(other)?,
     };
-    let flags = cursor.read_u8()?;
+    let flags = c.read_u8()?;
     let facing = if flags & 1 != 0 {
-        Some(decode_facing(cursor.read_u8()?)?)
+        Field::read(c, true)?
     } else {
-        None
+        Facing::North
     };
-    let settings = if flags & 2 != 0 {
-        Some(read_settings(cursor, kind, true)?)
-    } else {
-        None
-    };
-    Ok(SavedBlock {
-        x,
-        y,
-        z,
-        kind,
-        facing,
-        settings,
-    })
-}
-
-fn encode_facing(facing: Facing) -> u8 {
-    match facing {
-        Facing::North => 0,
-        Facing::East => 1,
-        Facing::South => 2,
-        Facing::West => 3,
-    }
-}
-
-fn decode_facing(value: u8) -> Result<Facing, SaveFormatError> {
-    Ok(match value {
-        0 => Facing::North,
-        1 => Facing::East,
-        2 => Facing::South,
-        3 => Facing::West,
-        _ => return Err(SaveFormatError::InvalidFacing(value)),
-    })
+    let settings = (section != Section::Scene && flags & 2 != 0)
+        .then(|| read_settings(c, kind, true))
+        .transpose()?;
+    Ok((pos, BlockData::new(kind, facing), settings))
 }

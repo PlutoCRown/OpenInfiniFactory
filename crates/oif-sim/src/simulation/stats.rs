@@ -1,5 +1,5 @@
 /// 单回合模拟各阶段耗时采样（HUD / debug 采样）
-#[derive(bevy_ecs::prelude::Resource, Clone)]
+#[derive(bevy_ecs::prelude::Resource, Clone, Default)]
 pub struct SimulationStepStats {
     pub has_sample: bool,
     pub total_ms: f64,
@@ -29,31 +29,4 @@ pub struct SimulationStepStats {
     pub render_fill_ms: f64,
     /// 焊接 / 激光 / 破碎 / 验收特效
     pub render_fx_ms: f64,
-}
-
-impl Default for SimulationStepStats {
-    fn default() -> Self {
-        Self {
-            has_sample: false,
-            total_ms: 0.0,
-            prep_ms: 0.0,
-            deform_prepare_ms: 0.0,
-            gravity_ms: 0.0,
-            signal_ms: 0.0,
-            marker_before_move_ms: 0.0,
-            movement_mark_ms: 0.0,
-            movement_execute_ms: 0.0,
-            marker_after_move_ms: 0.0,
-            behavior_ms: 0.0,
-            signal_refresh_ms: 0.0,
-            render_rebuild_ms: 0.0,
-            render_anim_ms: 0.0,
-            render_teleport_ms: 0.0,
-            render_collect_ms: 0.0,
-            render_refresh_ms: 0.0,
-            render_scene_ms: 0.0,
-            render_fill_ms: 0.0,
-            render_fx_ms: 0.0,
-        }
-    }
 }

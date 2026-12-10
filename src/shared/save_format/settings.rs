@@ -1,381 +1,242 @@
-use bevy::prelude::*;
+use super::{Cursor, Encoder, SaveFormatError as Error, write_string};
+use bevy::prelude::IVec3;
 use oif_sim::Facing;
 use oif_sim::blocks::{
-    MaterialBlockId, PaintMaterialId, StampMaterialId, ensure_fallback_material_catalog,
-    ensure_fallback_paint_catalog, ensure_fallback_stamp_catalog, fallback_material_id,
-    material_catalog, paint_catalog, paint_id_by_string, resolve_material_id, stamp_catalog,
-    stamp_id_by_string,
+    BlockKind, FALLBACK_MATERIAL_STRING_ID, MaterialBlockId, PaintMaterialId, StampMaterialId,
+    fallback_material_id, material_catalog, paint_catalog, paint_id_by_string, resolve_material_id,
+    stamp_catalog, stamp_id_by_string,
 };
 use oif_sim::world::grid::{
-    BlockSettings, ConverterMode, ConverterSettings, GeneratorMode, GeneratorSettings, GoalSettings,
-    RollerSettings, SignDisplay, SignSettings, StamperSettings, TeleportSettings,
+    BlockSettings, ConverterMode, ConverterSettings, GeneratorMode, GeneratorSettings,
+    GoalSettings, RollerSettings, SignDisplay, SignSettings, StamperSettings, TeleportSettings,
 };
 
-use super::Cursor;
-use super::SaveFormatError;
-
-/// 写入方块设置（材料/印花/漆均为字符串 id）
-pub fn write_settings(out: &mut Vec<u8>, kind: oif_sim::BlockKind, settings: &BlockSettings) {
-    match (kind, settings) {
-        (oif_sim::BlockKind::Generator, BlockSettings::Generator(value)) => {
-            write_generator(out, *value)
-        }
-        (oif_sim::BlockKind::Goal, BlockSettings::Goal(value)) => write_goal(out, *value),
-        (oif_sim::BlockKind::Stamper, BlockSettings::Stamper(value)) => write_stamper(out, *value),
-        (oif_sim::BlockKind::Roller, BlockSettings::Roller(value)) => write_roller(out, *value),
-        (oif_sim::BlockKind::Converter, BlockSettings::Converter(value)) => {
-            write_converter(out, *value)
-        }
-        (
-            oif_sim::BlockKind::Teleport,
-            BlockSettings::Teleport(value),
-        ) => write_teleport(out, value),
-        (oif_sim::BlockKind::Sign, BlockSettings::Sign(value)) => write_sign(out, value),
-        _ => {}
-    }
+/// 一个设置字段的双向编码，旧数字资源表只用于读取。
+pub(super) trait Field: Sized {
+    /// 按当前版本写入字段。
+    fn write(&self, out: &mut Encoder);
+    /// 按存档的资源标识模式读取字段。
+    fn read(cursor: &mut Cursor<'_>, strings: bool) -> Result<Self, Error>;
 }
 
-/// 读取方块设置；`string_ids` 为真时用字符串，否则兼容旧 u8 表
-pub fn read_settings(
-    cursor: &mut Cursor<'_>,
-    kind: oif_sim::BlockKind,
-    string_ids: bool,
-) -> Result<BlockSettings, SaveFormatError> {
-    Ok(match kind {
-        oif_sim::BlockKind::Generator => {
-            BlockSettings::Generator(read_generator(cursor, string_ids)?)
-        }
-        oif_sim::BlockKind::Goal => BlockSettings::Goal(read_goal(cursor, string_ids)?),
-        oif_sim::BlockKind::Stamper => BlockSettings::Stamper(read_stamper(cursor, string_ids)?),
-        oif_sim::BlockKind::Roller => BlockSettings::Roller(read_roller(cursor, string_ids)?),
-        oif_sim::BlockKind::Converter => {
-            BlockSettings::Converter(read_converter(cursor, string_ids)?)
-        }
-        oif_sim::BlockKind::Teleport => {
-            BlockSettings::Teleport(read_teleport(cursor)?)
-        }
-        oif_sim::BlockKind::Sign => BlockSettings::Sign(read_sign(cursor, string_ids)?),
-        _ => return Err(SaveFormatError::InvalidSettings),
-    })
-}
-
-fn write_string(out: &mut Vec<u8>, value: &str) {
-    let bytes = value.as_bytes();
-    let len = bytes.len().min(u16::MAX as usize) as u16;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&bytes[..len as usize]);
-}
-
-fn write_generator(out: &mut Vec<u8>, settings: GeneratorSettings) {
-    match settings.mode {
-        GeneratorMode::Period { period, offset } => {
-            out.push(0);
-            out.extend_from_slice(&period.to_le_bytes());
-            out.extend_from_slice(&offset.to_le_bytes());
-        }
-        GeneratorMode::Link { anchor } => {
-            out.push(1);
-            if let Some(pos) = anchor {
-                out.push(1);
-                out.extend_from_slice(&pos.x.to_le_bytes());
-                out.extend_from_slice(&pos.y.to_le_bytes());
-                out.extend_from_slice(&pos.z.to_le_bytes());
-            } else {
-                out.push(0);
+/// 字段顺序即二进制布局，读写两端从同一份声明展开。
+macro_rules! settings {
+    ($($kind:ident { $($field:ident),+ }),+ $(,)?) => { paste::paste! {
+        /// 只写入与方块种类匹配的配置。
+        pub(super) fn write_settings(out: &mut Encoder, kind: BlockKind, settings: &BlockSettings) {
+            match (kind, settings) {
+                $((BlockKind::$kind, BlockSettings::$kind(s)) => { $(s.$field.write(out);)+ })+
+                _ => {}
             }
         }
-    }
-    write_material_id(out, settings.material);
-    out.push(encode_settings_facing(settings.facing));
+
+        /// 按所属方块读取配置，拒绝无配置的种类。
+        pub fn read_settings(cursor: &mut Cursor<'_>, kind: BlockKind, strings: bool) -> Result<BlockSettings, Error> {
+            Ok(match kind {
+                $(BlockKind::$kind => BlockSettings::$kind([<$kind Settings>] {
+                    $($field: Field::read(cursor, strings)?,)+
+                }),)+
+                _ => return Err(Error::InvalidSettings),
+            })
+        }
+    }};
 }
 
-fn read_generator(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<GeneratorSettings, SaveFormatError> {
-    let mode_tag = cursor.read_u8()?;
-    let mode = match mode_tag {
-        0 => GeneratorMode::Period {
-            period: cursor.read_u64()?,
-            offset: cursor.read_u64()?,
-        },
-        1 => GeneratorMode::Link {
-            anchor: if cursor.read_u8()? == 1 {
-                Some(IVec3::new(
-                    cursor.read_i32()?,
-                    cursor.read_i32()?,
-                    cursor.read_i32()?,
-                ))
-            } else {
-                None
-            },
-        },
-        _ => return Err(SaveFormatError::InvalidSettings),
+settings! {
+    Generator { mode, material, facing },
+    Goal { material, facing, stamps, paints },
+    Stamper { stamp },
+    Roller { paint },
+    Converter { mode, input, output },
+    Teleport { name, pair },
+    Sign { text, display },
+}
+
+/// 定义标量及枚举的双向编码，参数名由调用端提供。
+macro_rules! field {
+    ($ty:ty, |$value:ident, $out:ident| $write:expr, |$cursor:ident, $strings:ident| $read:expr) => {
+        impl Field for $ty {
+            /// 写入该类型的固定布局。
+            fn write(&self, $out: &mut Encoder) {
+                let $value = self;
+                $write
+            }
+            /// 读取该类型并校验标签。
+            fn read($cursor: &mut Cursor<'_>, $strings: bool) -> Result<Self, Error> {
+                $read
+            }
+        }
     };
-    Ok(GeneratorSettings {
-        mode,
-        material: read_material_id(cursor, string_ids)?,
-        facing: decode_settings_facing(cursor.read_u8()?)?,
-    })
 }
 
-fn write_goal(out: &mut Vec<u8>, settings: GoalSettings) {
-    write_material_id(out, settings.material);
-    out.push(encode_settings_facing(settings.facing));
-    for stamp in settings.stamps {
-        match stamp {
-            Some(id) => {
-                out.push(1);
-                write_stamp_id(out, id);
+/// 简单枚举的编号同时决定读写两端，朝向需要携带出错编号。
+macro_rules! tags {
+    ($ty:ident, $error:expr, $($variant:ident = $tag:literal),+) => {
+        field!($ty, |v, out| out.bytes.push(match v { $(Self::$variant => $tag),+ }),
+            |c, _ids| match c.read_u8()? {
+                $($tag => Ok(Self::$variant),)+
+                value => Err(($error)(value)),
             }
-            None => out.push(0),
+        );
+    };
+}
+tags!(
+    Facing,
+    Error::InvalidFacing,
+    North = 0,
+    East = 1,
+    South = 2,
+    West = 3
+);
+tags!(
+    ConverterMode,
+    |_| Error::InvalidSettings,
+    AnyInput = 0,
+    SpecificInput = 1
+);
+
+field!(
+    String,
+    |v, out| write_string(&mut out.bytes, v),
+    |c, _ids| c.read_string()
+);
+field!(
+    IVec3,
+    |v, out| {
+        for value in v.to_array() {
+            out.bytes.extend(value.to_le_bytes());
+        }
+    },
+    |c, _ids| c.read_pos()
+);
+
+field!(
+    GeneratorMode,
+    |v, out| match v {
+        Self::Period { period, offset } => {
+            out.bytes.push(0);
+            out.bytes.extend(period.to_le_bytes());
+            out.bytes.extend(offset.to_le_bytes());
+        }
+        Self::Link { anchor } => {
+            out.bytes.push(1);
+            anchor.write(out);
+        }
+    },
+    |c, ids| match c.read_u8()? {
+        0 => Ok(Self::Period {
+            period: c.read_u64()?,
+            offset: c.read_u64()?
+        }),
+        1 => Ok(Self::Link {
+            anchor: Field::read(c, ids)?
+        }),
+        _ => Err(Error::InvalidSettings),
+    }
+);
+
+impl<T: Field> Field for Option<T> {
+    /// 可选字段只在存在时追加负载。
+    fn write(&self, out: &mut Encoder) {
+        out.bytes.push(self.is_some() as u8);
+        if let Some(value) = self {
+            value.write(out);
         }
     }
-    for paint in settings.paints {
-        match paint {
-            Some(id) => {
-                out.push(1);
-                write_paint_id(out, id);
-            }
-            None => out.push(0),
-        }
+
+    /// 旧版标记只有 1 表示存在。
+    fn read(c: &mut Cursor<'_>, ids: bool) -> Result<Self, Error> {
+        (c.read_u8()? == 1).then(|| T::read(c, ids)).transpose()
     }
 }
 
-fn read_goal(cursor: &mut Cursor<'_>, string_ids: bool) -> Result<GoalSettings, SaveFormatError> {
-    let material = read_material_id(cursor, string_ids)?;
-    let facing = decode_settings_facing(cursor.read_u8()?)?;
-    let mut stamps = [None; 4];
-    for slot in &mut stamps {
-        *slot = if cursor.read_u8()? == 1 {
-            Some(read_stamp_id(cursor, string_ids)?)
+impl<T: Field + Copy, const N: usize> Field for [Option<T>; N] {
+    /// 按面顺序保存槽位。
+    fn write(&self, out: &mut Encoder) {
+        for slot in self {
+            slot.write(out);
+        }
+    }
+
+    /// 固定数量的槽位不写入额外长度。
+    fn read(c: &mut Cursor<'_>, ids: bool) -> Result<Self, Error> {
+        let mut slots = [None; N];
+        for slot in &mut slots {
+            *slot = Field::read(c, ids)?;
+        }
+        Ok(slots)
+    }
+}
+
+// 告示牌的展示物用单字节区分空、材料和印花，无额外存在标记。
+field!(
+    Option<SignDisplay>,
+    |v, out| match v {
+        Some(SignDisplay::Material(id)) => {
+            out.bytes.push(1);
+            id.write(out);
+        }
+        Some(SignDisplay::Stamp(id)) => {
+            out.bytes.push(2);
+            id.write(out);
+        }
+        None => out.bytes.push(0),
+    },
+    |c, ids| match c.read_u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(SignDisplay::Material(Field::read(c, ids)?))),
+        2 => Ok(Some(SignDisplay::Stamp(Field::read(c, ids)?))),
+        _ => Err(Error::InvalidSettings),
+    }
+);
+
+field!(
+    MaterialBlockId,
+    |v, out| {
+        let names = out.material.get_or_init(material_catalog);
+        write_string(
+            &mut out.bytes,
+            names.string_id(*v).unwrap_or(FALLBACK_MATERIAL_STRING_ID),
+        );
+    },
+    |c, ids| {
+        if ids {
+            Ok(resolve_material_id(c.read_str()?))
         } else {
-            None
-        };
-    }
-    let mut paints = [None; 4];
-    for slot in &mut paints {
-        *slot = if cursor.read_u8()? == 1 {
-            Some(read_paint_id(cursor, string_ids)?)
-        } else {
-            None
-        };
-    }
-    Ok(GoalSettings {
-        material,
-        facing,
-        stamps,
-        paints,
-    })
-}
-
-fn encode_settings_facing(facing: Facing) -> u8 {
-    match facing {
-        Facing::North => 0,
-        Facing::East => 1,
-        Facing::South => 2,
-        Facing::West => 3,
-    }
-}
-
-fn decode_settings_facing(value: u8) -> Result<Facing, SaveFormatError> {
-    match value {
-        0 => Ok(Facing::North),
-        1 => Ok(Facing::East),
-        2 => Ok(Facing::South),
-        3 => Ok(Facing::West),
-        _ => Err(SaveFormatError::InvalidFacing(value)),
-    }
-}
-
-fn write_stamper(out: &mut Vec<u8>, settings: StamperSettings) {
-    write_stamp_id(out, settings.stamp);
-}
-
-fn read_stamper(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<StamperSettings, SaveFormatError> {
-    Ok(StamperSettings {
-        stamp: read_stamp_id(cursor, string_ids)?,
-    })
-}
-
-fn write_roller(out: &mut Vec<u8>, settings: RollerSettings) {
-    write_paint_id(out, settings.paint);
-}
-
-fn read_roller(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<RollerSettings, SaveFormatError> {
-    Ok(RollerSettings {
-        paint: read_paint_id(cursor, string_ids)?,
-    })
-}
-
-fn write_converter(out: &mut Vec<u8>, settings: ConverterSettings) {
-    out.push(match settings.mode {
-        ConverterMode::AnyInput => 0,
-        ConverterMode::SpecificInput => 1,
-    });
-    write_material_id(out, settings.input);
-    write_material_id(out, settings.output);
-}
-
-fn read_converter(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<ConverterSettings, SaveFormatError> {
-    let mode = match cursor.read_u8()? {
-        0 => ConverterMode::AnyInput,
-        1 => ConverterMode::SpecificInput,
-        _ => return Err(SaveFormatError::InvalidSettings),
-    };
-    Ok(ConverterSettings {
-        mode,
-        input: read_material_id(cursor, string_ids)?,
-        output: read_material_id(cursor, string_ids)?,
-    })
-}
-
-fn write_teleport(out: &mut Vec<u8>, settings: &TeleportSettings) {
-    write_string(out, &settings.name);
-    if let Some(pair) = settings.pair {
-        out.push(1);
-        out.extend_from_slice(&pair.x.to_le_bytes());
-        out.extend_from_slice(&pair.y.to_le_bytes());
-        out.extend_from_slice(&pair.z.to_le_bytes());
-    } else {
-        out.push(0);
-    }
-}
-
-fn read_teleport(cursor: &mut Cursor<'_>) -> Result<TeleportSettings, SaveFormatError> {
-    let name = cursor.read_string()?;
-    let pair = if cursor.read_u8()? == 1 {
-        Some(IVec3::new(
-            cursor.read_i32()?,
-            cursor.read_i32()?,
-            cursor.read_i32()?,
-        ))
-    } else {
-        None
-    };
-    Ok(TeleportSettings { name, pair })
-}
-
-fn write_sign(out: &mut Vec<u8>, settings: &SignSettings) {
-    match &settings.text {
-        Some(text) => {
-            out.push(1);
-            write_string(out, text);
+            c.read_u8()?;
+            Ok(fallback_material_id())
         }
-        None => out.push(0),
     }
-    match settings.display {
-        Some(SignDisplay::Material(material)) => {
-            out.push(1);
-            write_material_id(out, material);
+);
+
+/// 印花和油漆共享旧四色编号，字符串模式仍保留各自的错误类型。
+macro_rules! color_id {
+    ($name:ident) => {
+        paste::paste! {
+            field!(
+                [<$name MaterialId>],
+                |v, out| {
+                    let names = out.[<$name:lower>].get_or_init([<$name:lower _catalog>]);
+                    let key = names.string_id(*v).unwrap_or_else(|| {
+                        panic!("unknown {}MaterialId {}", stringify!($name), v.0)
+                    });
+                    write_string(&mut out.bytes, key);
+                },
+                |c, ids| {
+                    if ids {
+                        let id = c.read_str()?;
+                        return [<$name:lower _id_by_string>](id)
+                            .ok_or_else(|| Error::[<Unknown $name MaterialId>](id.to_owned()));
+                    }
+                    let color = ["red", "green", "blue", "yellow"]
+                        .get(c.read_u8()? as usize)
+                        .ok_or(Error::InvalidSettings)?;
+                    [<$name:lower _id_by_string>](color).ok_or(Error::InvalidSettings)
+                }
+            );
         }
-        Some(SignDisplay::Stamp(stamp)) => {
-            out.push(2);
-            write_stamp_id(out, stamp);
-        }
-        None => out.push(0),
-    }
-}
-
-fn read_sign(cursor: &mut Cursor<'_>, string_ids: bool) -> Result<SignSettings, SaveFormatError> {
-    let text = if cursor.read_u8()? == 1 {
-        Some(cursor.read_string()?)
-    } else {
-        None
     };
-    let display = match cursor.read_u8()? {
-        0 => None,
-        1 => Some(SignDisplay::Material(read_material_id(cursor, string_ids)?)),
-        2 => Some(SignDisplay::Stamp(read_stamp_id(cursor, string_ids)?)),
-        _ => return Err(SaveFormatError::InvalidSettings),
-    };
-    Ok(SignSettings { text, display })
 }
 
-fn write_material_id(out: &mut Vec<u8>, id: MaterialBlockId) {
-    ensure_fallback_material_catalog();
-    let catalog = material_catalog();
-    let string_id = catalog
-        .string_id(id)
-        .unwrap_or(oif_sim::blocks::FALLBACK_MATERIAL_STRING_ID);
-    write_string(out, string_id);
-}
-
-fn read_material_id(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<MaterialBlockId, SaveFormatError> {
-    ensure_fallback_material_catalog();
-    if string_ids {
-        let string_id = cursor.read_string()?;
-        return Ok(resolve_material_id(&string_id));
-    }
-    // 旧数字材料枚举已弃用，一律兜底
-    let _ = cursor.read_u8()?;
-    Ok(fallback_material_id())
-}
-
-fn write_stamp_id(out: &mut Vec<u8>, id: StampMaterialId) {
-    ensure_fallback_stamp_catalog();
-    let catalog = stamp_catalog();
-    let string_id = catalog
-        .string_id(id)
-        .unwrap_or_else(|| panic!("unknown StampMaterialId {}", id.0));
-    write_string(out, string_id);
-}
-
-fn read_stamp_id(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<StampMaterialId, SaveFormatError> {
-    ensure_fallback_stamp_catalog();
-    if string_ids {
-        let string_id = cursor.read_string()?;
-        return stamp_id_by_string(&string_id)
-            .ok_or(SaveFormatError::UnknownStampMaterialId(string_id));
-    }
-    Ok(match cursor.read_u8()? {
-        0 => stamp_id_by_string("red").expect("fallback red"),
-        1 => stamp_id_by_string("green").expect("fallback green"),
-        2 => stamp_id_by_string("blue").expect("fallback blue"),
-        3 => stamp_id_by_string("yellow").expect("fallback yellow"),
-        _ => return Err(SaveFormatError::InvalidSettings),
-    })
-}
-
-fn write_paint_id(out: &mut Vec<u8>, id: PaintMaterialId) {
-    ensure_fallback_paint_catalog();
-    let catalog = paint_catalog();
-    let string_id = catalog
-        .string_id(id)
-        .unwrap_or_else(|| panic!("unknown PaintMaterialId {}", id.0));
-    write_string(out, string_id);
-}
-
-fn read_paint_id(
-    cursor: &mut Cursor<'_>,
-    string_ids: bool,
-) -> Result<PaintMaterialId, SaveFormatError> {
-    ensure_fallback_paint_catalog();
-    if string_ids {
-        let string_id = cursor.read_string()?;
-        return paint_id_by_string(&string_id)
-            .ok_or(SaveFormatError::UnknownPaintMaterialId(string_id));
-    }
-    Ok(match cursor.read_u8()? {
-        0 => paint_id_by_string("red").expect("fallback red"),
-        1 => paint_id_by_string("green").expect("fallback green"),
-        2 => paint_id_by_string("blue").expect("fallback blue"),
-        3 => paint_id_by_string("yellow").expect("fallback yellow"),
-        _ => return Err(SaveFormatError::InvalidSettings),
-    })
-}
+color_id!(Stamp);
+color_id!(Paint);

@@ -1,78 +1,87 @@
 #[macro_use]
-mod register;
 mod catalog_store;
-mod material_catalog;
-mod material_props;
-mod paint_catalog;
+mod behavior;
 mod registry;
-mod scene_catalog;
-mod stamp_catalog;
-pub mod traits;
 
-pub mod blocker;
-pub mod converter;
-pub mod conveyor;
-pub mod counter_rotator;
-pub mod detector;
-pub mod down_detector;
-pub mod down_welder;
-pub mod drill;
-pub mod drill_head;
-pub mod generator;
-pub mod goal;
-pub mod laser;
-pub mod lifter;
-pub mod mirror;
-pub mod platform;
-pub mod pusher;
-pub mod pusher_head;
-pub mod reverse_conveyor;
-pub mod roller;
-pub mod rotator;
-pub mod sign;
-pub mod splitter;
-pub mod stamper;
-pub mod suction_cup;
-pub mod teleport;
-pub mod vertical_mirror;
-pub mod weld_point;
-pub mod welder;
-pub mod wire;
+pub use registry::*;
 
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
-pub use self::material_catalog::{
-    FALLBACK_MATERIAL_STRING_ID, MaterialBlockCatalog, MaterialBlockDef, MaterialBlockId,
-    ensure_fallback_material_catalog, fallback_material_id, install_material_catalog,
-    material_catalog, material_def, resolve_material_id,
-};
-pub use self::material_props::{MaterialProps, local_face_index, material_face_connectable};
-pub use self::paint_catalog::{
-    PaintMaterialCatalog, PaintMaterialDef, PaintMaterialId, ensure_fallback_paint_catalog,
-    install_paint_catalog, paint_catalog, paint_def, paint_id_by_string,
-};
-pub use self::registry::{assert_registry_consistent, save_stores_facing};
-pub use self::scene_catalog::{
-    FALLBACK_SCENE_STRING_ID, SceneBlockCatalog, SceneBlockDef, SceneBlockId,
-    ensure_fallback_scene_catalog, fallback_scene_id, install_scene_catalog, leak_str,
-    resolve_scene_id, scene_catalog, scene_def,
-};
-pub use self::stamp_catalog::{
-    FALLBACK_STAMP_SEED_COLORS, StampMaterialCatalog, StampMaterialDef, StampMaterialId,
-    ensure_fallback_stamp_catalog, install_stamp_catalog, stamp_catalog, stamp_def,
-    stamp_id_by_string, stamp_seed_color,
-};
 pub use crate::world::direction::Facing;
 use crate::world::grid::BlockSettings;
+pub use catalog_store::leak_str;
+
+/// 材料资源目录及缺失时的占位块。
+mod material_catalog {
+    use super::{ColorSpec, rgb};
+    define_global_catalog!(
+        material,
+        MaterialBlock,
+        "material block",
+        fallback {
+            connectable: [bool; 6] = [true; 6],
+            directional: bool = false,
+            fragile: bool = false,
+            color: ColorSpec = rgb(1.0, 0.0, 1.0),
+        }
+    );
+}
+
+/// 漆面资源目录。
+mod paint_catalog {
+    define_global_catalog!(paint, PaintMaterial, "paint material", strict | _color | {});
+}
+
+/// 场景方块资源目录及缺失时的占位块。
+mod scene_catalog {
+    use super::{ColorSpec, rgb};
+    define_global_catalog!(
+        scene,
+        SceneBlock,
+        "scene block",
+        fallback {
+            connectable: [bool; 6] = [true; 6],
+            directional: bool = false,
+            collision: bool = true,
+            color: ColorSpec = rgb(1.0, 0.0, 1.0),
+        }
+    );
+}
+
+/// 印花材料目录与四色占位资源。
+mod stamp_catalog {
+    use super::{ColorSpec, rgb};
+    define_global_catalog!(stamp, StampMaterial, "stamp material", strict |color| {
+        fragile: bool = false,
+        color: ColorSpec = color,
+    });
+
+    /// 兜底印花四色种子表（红绿蓝黄）
+    pub const FALLBACK_STAMP_SEED_COLORS: [(&str, ColorSpec); 4] = [
+        ("red", rgb(242.0 / 255.0, 31.0 / 255.0, 26.0 / 255.0)),
+        ("green", rgb(51.0 / 255.0, 209.0 / 255.0, 71.0 / 255.0)),
+        ("blue", rgb(46.0 / 255.0, 107.0 / 255.0, 242.0 / 255.0)),
+        ("yellow", rgb(255.0 / 255.0, 214.0 / 255.0, 46.0 / 255.0)),
+    ];
+
+    /// 按 string id 查种子色；未知则灰
+    pub fn stamp_seed_color(string_id: &str) -> ColorSpec {
+        FALLBACK_STAMP_SEED_COLORS
+            .iter()
+            .find(|(id, _)| *id == string_id)
+            .map(|(_, c)| *c)
+            .unwrap_or(rgb(0.7, 0.7, 0.7))
+    }
+}
+
+pub use material_catalog::*;
+pub use paint_catalog::*;
+pub use scene_catalog::*;
+pub use stamp_catalog::*;
 
 pub const BLOCK_SIZE: f32 = 1.0;
 pub const DEFAULT_GENERATOR_PERIOD: u64 = 3;
-
-/// 模拟侧注册表对象：Meta + Behavior
-pub trait Block: traits::BlockMeta + traits::BlockBehavior {}
-
-impl<T> Block for T where T: traits::BlockMeta + traits::BlockBehavior {}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum PersistentLayer {
@@ -88,7 +97,6 @@ pub struct BlockDefinition {
     pub description_key: &'static str,
     color: ColorSpec,
     class: BlockClass,
-    persistence: Option<PersistentLayer>,
     shape: BlockShape,
     collision: bool,
     transparent: bool,
@@ -116,48 +124,6 @@ pub enum BlockLayer {
 pub enum MaterialBlock {
     Material(MaterialBlockId),
     Stamp(StampMaterialId),
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum FactoryBlock {
-    Platform,
-    Welder,
-    DownWelder,
-    Conveyor,
-    ReverseConveyor,
-    Detector,
-    DownDetector,
-    Wire,
-    Pusher,
-    Lifter,
-    Rotator,
-    CounterRotator,
-    Blocker,
-    Drill,
-    Laser,
-    Mirror,
-    VerticalMirror,
-    Splitter,
-    SuctionCup,
-    Sign,
-    Roller,
-    Stamper,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum SystemBlock {
-    Generator,
-    Goal,
-    Converter,
-    Teleport,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum VirtualBlock {
-    WeldPoint,
-    DrillHead,
-    /// 活塞/拦截器伸出头（有碰撞，写入 blocks；非每帧重生的 generated marker）
-    PusherHead,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -292,104 +258,14 @@ pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> ColorSpec {
 }
 
 impl BlockDefinition {
-    pub const fn scene(
-        kind: BlockKind,
-        name_key: &'static str,
-        short_name_key: &'static str,
-        description_key: &'static str,
-        color: ColorSpec,
-    ) -> Self {
-        Self::new(
-            kind,
-            name_key,
-            short_name_key,
-            description_key,
-            color,
-            BlockClass::Scene,
-            Some(PersistentLayer::Puzzle),
-        )
-    }
-
-    pub const fn factory(
-        kind: BlockKind,
-        name_key: &'static str,
-        short_name_key: &'static str,
-        description_key: &'static str,
-        color: ColorSpec,
-    ) -> Self {
-        Self::new(
-            kind,
-            name_key,
-            short_name_key,
-            description_key,
-            color,
-            BlockClass::Factory,
-            Some(PersistentLayer::SolutionFactory),
-        )
-    }
-
-    pub const fn material(
-        kind: BlockKind,
-        name_key: &'static str,
-        short_name_key: &'static str,
-        description_key: &'static str,
-        color: ColorSpec,
-    ) -> Self {
-        Self::new(
-            kind,
-            name_key,
-            short_name_key,
-            description_key,
-            color,
-            BlockClass::Material,
-            None,
-        )
-    }
-
-    pub const fn marker(
-        kind: BlockKind,
-        name_key: &'static str,
-        short_name_key: &'static str,
-        description_key: &'static str,
-        color: ColorSpec,
-    ) -> Self {
-        Self::new(
-            kind,
-            name_key,
-            short_name_key,
-            description_key,
-            color,
-            BlockClass::Virtual,
-            None,
-        )
-    }
-
-    pub const fn puzzle_system(
-        kind: BlockKind,
-        name_key: &'static str,
-        short_name_key: &'static str,
-        description_key: &'static str,
-        color: ColorSpec,
-    ) -> Self {
-        Self::new(
-            kind,
-            name_key,
-            short_name_key,
-            description_key,
-            color,
-            BlockClass::System,
-            Some(PersistentLayer::Puzzle),
-        )
-    }
-
-    const fn new(
+    /// 统一创建不同分层的方块定义，持久化规则由所属层决定。
+    pub const fn new(
         kind: BlockKind,
         name_key: &'static str,
         short_name_key: &'static str,
         description_key: &'static str,
         color: ColorSpec,
         class: BlockClass,
-        persistence: Option<PersistentLayer>,
     ) -> Self {
         Self {
             kind,
@@ -398,7 +274,6 @@ impl BlockDefinition {
             description_key,
             color,
             class,
-            persistence,
             shape: BlockShape::Cube,
             collision: true,
             transparent: false,
@@ -500,46 +375,6 @@ impl BlockData {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub enum BlockKind {
-    /// 配置式场景方块（内置 grass/stone/dirt/planks 的 id 固定为 0..=3）
-    Scene(SceneBlockId),
-    Platform,
-    Generator,
-    Welder,
-    DownWelder,
-    Conveyor,
-    ReverseConveyor,
-    Detector,
-    DownDetector,
-    Wire,
-    Pusher,
-    Lifter,
-    Rotator,
-    CounterRotator,
-    Blocker,
-    Drill,
-    Laser,
-    Mirror,
-    VerticalMirror,
-    Splitter,
-    SuctionCup,
-    Sign,
-    Stamper,
-    Roller,
-    Converter,
-    Teleport,
-    Goal,
-    /// 配置式材料方块（basic/iron/copper/glass 等）
-    Material(MaterialBlockId),
-    /// 配置式印花材料（red/green/blue/yellow 等）
-    Stamp(StampMaterialId),
-    WeldPoint,
-    DrillHead,
-    /// 活塞/拦截器伸出头占格（有碰撞）
-    PusherHead,
-}
-
 impl BlockKind {
     /// 按资源包字符串 id 解析场景方块（未知 → 兜底）
     pub fn scene(string_id: &str) -> Self {
@@ -558,96 +393,29 @@ impl BlockKind {
         Self::Stamp(id)
     }
 
-    /// 由材料 catalog id 构造 BlockKind
-    pub fn material_block_kind(id: MaterialBlockId) -> Self {
-        Self::Material(id)
-    }
-
-    /// 由印花 catalog id 构造 BlockKind
-    pub fn stamp_block_kind(id: StampMaterialId) -> Self {
-        Self::Stamp(id)
-    }
-
-    fn block(self) -> &'static (dyn Block + Send + Sync) {
-        match self {
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_) => {
-                panic!("Scene/Material/Stamp blocks are not inventory-registered")
-            }
-            other => registry::get(other),
-        }
-    }
-
-    pub fn layer(self) -> BlockLayer {
-        match self {
-            BlockKind::Scene(id) => BlockLayer::Scene(id),
-            BlockKind::Material(id) => BlockLayer::Material(MaterialBlock::Material(id)),
-            BlockKind::Stamp(id) => BlockLayer::Material(MaterialBlock::Stamp(id)),
-            BlockKind::Platform => BlockLayer::Factory(FactoryBlock::Platform),
-            BlockKind::Welder => BlockLayer::Factory(FactoryBlock::Welder),
-            BlockKind::DownWelder => BlockLayer::Factory(FactoryBlock::DownWelder),
-            BlockKind::Conveyor => BlockLayer::Factory(FactoryBlock::Conveyor),
-            BlockKind::ReverseConveyor => BlockLayer::Factory(FactoryBlock::ReverseConveyor),
-            BlockKind::Detector => BlockLayer::Factory(FactoryBlock::Detector),
-            BlockKind::DownDetector => BlockLayer::Factory(FactoryBlock::DownDetector),
-            BlockKind::Wire => BlockLayer::Factory(FactoryBlock::Wire),
-            BlockKind::Pusher => BlockLayer::Factory(FactoryBlock::Pusher),
-            BlockKind::Lifter => BlockLayer::Factory(FactoryBlock::Lifter),
-            BlockKind::Rotator => BlockLayer::Factory(FactoryBlock::Rotator),
-            BlockKind::CounterRotator => BlockLayer::Factory(FactoryBlock::CounterRotator),
-            BlockKind::Blocker => BlockLayer::Factory(FactoryBlock::Blocker),
-            BlockKind::Drill => BlockLayer::Factory(FactoryBlock::Drill),
-            BlockKind::Laser => BlockLayer::Factory(FactoryBlock::Laser),
-            BlockKind::Mirror => BlockLayer::Factory(FactoryBlock::Mirror),
-            BlockKind::VerticalMirror => BlockLayer::Factory(FactoryBlock::VerticalMirror),
-            BlockKind::Splitter => BlockLayer::Factory(FactoryBlock::Splitter),
-            BlockKind::SuctionCup => BlockLayer::Factory(FactoryBlock::SuctionCup),
-            BlockKind::Sign => BlockLayer::Factory(FactoryBlock::Sign),
-            BlockKind::Roller => BlockLayer::Factory(FactoryBlock::Roller),
-            BlockKind::Stamper => BlockLayer::Factory(FactoryBlock::Stamper),
-            BlockKind::Generator => BlockLayer::System(SystemBlock::Generator),
-            BlockKind::Goal => BlockLayer::System(SystemBlock::Goal),
-            BlockKind::Converter => BlockLayer::System(SystemBlock::Converter),
-            BlockKind::Teleport => BlockLayer::System(SystemBlock::Teleport),
-            BlockKind::WeldPoint => BlockLayer::Virtual(VirtualBlock::WeldPoint),
-            BlockKind::DrillHead => BlockLayer::Virtual(VirtualBlock::DrillHead),
-            BlockKind::PusherHead => BlockLayer::Virtual(VirtualBlock::PusherHead),
-        }
-    }
-
+    /// 内置块直接查询静态表，资源块共用目录中的本地化键和颜色。
     pub fn definition(self) -> BlockDefinition {
+        macro_rules! from_pack {
+            ($def:expr, $class:ident) => {{
+                let def = $def;
+                BlockDefinition::new(
+                    self,
+                    def.name_key,
+                    def.short_name_key,
+                    def.description_key,
+                    def.color,
+                    BlockClass::$class,
+                )
+            }};
+        }
         match self {
-            BlockKind::Scene(id) => {
-                let def = scene_def(id);
-                BlockDefinition::scene(
-                    self,
-                    def.name_key,
-                    def.short_name_key,
-                    def.description_key,
-                    def.color,
-                )
-                .with_collision(def.collision)
+            Self::Scene(id) => {
+                let scene = scene_def(id);
+                from_pack!(&scene, Scene).with_collision(scene.collision)
             }
-            BlockKind::Material(id) => {
-                let def = material_def(id);
-                BlockDefinition::material(
-                    self,
-                    def.name_key,
-                    def.short_name_key,
-                    def.description_key,
-                    def.color,
-                )
-            }
-            BlockKind::Stamp(id) => {
-                let def = stamp_def(id);
-                BlockDefinition::material(
-                    self,
-                    def.name_key,
-                    def.short_name_key,
-                    def.description_key,
-                    def.color,
-                )
-            }
-            other => other.block().definition(),
+            Self::Material(id) => from_pack!(material_def(id), Material),
+            Self::Stamp(id) => from_pack!(stamp_def(id), Material),
+            other => other.builtin_definition(),
         }
     }
 
@@ -676,16 +444,26 @@ impl BlockKind {
             BlockKind::Scene(id) => scene_def(id).directional,
             BlockKind::Material(id) => material_def(id).directional,
             BlockKind::Stamp(_) => false,
-            other => other.block().is_directional(),
+            Self::Platform
+            | Self::Wire
+            | Self::DownWelder
+            | Self::DownDetector
+            | Self::Generator
+            | Self::Goal
+            | Self::Teleport
+            | Self::WeldPoint
+            | Self::DrillHead
+            | Self::PusherHead => false,
+            _ => true,
         }
     }
 
-    /// 材料静态属性；非材料返回 None
-    pub fn material_props(self) -> Option<MaterialProps> {
+    /// 材料和印花分别从所属目录读取运动碰撞时的易碎标志。
+    pub fn is_fragile(self) -> bool {
         match self {
-            BlockKind::Material(id) => Some(MaterialProps::from_material_def(&material_def(id))),
-            BlockKind::Stamp(id) => Some(MaterialProps::stamp_props(stamp_def(id).fragile)),
-            _ => None,
+            Self::Material(id) => material_def(id).fragile,
+            Self::Stamp(id) => stamp_def(id).fragile,
+            _ => false,
         }
     }
 
@@ -697,26 +475,16 @@ impl BlockKind {
         }
     }
 
-    /// 仅 `BlockKind::Stamp` 返回 catalog id
-    pub fn stamp_id(self) -> Option<StampMaterialId> {
-        match self {
-            BlockKind::Stamp(id) => Some(id),
-            _ => None,
-        }
-    }
-
     /// 材料世界法线面是否 Connectable
     pub fn material_face_connectable(self, facing: Facing, world_normal: IVec3) -> bool {
-        self.material_props()
-            .is_some_and(|props| material_face_connectable(props, facing, world_normal))
+        self.material_id()
+            .is_some_and(|id| facing.connects(material_def(id).connectable, world_normal))
     }
 
     /// 工厂可贴面：非 `non_connection_face`；场景读 catalog.connectable
     pub fn face_attachable(self, facing: Facing, world_normal: IVec3) -> bool {
         if let BlockKind::Scene(id) = self {
-            let def = scene_def(id);
-            let local = facing.inverse_rotate_offset(world_normal);
-            return local_face_index(local).is_some_and(|i| def.connectable[i]);
+            return facing.connects(scene_def(id).connectable, world_normal);
         }
         if self.is_factory() {
             return self.non_connection_face(facing) != Some(world_normal);
@@ -725,9 +493,6 @@ impl BlockKind {
     }
 
     pub fn has_collision(self) -> bool {
-        if let BlockKind::Scene(id) = self {
-            return scene_def(id).collision;
-        }
         self.definition().collision
     }
 
@@ -739,22 +504,9 @@ impl BlockKind {
         matches!(self.layer(), BlockLayer::Factory(_))
     }
 
-    pub fn is_detectable_by_detector(self) -> bool {
-        self.is_detector_target()
-    }
-
     /// 方块传感器可检测：全部材料，或 Behavior 声明的目标（如 Platform）
     pub fn is_detector_target(self) -> bool {
-        if self.is_material() {
-            return true;
-        }
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return false;
-        }
-        self.block().is_detector_target()
+        self.is_material() || self == Self::Platform
     }
 
     pub fn is_scene(self) -> bool {
@@ -780,185 +532,5 @@ impl BlockKind {
     /// 写入 system_blocks：系统方块，或无碰撞虚拟 marker（可与材料同格）
     pub fn is_system_layer(self) -> bool {
         self.is_system_block() || (self.is_generated_marker() && !self.has_collision())
-    }
-
-    pub fn accepts_material(self) -> bool {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return false;
-        }
-        self.block().accepts_material()
-    }
-
-    pub fn shows_material_preview(self) -> bool {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return false;
-        }
-        self.block().shows_material_preview()
-    }
-
-    pub fn alternate(self) -> Option<Self> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().alternate()
-    }
-
-    pub fn alternate_flip_facing(self) -> bool {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return false;
-        }
-        self.block().alternate_flip_facing()
-    }
-
-    pub fn attaches_to_factory_face(self) -> bool {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return false;
-        }
-        self.block().attaches_to_factory_face()
-    }
-
-    pub fn marker_behavior(self, facing: Facing) -> Option<MarkerBehavior> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().marker_behavior(facing)
-    }
-
-    pub fn material_source(self, facing: Facing) -> Option<MaterialSource> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().material_source(facing)
-    }
-
-    pub fn persistent_layer(self) -> Option<PersistentLayer> {
-        if matches!(self, BlockKind::Scene(_)) {
-            return Some(PersistentLayer::Puzzle);
-        }
-        if matches!(self, BlockKind::Material(_) | BlockKind::Stamp(_)) {
-            return None;
-        }
-        self.block().persistent_layer()
-    }
-
-    pub fn default_settings(self, pos: IVec3) -> Option<BlockSettings> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().default_settings(pos)
-    }
-
-    pub fn movement_rule(self, facing: Facing) -> Option<MovementRule> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().movement_rule(facing)
-    }
-
-    pub fn material_destroyer(self, facing: Facing) -> Option<MaterialDestroyer> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().material_destroyer(facing)
-    }
-
-    pub fn material_labeler(self, facing: Facing) -> Option<MaterialLabeler> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().material_labeler(facing)
-    }
-
-    pub fn material_processor(self) -> Option<MaterialProcessor> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().material_processor()
-    }
-
-    pub fn laser_optics(self) -> Option<LaserOpticsBehavior> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().laser_optics()
-    }
-
-    pub fn weld_behavior(self) -> Option<WeldBehavior> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().weld_behavior()
-    }
-
-    pub fn signal_behavior(self, facing: Facing) -> Option<SignalBehavior> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().signal_behavior(facing)
-    }
-
-    pub fn powered_side_effect(self) -> Option<PoweredSideEffect> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().powered_side_effect()
-    }
-
-    pub fn non_connection_face(self, facing: Facing) -> Option<IVec3> {
-        if matches!(
-            self,
-            BlockKind::Scene(_) | BlockKind::Material(_) | BlockKind::Stamp(_)
-        ) {
-            return None;
-        }
-        self.block().non_connection_face(facing)
     }
 }

@@ -1,9 +1,8 @@
 /// 读取持久配置并统一校验数值。
 pub fn load_config() -> GameConfig {
-    let key = persistent_storage::config_key();
-    let Some(contents) = persistent_storage::read(key) else {
+    let Some(contents) = persistent_storage::read(persistent_storage::CONFIG_KEY) else {
         let config = GameConfig::default();
-        // Web hydrate 前不要落盘，避免被 replace_all 冲掉
+        // Web 首次加载完成前不写默认配置，避免覆盖已有设置。
         if persistent_storage::is_ready() {
             save_config(&config);
         }
@@ -17,19 +16,21 @@ pub fn load_config() -> GameConfig {
         .normalized()
 }
 
+/// 将完整配置序列化后加入写入队列。
 pub fn save_config(config: &GameConfig) {
-    let key = persistent_storage::config_key();
     match ron::ser::to_string_pretty(config, PrettyConfig::default()) {
         Ok(serialized) => {
-            persistent_storage::write(key, &serialized);
+            persistent_storage::write(persistent_storage::CONFIG_KEY, &serialized);
         }
         Err(error) => warn!("Failed to serialize config: {error}"),
     }
 }
 
+/// 浏览器没有可打开的本地配置目录。
 #[cfg(target_arch = "wasm32")]
 pub fn open_config_folder() {}
 
+/// 打开本地配置目录，必要时先创建。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_config_folder() {
     use std::fs;
@@ -46,69 +47,31 @@ pub fn open_config_folder() {
     }
 }
 
-const CONFIG_KEYS: [ConfigKey; 27] = [
-    ConfigKey::Escape,
-    ConfigKey::Space,
-    ConfigKey::ShiftLeft,
-    ConfigKey::ShiftRight,
-    ConfigKey::Slash,
-    ConfigKey::KeyA,
-    ConfigKey::KeyC,
-    ConfigKey::KeyD,
-    ConfigKey::KeyE,
-    ConfigKey::KeyF,
-    ConfigKey::KeyI,
-    ConfigKey::KeyP,
-    ConfigKey::KeyR,
-    ConfigKey::KeyS,
-    ConfigKey::KeyV,
-    ConfigKey::KeyW,
-    ConfigKey::KeyX,
-    ConfigKey::KeyZ,
-    ConfigKey::Digit1,
-    ConfigKey::Digit2,
-    ConfigKey::Digit3,
-    ConfigKey::Digit4,
-    ConfigKey::Digit5,
-    ConfigKey::Digit6,
-    ConfigKey::Digit7,
-    ConfigKey::Digit8,
-    ConfigKey::Digit9,
-];
-
-pub fn chord_from_input(keys: &ButtonInput<KeyCode>) -> Option<ConfigChord> {
-    let key = CONFIG_KEYS
-        .iter()
-        .copied()
-        .filter(|key| !key.is_modifier())
-        .find(|key| keys.just_pressed(key.key_code()))?;
-    Some(ConfigChord {
-        key,
-        primary_modifier: primary_modifier_pressed(keys),
-        shift: shift_modifier_pressed(keys),
-        alt: alt_modifier_pressed(keys),
-    })
-}
-
-pub fn key_from_input(keys: &ButtonInput<KeyCode>) -> Option<ConfigKey> {
+/// 按配置优先级查找按键，录制组合键时跳过修饰键本身。
+fn first_pressed(keys: &ButtonInput<KeyCode>, chord: bool) -> Option<ConfigKey> {
     CONFIG_KEYS
         .iter()
         .copied()
-        .find(|key| keys.just_pressed(key.key_code()))
+        .find(|key| (!chord || !key.is_modifier()) && keys.just_pressed(key.key_code()))
 }
 
+/// 捕获首次按下的非修饰键以及当前修饰键。
+pub fn chord_from_input(keys: &ButtonInput<KeyCode>) -> Option<ConfigChord> {
+    first_pressed(keys, true).map(|key| ConfigChord::capture(key, keys))
+}
+
+/// 普通动作也可直接使用 Shift。
+pub fn key_from_input(keys: &ButtonInput<KeyCode>) -> Option<ConfigKey> {
+    first_pressed(keys, false)
+}
+
+/// 优先捕获鼠标按键，再查找键盘输入。
 pub fn input_from_buttons(
     keys: &ButtonInput<KeyCode>,
     mouse_buttons: &ButtonInput<MouseButton>,
 ) -> Option<ConfigInput> {
-    if mouse_buttons.just_pressed(MouseButton::Left) {
-        return Some(ConfigInput::MouseLeft);
-    }
-    if mouse_buttons.just_pressed(MouseButton::Right) {
-        return Some(ConfigInput::MouseRight);
-    }
-    if mouse_buttons.just_pressed(MouseButton::Middle) {
-        return Some(ConfigInput::MouseMiddle);
-    }
-    key_from_input(keys).map(ConfigInput::Key)
+    ConfigInput::BUTTONS
+        .iter()
+        .find_map(|&(button, input)| mouse_buttons.just_pressed(button).then_some(input))
+        .or_else(|| key_from_input(keys).map(ConfigInput::Key))
 }

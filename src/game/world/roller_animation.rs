@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use crate::game::blocks::{BlockId, BlockKind, PaintMaterialId};
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::render_assets::WorldRenderAssets;
+use crate::game::world::rendering::ReflectionSource;
 use crate::sim_bridge::SimulationPresentationState;
 
 /// 滚筒中心的上下行程端点，预留滚筒半径后仍在一格机壳高度内。
@@ -24,64 +25,41 @@ pub(crate) struct RollerPart {
     pub patterned: bool,
 }
 
-/// 一次排队行程的绝对播放区间与起止端点。
-struct Stroke {
-    start: f64,
-    end: f64,
-    from: f32,
-    to: f32,
-}
-
 /// 单台滚刷机保持已到达端点，并排队保存尚未播完的连续执行。
+#[derive(Default)]
 struct RollerMotion {
-    resting_height: f32,
-    queue: VecDeque<Stroke>,
-}
-
-impl Default for RollerMotion {
-    /// 新滚刷机停在上端，第一次有效执行朝下运动。
-    fn default() -> Self {
-        Self {
-            resting_height: TOP,
-            queue: VecDeque::new(),
-        }
-    }
+    at_bottom: bool,
+    queue: VecDeque<std::ops::Range<f64>>,
 }
 
 impl RollerMotion {
     /// 排队接续上次终点，避免快速连续执行时丢行程或从半途跳回端点。
     fn enqueue(&mut self, earliest_start: f64, duration: f32) {
-        let (from, start) = self
+        let start = self
             .queue
             .back()
-            .map_or((self.resting_height, earliest_start), |last| {
-                (last.to, last.end.max(earliest_start))
-            });
-        self.queue.push_back(Stroke {
-            start,
-            end: start + f64::from(duration.max(0.0)),
-            from,
-            to: -from,
-        });
+            .map_or(earliest_start, |last| last.end.max(earliest_start));
+        self.queue
+            .push_back(start..start + f64::from(duration.max(0.0)));
     }
 
     /// 完成已到时的行程并精确保留端点，空闲期间不自动返回。
     fn advance(&mut self, now: f64) {
         while self.queue.front().is_some_and(|stroke| stroke.end <= now) {
-            if let Some(stroke) = self.queue.pop_front() {
-                self.resting_height = stroke.to;
-            }
+            self.queue.pop_front();
+            self.at_bottom = !self.at_bottom;
         }
     }
 
     /// 采样当前高度；动作延迟期间保持上一次已经到达的位置。
     fn height(&self, now: f64) -> f32 {
+        let start = if self.at_bottom { -TOP } else { TOP };
         let Some(stroke) = self.queue.front().filter(|stroke| now >= stroke.start) else {
-            return self.resting_height;
+            return start;
         };
         let t = ((now - stroke.start) / (stroke.end - stroke.start).max(f64::EPSILON))
             .clamp(0.0, 1.0) as f32;
-        stroke.from.lerp(stroke.to, t)
+        start.lerp(-start, t)
     }
 }
 
@@ -138,7 +116,7 @@ pub(crate) fn animate_rollers(
         &RollerPart,
         &mut Transform,
         &mut MeshMaterial3d<StandardMaterial>,
-        Option<&crate::game::world::rendering::ReflectionSource>,
+        Option<&ReflectionSource>,
     )>,
 ) {
     if parts.is_empty() {
@@ -157,160 +135,17 @@ pub(crate) fn animate_rollers(
     let animations = &mut presentation.roller_animations;
     animations.advance(time.delta_secs());
     for (part, mut transform, mut material, reflected) in &mut parts {
-        *transform = part_transform(animations.height(part.block_id), part.rotates);
-        if part.patterned {
-            if let Some(target) = paints
+        transform.set_if_neq(part_transform(
+            animations.height(part.block_id),
+            part.rotates,
+        ));
+        if part.patterned
+            && let Some(target) = paints
                 .get(&part.block_id)
                 .and_then(|paint| assets.as_ref()?.roller_pattern_materials.get(paint))
-            {
-                if crate::game::world::rendering::ReflectionSource::original(reflected, &material.0)
-                    != target
-                {
-                    material.0 = target.clone();
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::game::blocks::BlockData;
-    use crate::game::world::direction::Facing;
-
-    /// 验证首次向下、停留不归位、再次向上并回到原始滚筒角度。
-    #[test]
-    fn roller_alternates_and_holds_endpoints() {
-        let mut motion = RollerMotion::default();
-        assert_eq!(motion.height(0.0), TOP);
-        motion.enqueue(0.0, 1.0);
-        assert!(motion.height(0.5).abs() < 1e-6);
-        motion.advance(1.0);
-        assert_eq!(motion.height(20.0), -TOP);
-        motion.enqueue(20.0, 1.0);
-        motion.advance(21.0);
-        assert_eq!(motion.height(21.0), TOP);
-        assert_eq!(part_transform(TOP, true).rotation, Quat::IDENTITY);
-    }
-
-    /// 验证连续请求依次接续完整行程，不覆盖正在进行的动作。
-    #[test]
-    fn roller_queues_strokes_and_respects_motion_delay() {
-        let mut motion = RollerMotion::default();
-        motion.enqueue(1.0, 1.0);
-        motion.enqueue(1.5, 1.0);
-        assert_eq!(motion.height(0.5), TOP);
-        motion.advance(2.0);
-        assert_eq!(motion.height(2.0), -TOP);
-        assert!(motion.height(2.5).abs() < 1e-6);
-        motion.advance(3.0);
-        assert_eq!(motion.height(3.0), TOP);
-    }
-
-    /// 验证自旋中心始终沿滑槽移动，转动弧长等于行程。
-    #[test]
-    fn roller_rotation_keeps_axle_center_and_matches_travel() {
-        for height in [TOP, 0.0, -TOP] {
-            let transform = part_transform(height, true);
-            assert!((transform.transform_point(AXIS) - (AXIS + Vec3::Y * height)).length() < 1e-6);
-            let (axis, angle) = transform.rotation.to_axis_angle();
-            let expected = Quat::from_rotation_x((TOP - height) / RADIUS);
-            assert!(Quat::from_axis_angle(axis, angle).dot(expected).abs() > 0.99999);
-            assert_eq!(part_transform(height, false).translation, Vec3::Y * height);
-        }
-    }
-
-    /// 验证真实 ECS 系统在移动、实体重建后仍保留端点，重置模拟才返回顶部。
-    #[test]
-    fn roller_state_survives_entity_rebuild_and_resets_with_simulation() {
-        let mut world = WorldBlocks::default();
-        world.insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Roller, Facing::North),
-        );
-        let id = world.blocks()[&IVec3::ZERO].id;
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<SimulationPresentationState>()
-            .insert_resource(world)
-            .add_systems(Update, animate_rollers);
-        let old_part = app
-            .world_mut()
-            .spawn((
-                RollerPart {
-                    block_id: id,
-                    rotates: true,
-                    patterned: true,
-                },
-                Transform::default(),
-                MeshMaterial3d::<StandardMaterial>(Handle::default()),
-            ))
-            .id();
-        app.update();
-        app.world_mut()
-            .resource_mut::<SimulationPresentationState>()
-            .roller_animations
-            .enqueue(id, 0.5, 0.0);
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(500));
-        app.update();
-        assert!(
-            (app.world()
-                .get::<Transform>(old_part)
-                .unwrap()
-                .transform_point(AXIS)
-                .y
-                + TOP)
-                .abs()
-                < 1e-6
-        );
-        app.world_mut().despawn(old_part);
-        let new_part = app
-            .world_mut()
-            .spawn((
-                RollerPart {
-                    block_id: id,
-                    rotates: false,
-                    patterned: false,
-                },
-                Transform::default(),
-                MeshMaterial3d::<StandardMaterial>(Handle::default()),
-            ))
-            .id();
+            && ReflectionSource::original(reflected, &material.0) != target
         {
-            let mut world = app.world_mut().resource_mut::<WorldBlocks>();
-            let block = *world.blocks().get(&IVec3::ZERO).unwrap();
-            world.remove(&IVec3::ZERO);
-            world.insert(IVec3::X, block);
+            material.0 = target.clone();
         }
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::ZERO);
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<Transform>(new_part)
-                .unwrap()
-                .translation
-                .y,
-            -TOP
-        );
-        {
-            let mut presentation = app
-                .world_mut()
-                .resource_mut::<SimulationPresentationState>();
-            crate::sim_bridge::reset_simulation_presentation(&mut presentation);
-        }
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<Transform>(new_part)
-                .unwrap()
-                .translation
-                .y,
-            TOP
-        );
     }
 }

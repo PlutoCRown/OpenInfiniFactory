@@ -1,12 +1,12 @@
 pub const HOTBAR_SLOTS: usize = 9;
 
-/// 存档中的区域工具种类（纯 DTO，与 UI AreaKind 对应）
+/// 存档与背包共用的区域工具种类。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SavedAreaKind {
     Selection,
 }
 
-/// 存档快捷栏物品（纯 DTO，与 UI InventoryItem 对应）
+/// 存档与快捷栏共用的物品类型。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SavedHotbarItem {
     Block(BlockKind),
@@ -32,28 +32,28 @@ impl SaveSlot {
         self.solution.is_none() && crate::shared::levels::is_builtin(&self.puzzle)
     }
 
+    /// 创建谜题目录。
     pub fn puzzle(name: impl Into<String>) -> Self {
-        Self {
-            puzzle: normalized_save_name(&name.into()),
-            solution: None,
-            kind: SaveKind::Puzzle,
-        }
+        Self::named(SaveKind::Puzzle, "", &name.into())
     }
 
-    /// Free 与 Puzzle 同为顶层目录，靠 meta.kind 区分
+    /// 创建与谜题共享命名空间的自由世界。
     pub fn free(name: impl Into<String>) -> Self {
-        Self {
-            puzzle: normalized_save_name(&name.into()),
-            solution: None,
-            kind: SaveKind::Free,
-        }
+        Self::named(SaveKind::Free, "", &name.into())
     }
 
+    /// 在所属谜题下创建方案。
     pub fn solution(puzzle: impl Into<String>, solution: impl Into<String>) -> Self {
+        Self::named(SaveKind::Solution, &puzzle.into(), &solution.into())
+    }
+
+    /// 新建和改名使用相同的目录规则，只有方案需要父谜题。
+    fn named(kind: SaveKind, parent: &str, name: &str) -> Self {
+        let solution = kind == SaveKind::Solution;
         Self {
-            puzzle: normalized_save_name(&puzzle.into()),
-            solution: Some(normalized_save_name(&solution.into())),
-            kind: SaveKind::Solution,
+            puzzle: normalized_save_name(if solution { parent } else { name }),
+            solution: solution.then(|| normalized_save_name(name)),
+            kind,
         }
     }
 
@@ -73,12 +73,11 @@ impl SaveSlot {
     }
 
     pub fn display_name(&self) -> String {
-        read_save_name(self).unwrap_or_else(|| {
-            self.solution
-                .as_ref()
-                .cloned()
-                .unwrap_or_else(|| self.puzzle.clone())
-        })
+        read_meta(self)
+            .and_then(|meta| meta.name)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.solution.as_ref().unwrap_or(&self.puzzle).clone())
     }
 
     pub fn from_storage_path(path: &str) -> Option<Self> {
@@ -200,16 +199,20 @@ impl SaveState {
             self.entries
                 .sort_by_key(|entry| crate::shared::levels::order(&entry.slot.puzzle));
         }
-        if self.selected_puzzle.as_ref().is_some_and(|selected| {
-            !self
-                .entries
-                .iter()
-                .any(|entry| entry.slot.puzzle == *selected && entry.kind != SaveKind::Solution)
-        }) {
-            self.selected_puzzle = None;
+        if let Some(selected) = &self.selected_puzzle
+            && !self
+                .top_level_worlds()
+                .any(|entry| entry.slot.puzzle == *selected)
+        {
+            self.select_puzzle(None);
+        }
+        if let Some(selected) = &self.selected_solution
+            && !self
+                .selected_puzzle_solutions()
+                .any(|entry| entry.slot.solution.as_ref() == Some(selected))
+        {
             self.selected_solution = None;
         }
-        self.prune_selected_solution();
     }
 
     pub fn puzzles(&self) -> Vec<&SaveEntry> {
@@ -235,9 +238,6 @@ impl SaveState {
     }
 
     pub fn select_solution(&mut self, solution: Option<String>) {
-        if self.selected_solution == solution {
-            return;
-        }
         self.selected_solution = solution;
     }
 
@@ -247,19 +247,6 @@ impl SaveState {
             entry.kind == SaveKind::Solution
                 && Some(&entry.slot.puzzle) == self.selected_puzzle.as_ref()
         })
-    }
-
-    /// 刷新条目后撤销已经消失的方案选择。
-    fn prune_selected_solution(&mut self) {
-        let Some(selected) = self.selected_solution.as_deref() else {
-            return;
-        };
-        let still_there = self
-            .selected_puzzle_solutions()
-            .any(|entry| entry.slot.solution.as_deref() == Some(selected));
-        if !still_there {
-            self.selected_solution = None;
-        }
     }
 }
 
@@ -286,15 +273,18 @@ impl SaveEntry {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+/// 未指定类型的顶层目录按谜题处理，磁盘上的 kind 仍是必填项。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum SaveKind {
+    #[default]
     Puzzle,
     Free,
     Solution,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// 仅磁盘元数据使用小写类型名，其他接口保留原来的序列化表示。
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "SaveKind", rename_all = "lowercase")]
 enum SaveMetaKind {
     Puzzle,
     Free,
@@ -332,10 +322,12 @@ impl FactoryBlockFilter {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// 内存默认值只用于新建和列表回退，反序列化仍要求版本和类型。
+#[derive(Default, Serialize, Deserialize)]
 struct SaveMeta {
     version: u32,
-    kind: SaveMetaKind,
+    #[serde(with = "SaveMetaKind")]
+    kind: SaveKind,
     /// 存档显示名，可含中文。省略时用文件夹名。文件夹本身仍是 sanitize 后的 id（仅 ASCII 字母数字/_/-）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
@@ -354,11 +346,9 @@ struct SaveMeta {
     /// 记录方案的通关状态，普通保存保留已取得的结果。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     completed: bool,
-    #[serde(default)]
+    // 三个可空字段缺失时按 None 读取，写入时仍显式输出 null。
     puzzle_id: Option<String>,
-    #[serde(default)]
     hotbar: Option<SavedHotbar>,
-    #[serde(default)]
     player: Option<PlayerSave>,
     /// 编辑 Puzzle 时配置的 Solution 玩家出生点。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -461,11 +451,6 @@ pub struct PlayerSave {
     pub yaw: f32,
     pub pitch: f32,
     pub flying: bool,
-}
-
-struct SaveFile {
-    meta: SaveMeta,
-    blocks: SaveBlocksData,
 }
 
 #[derive(Clone)]

@@ -1,19 +1,14 @@
+use super::{
+    CutSurface, FaceColor, UiIcon, page_column, recessed_surface, spawn_icon_button, text,
+    weighted_text,
+};
 use bevy::prelude::*;
 
-use super::super::types::{
-    LocalizedText, PanelCloseButton, PanelFlowLayout, PanelPosition, PanelTitleBar, PanelTitleText,
-    PanelWindow,
-};
-use super::button::{BUTTON_BG, button_border, raised_border, styled_button};
-use super::cut_surface::{CutSurface, FaceColor};
-use super::icon::spawn_ui_icon;
-use super::surface::recessed_surface;
-use super::text::default_font_size;
-use crate::game::ui::access::{ui_font, ui_icons};
+use super::super::types::{LocalizedText, PanelCloseButton, PanelTitleBar, PanelWindow};
 
 pub const PANEL_BG: Color = Color::srgb_u8(250, 250, 246);
 /// 标题使用实验室主题的墨黑色。
-pub const TITLE_TEXT: Color = super::surface::CONTROL_TEXT;
+pub const TITLE_TEXT: Color = super::CONTROL_TEXT;
 /// 正文与次级提示色。
 pub const STATUS_TEXT: Color = Color::srgb_u8(73, 86, 89);
 const TITLE_FONT_SIZE: f32 = 19.0;
@@ -33,7 +28,7 @@ pub struct PanelOptions {
     pub show_close: bool,
     /// 为 true 时以 Display::None 生成（常驻面板先藏着）
     pub start_hidden: bool,
-    /// 父级 flex 居中：Relative + PanelFlowLayout，拖动后再切 Absolute
+    /// 父级 flex 居中：Relative，拖动后再切 Absolute
     pub flow: bool,
     /// 内容自带分区凹槽时，保留平坦外壳而不再套一层内容框。
     pub flat_content: bool,
@@ -109,40 +104,19 @@ pub fn spawn_panel_with_title(
     content: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     let title = title.into();
-    let close_icon = options.show_close.then(|| ui_icons().close);
-    let mut entity = root.spawn((
-        panel_window_bundle(
-            options.width,
-            options.height,
-            options.max_width,
-            options.start_hidden,
-            !options.flow,
-        ),
-        GlobalZIndex(0),
-        markers,
-    ));
-    if options.flow {
-        entity.insert(PanelFlowLayout);
-    }
+    let mut entity = root.spawn((panel_window_bundle(options), GlobalZIndex(0), markers));
     entity.with_children(|panel| {
         panel.spawn(panel_title_bar()).with_children(|bar| {
             bar.spawn((panel_title_label(title), title_marker));
-            match close_icon {
-                Some(close_icon) => spawn_panel_close(bar, close_icon, close_extras),
-                None => {
-                    let _ = close_extras;
-                }
+            if options.show_close {
+                spawn_panel_close(bar, close_extras);
             }
         });
         if options.flat_content {
             panel
                 .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(12.0),
-                    ..default()
+                    row_gap: px(12),
+                    ..page_column()
                 })
                 .with_children(content);
         } else {
@@ -162,16 +136,16 @@ pub const INVENTORY_SLOT_GAP: f32 = 6.0;
 
 /// 背包托盘使用与面板内容一致的柔和凹槽。
 pub fn inventory_tray_row_bundle() -> impl Bundle {
-    recessed_surface(
-        Node {
-            display: Display::Flex,
-            flex_direction: FlexDirection::Row,
-            column_gap: Val::Px(INVENTORY_SLOT_GAP),
-            padding: UiRect::all(Val::Px(INVENTORY_TRAY_PADDING)),
-            ..default()
-        },
-        PANEL_INSET_BG,
-    )
+    recessed_surface(inventory_tray_node(), PANEL_INSET_BG)
+}
+
+/// 快捷栏和可换行的背包网格使用相同的槽间距和边距。
+pub(in crate::game::ui) fn inventory_tray_node() -> Node {
+    Node {
+        column_gap: px(INVENTORY_SLOT_GAP),
+        padding: UiRect::all(px(INVENTORY_TRAY_PADDING)),
+        ..default()
+    }
 }
 
 /// 紧凑浮层复用面板的薄边、柔光和近边缘阴影。
@@ -187,67 +161,38 @@ pub fn compact_raised_panel(mut style: Node) -> impl Bundle {
 
 /// 内容决定弹窗宽度，窗口边界限制其最大尺寸。
 pub fn panel_bundle_auto() -> impl Bundle {
-    panel_window_bundle(Val::Auto, Val::Auto, Val::Percent(100.0), false, true)
+    panel_window_bundle(PanelOptions::new(Val::Auto, ""))
 }
 
-/// 组合自适应内容的面板，绝对布局使用中心锚点定位。
-fn panel_window_bundle(
-    width: Val,
-    height: Val,
-    max_width: Val,
-    start_hidden: bool,
-    absolute: bool,
-) -> impl Bundle {
+/// 初始位置、拖动和重新打开时由同一组件管理锚点。
+fn panel_window_bundle(options: PanelOptions) -> impl Bundle {
+    let mut window = PanelWindow {
+        flow: options.flow,
+        dragged: false,
+    };
+    let mut node = Node {
+        width: options.width,
+        height: options.height,
+        max_width: options.max_width,
+        max_height: percent(100),
+        padding: UiRect::all(px(8)),
+        flex_direction: FlexDirection::Column,
+        row_gap: px(8),
+        overflow: Overflow::clip(),
+        ..default()
+    };
+    let transform = window.reset(&mut node);
+    let visibility = if options.start_hidden {
+        node.display = Display::None;
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    };
     (
-        Node {
-            width,
-            height,
-            max_width,
-            max_height: Val::Percent(100.0),
-            position_type: if absolute {
-                PositionType::Absolute
-            } else {
-                PositionType::Relative
-            },
-            left: if absolute {
-                Val::Percent(50.0)
-            } else {
-                Val::Auto
-            },
-            top: if absolute {
-                Val::Percent(50.0)
-            } else {
-                Val::Auto
-            },
-            margin: UiRect::ZERO,
-            padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::ZERO,
-
-            display: if start_hidden {
-                Display::None
-            } else {
-                Display::Flex
-            },
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
-            overflow: Overflow::clip(),
-            ..default()
-        },
-        if absolute {
-            UiTransform::from_translation(Val2::percent(-50.0, -50.0))
-        } else {
-            UiTransform::IDENTITY
-        },
-        PanelWindow,
-        PanelPosition::default(),
-        if start_hidden {
-            Visibility::Hidden
-        } else {
-            Visibility::Visible
-        },
-        FaceColor(PANEL_BG),
-        CutSurface::Panel,
-        panel_raised_border(),
+        compact_raised_panel(node),
+        transform,
+        window,
+        visibility,
         Pickable {
             should_block_lower: true,
             is_hoverable: false,
@@ -262,7 +207,6 @@ pub fn panel_title_bar() -> impl Bundle {
             width: Val::Percent(100.0),
             // 四周等距，避免关闭按钮顶距与右边距不一致
             padding: UiRect::all(Val::Px(TITLE_BAR_PAD)),
-            display: Display::Flex,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
             column_gap: Val::Px(8.0),
@@ -281,17 +225,8 @@ pub fn panel_title_bar() -> impl Bundle {
 
 /// 面板标题文案（字号/加粗字重统一在此；MiSansVF 用 SEMIBOLD）
 pub fn panel_title_label(value: impl Into<String>) -> impl Bundle {
-    let font = ui_font();
     (
-        Text::new(value),
-        TextFont {
-            font: font.into(),
-            font_size: default_font_size(TITLE_FONT_SIZE),
-            weight: FontWeight::SEMIBOLD,
-            ..default()
-        },
-        TextColor(TITLE_TEXT),
-        PanelTitleText,
+        weighted_text(value, TITLE_FONT_SIZE, TITLE_TEXT, FontWeight::SEMIBOLD),
         Pickable::IGNORE,
         Node {
             flex_grow: 1.0,
@@ -301,51 +236,30 @@ pub fn panel_title_label(value: impl Into<String>) -> impl Bundle {
 }
 
 /// 面板关闭钮
-pub fn spawn_panel_close(
-    parent: &mut ChildSpawnerCommands,
-    image: Handle<Image>,
-    extras: impl Bundle,
-) {
-    parent
-        .spawn((
-            styled_button(
-                Node {
-                    width: Val::Px(TITLE_CLOSE_SIZE),
-                    height: Val::Px(TITLE_CLOSE_SIZE),
-                    border: button_border(),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                raised_border(),
-                BUTTON_BG,
-            ),
-            extras,
-        ))
-        .with_children(|btn| {
-            spawn_ui_icon(btn, image, TITLE_CLOSE_ICON);
-        });
+pub fn spawn_panel_close(parent: &mut ChildSpawnerCommands, extras: impl Bundle) {
+    spawn_icon_button(
+        parent,
+        extras,
+        UiIcon::Close,
+        TITLE_CLOSE_SIZE,
+        TITLE_CLOSE_ICON,
+    );
 }
 
 /// 面板内容使用统一深凹面，与外层凸起边框形成清晰层次。
 pub fn panel_content() -> impl Bundle {
     recessed_surface(
         Node {
-            width: Val::Percent(100.0),
-            flex_grow: 1.0,
-            flex_shrink: 1.0,
-            min_height: Val::Px(0.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(12.0),
-            padding: UiRect::all(Val::Px(8.0)),
+            row_gap: px(12),
+            padding: UiRect::all(px(8)),
             overflow: Overflow::clip(),
-            ..default()
+            ..page_column()
         },
         PANEL_INSET_BG,
     )
 }
 
+/// 让标签按指定边距独立定位并将指针事件传给父节点。
 pub fn absolute_text_bundle(
     value: impl Into<String>,
     font_size: f32,
@@ -356,12 +270,7 @@ pub fn absolute_text_bundle(
     bottom: Option<Val>,
 ) -> impl Bundle {
     (
-        Text::new(value),
-        TextFont {
-            font_size: default_font_size(font_size),
-            ..default()
-        },
-        TextColor(color),
+        text(value, font_size, color),
         Node {
             position_type: PositionType::Absolute,
             left: left.unwrap_or(Val::Auto),
@@ -372,4 +281,48 @@ pub fn absolute_text_bundle(
         },
         Pickable::IGNORE,
     )
+}
+
+/// 共用标题、内容插槽与操作行，保留确认框靠右换行布局。
+pub struct ModalDialog<'a> {
+    pub title: &'a str,
+    pub align_end: bool,
+}
+
+impl ModalDialog<'_> {
+    /// 渲染按钮数组，点击仍由所属实例的动作组件负责。
+    pub fn render<A: Bundle>(
+        self,
+        panel: &mut ChildSpawnerCommands,
+        button_height: f32,
+        body: impl FnOnce(&mut ChildSpawnerCommands),
+        buttons: impl IntoIterator<Item = (A, String, bool)>,
+    ) {
+        use super::{DisabledButton, auto_width_button, flex_row_auto};
+        panel
+            .spawn(panel_title_bar())
+            .with_child(panel_title_label(self.title));
+        panel.spawn(panel_content()).with_children(|content| {
+            body(content);
+            let mut row = content.spawn(flex_row_auto(button_height, 8.0));
+            if self.align_end {
+                row.insert(Node {
+                    width: Val::Percent(100.0),
+                    justify_content: JustifyContent::FlexEnd,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                });
+            }
+            row.with_children(|row| {
+                for (action, label, disabled) in buttons {
+                    let mut button = row.spawn((auto_width_button(button_height), action));
+                    if disabled {
+                        button.insert(DisabledButton);
+                    }
+                    button.with_child((text(label, 15.0, Color::WHITE), TextLayout::no_wrap()));
+                }
+            });
+        });
+    }
 }

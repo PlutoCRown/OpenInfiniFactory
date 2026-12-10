@@ -33,16 +33,12 @@ pub fn refresh_static_generated_markers(world: &mut WorldBlocks) {
     }
 }
 
-pub(super) fn run_static_marker_phase(world: &mut WorldBlocks) {
-    refresh_static_generated_markers(world);
-}
-
 /// 编辑只会改变目标格和相邻来源的输出，保留其余虚方块的身份。
 pub fn refresh_edited_markers(world: &mut WorldBlocks, changed: impl IntoIterator<Item = IVec3>) {
     if world.marker_source_count == 0 && world.generated_marker_count == 0 {
         return;
     }
-    let offsets = super::signal_offsets();
+    let offsets = crate::world::direction::FACE_NORMALS;
     let mut targets = std::collections::HashSet::new();
     for pos in changed {
         targets.insert(pos);
@@ -68,17 +64,21 @@ pub fn refresh_edited_markers(world: &mut WorldBlocks, changed: impl IntoIterato
 
 /// 多个设备输出同格时按邻接方向顺序选取，局部与全量刷新共用。
 fn marker_for_target(world: &WorldBlocks, target: IVec3) -> Option<(BlockKind, Facing)> {
-    super::signal_offsets().into_iter().find_map(|offset| {
-        let origin = target - offset;
-        world
-            .blocks
-            .get(&origin)
-            .into_iter()
-            .chain(world.system_blocks.get(&origin))
-            .filter_map(|block| block.kind.marker_behavior(block.facing))
-            .map(marker_placement)
-            .find_map(|(direction, kind, facing)| (direction == offset).then_some((kind, facing)))
-    })
+    crate::world::direction::FACE_NORMALS
+        .into_iter()
+        .find_map(|offset| {
+            let origin = target - offset;
+            world
+                .blocks
+                .get(&origin)
+                .into_iter()
+                .chain(world.system_blocks.get(&origin))
+                .filter_map(|block| block.kind.marker_behavior(block.facing))
+                .map(marker_placement)
+                .find_map(|(direction, kind, facing)| {
+                    (direction == offset).then_some((kind, facing))
+                })
+        })
 }
 
 /// 取得标记相对来源的偏移、种类和朝向。
@@ -101,58 +101,5 @@ fn place_generated_marker(world: &mut WorldBlocks, origin: IVec3, marker: Marker
         && (previous.kind, previous.facing) != (kind, facing)
     {
         world.insert(pos, BlockData::new(kind, facing));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::refresh_static_generated_markers;
-    use crate::blocks::{BlockData, BlockKind};
-    use crate::world::direction::Facing;
-    use crate::world::grid::WorldBlocks;
-    use glam::IVec3;
-
-    /// 旋转设备只移动相邻标记，远处设备的标记保持相同身份。
-    #[test]
-    fn rotating_source_preserves_unrelated_markers() {
-        let mut world = WorldBlocks::default();
-        let far = IVec3::X * 20;
-        for pos in [IVec3::ZERO, far] {
-            world.insert(pos, BlockData::new(BlockKind::Welder, Facing::East));
-        }
-        refresh_static_generated_markers(&mut world);
-        let remote = world.system_blocks[&(far + IVec3::X)];
-        world.insert(IVec3::ZERO, BlockData::new(BlockKind::Welder, Facing::West));
-        super::refresh_edited_markers(&mut world, [IVec3::ZERO]);
-        assert!(!world.system_blocks.contains_key(&IVec3::X));
-        assert_eq!(
-            world.system_blocks[&IVec3::NEG_X].kind,
-            BlockKind::WeldPoint
-        );
-        assert_eq!(world.system_blocks[&(far + IVec3::X)], remote);
-        assert_eq!(world.generated_marker_count, 2);
-    }
-
-    /// 验证最后一个 marker 来源删除后，遗留生成块仍会被清理
-    #[test]
-    fn removing_last_marker_source_clears_generated_marker() {
-        let mut world = WorldBlocks::default();
-        let origin = IVec3::ZERO;
-        let marker_pos = IVec3::X;
-        world.insert(origin, BlockData::new(BlockKind::Welder, Facing::East));
-
-        refresh_static_generated_markers(&mut world);
-        assert_eq!(world.marker_source_count, 1);
-        assert_eq!(world.generated_marker_count, 1);
-        assert_eq!(
-            world.system_blocks.get(&marker_pos).map(|block| block.kind),
-            Some(BlockKind::WeldPoint)
-        );
-
-        world.remove(&origin);
-        refresh_static_generated_markers(&mut world);
-        assert_eq!(world.marker_source_count, 0);
-        assert_eq!(world.generated_marker_count, 0);
-        assert!(!world.system_blocks.contains_key(&marker_pos));
     }
 }

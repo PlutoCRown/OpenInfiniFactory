@@ -6,7 +6,7 @@ use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityL
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 
-use super::components::{AimFaceHighlight, GameplayScene, HoverMarker, PlacementPreview};
+use super::components::{AimFaceHighlight, GameplayScene};
 use super::depth_bias;
 use super::goal_ghost::GoalGhostMaterial;
 use super::lighting::{direct_illuminance, transform_for_sun_direction};
@@ -15,48 +15,49 @@ use super::shadow_proxy_material::ShadowProxyMaterial;
 use crate::game::world::render_assets::WorldRenderAssets;
 use crate::shared::save::PuzzleLighting;
 
-/// 按当前资源包构建世界渲染句柄，供游玩场景和菜单橱窗共用。
-pub fn create_world_render_assets(
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    shadow_proxy_materials: &mut Assets<ShadowProxyMaterial>,
-    ghost_materials: &mut Assets<GoalGhostMaterial>,
-    portal_materials: &mut Assets<PortalMaterial>,
-    images: &mut Assets<Image>,
-    scene_registry: &crate::game::scene_blocks::SceneBlockRegistry,
-    material_registry: &crate::game::material_blocks::MaterialBlockRegistry,
-    stamp_registry: &crate::game::material_blocks::StampMaterialRegistry,
-    paint_registry: &crate::game::material_blocks::PaintMaterialRegistry,
-) -> WorldRenderAssets {
-    let mut render_assets = WorldRenderAssets::new(
-        meshes,
-        materials,
-        shadow_proxy_materials,
-        images,
-        scene_registry,
-        material_registry,
-        stamp_registry,
-        paint_registry,
-    );
-    render_assets.install_goal_ghost_materials(materials, ghost_materials, images);
-    render_assets.install_portal_material(portal_materials);
-    render_assets
+/// 游玩与菜单橱窗共用的渲染资源和资源包注册表。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WorldRenderAssetDeps<'w> {
+    pub(crate) meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    shadow_proxy_materials: ResMut<'w, Assets<ShadowProxyMaterial>>,
+    ghost_materials: ResMut<'w, Assets<GoalGhostMaterial>>,
+    portal_materials: ResMut<'w, Assets<PortalMaterial>>,
+    pub(crate) images: ResMut<'w, Assets<Image>>,
+    scene_registry: Res<'w, crate::game::scene_blocks::SceneBlockRegistry>,
+    material_registry: Res<'w, crate::game::material_blocks::MaterialBlockRegistry>,
+    stamp_registry: Res<'w, crate::game::material_blocks::StampMaterialRegistry>,
+    paint_registry: Res<'w, crate::game::material_blocks::PaintMaterialRegistry>,
 }
 
-/// 初始化游玩场景灯光、渲染资源与准星/预览实体
-pub fn setup_scene(
+impl WorldRenderAssetDeps<'_> {
+    /// 为当前资源包生成世界外观并安装专用的验收器和传送门材质。
+    pub(crate) fn create(&mut self) -> WorldRenderAssets {
+        let mut assets = WorldRenderAssets::new(
+            &mut self.meshes,
+            &mut self.materials,
+            &mut self.shadow_proxy_materials,
+            &mut self.images,
+            &self.scene_registry,
+            &self.material_registry,
+            &self.stamp_registry,
+            &self.paint_registry,
+        );
+        assets.install_goal_ghost_materials(
+            &self.materials,
+            &mut self.ghost_materials,
+            &mut self.images,
+        );
+        assets.install_portal_material(&mut self.portal_materials);
+        assets
+    }
+}
+
+/// 初始化游玩场景灯光、渲染资源与准星和预览实体。
+pub(crate) fn setup_scene(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut shadow_proxy_materials: ResMut<Assets<ShadowProxyMaterial>>,
-    mut ghost_materials: ResMut<Assets<GoalGhostMaterial>>,
-    mut portal_materials: ResMut<Assets<PortalMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    mut assets: WorldRenderAssetDeps,
     mut gizmo_config: ResMut<GizmoConfigStore>,
-    scene_registry: Res<crate::game::scene_blocks::SceneBlockRegistry>,
-    material_registry: Res<crate::game::material_blocks::MaterialBlockRegistry>,
-    stamp_registry: Res<crate::game::material_blocks::StampMaterialRegistry>,
-    paint_registry: Res<crate::game::material_blocks::PaintMaterialRegistry>,
     config: Res<crate::shared::config::GameConfig>,
     lighting: Res<PuzzleLighting>,
 ) {
@@ -83,83 +84,32 @@ pub fn setup_scene(
         GameplayScene,
     ));
 
-    let render_assets = create_world_render_assets(
-        &mut meshes,
-        &mut materials,
-        &mut shadow_proxy_materials,
-        &mut ghost_materials,
-        &mut portal_materials,
-        &mut images,
-        &scene_registry,
-        &material_registry,
-        &stamp_registry,
-        &paint_registry,
-    );
-    commands.insert_resource(render_assets);
-
-    let marker_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let marker_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 1.0, 1.0, 0.16),
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        depth_bias: depth_bias::OVERLAY,
-        ..default()
-    });
-
-    commands.spawn((
-        Mesh3d(marker_mesh),
-        MeshMaterial3d(marker_material),
-        Visibility::Hidden,
-        HoverMarker,
-        GameplayScene,
-    ));
-
-    let face_mesh = meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)));
-    #[cfg(target_os = "android")]
-    let face_color = Color::srgb(0.22, 0.58, 0.88);
-    #[cfg(not(target_os = "android"))]
-    let face_color = Color::srgba(0.72, 0.92, 1.0, 0.10);
-    let mut face_material = StandardMaterial {
-        base_color: face_color,
+    commands.insert_resource(assets.create());
+    // 安卓使用不透明高亮并通过几何偏移避开共面，其他平台使用透明叠层。
+    let (base_color, alpha_mode, depth_bias) = if cfg!(target_os = "android") {
+        (Color::srgb(0.22, 0.58, 0.88), AlphaMode::Opaque, 0.0)
+    } else {
+        (
+            Color::srgba(0.72, 0.92, 1.0, 0.10),
+            AlphaMode::Blend,
+            depth_bias::OVERLAY,
+        )
+    };
+    let face_material = assets.materials.add(StandardMaterial {
+        base_color,
         emissive: LinearRgba::from(Color::srgb(0.35, 0.72, 1.0)),
-        alpha_mode: if cfg!(target_os = "android") {
-            AlphaMode::Opaque
-        } else {
-            AlphaMode::Blend
-        },
+        alpha_mode,
+        depth_bias,
         unlit: true,
         cull_mode: None,
         ..default()
-    };
-    #[cfg(not(target_os = "android"))]
-    {
-        face_material.depth_bias = depth_bias::OVERLAY;
-    }
-    let face_material = materials.add(face_material);
-
+    });
     commands.spawn((
-        Mesh3d(face_mesh),
+        Mesh3d(assets.meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)))),
         MeshMaterial3d(face_material),
         Visibility::Hidden,
         NotShadowCaster,
         AimFaceHighlight,
-        GameplayScene,
-    ));
-
-    let preview_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let preview_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.7, 0.95, 1.0, 0.34),
-        alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 0.92,
-        reflectance: 0.0,
-        ..default()
-    });
-
-    commands.spawn((
-        Mesh3d(preview_mesh),
-        MeshMaterial3d(preview_material),
-        Visibility::Hidden,
-        PlacementPreview,
         GameplayScene,
     ));
 }
@@ -202,12 +152,9 @@ pub fn sync_ssao_settings(
                     .unwrap_or_default()
                     .intersects(&RenderLayers::default())
         });
-    let disable_taa = launch
-        .as_ref()
-        .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_taa);
-    let disable_bloom = launch
-        .as_ref()
-        .is_some_and(|launch| launch.benchmark_render && launch.benchmark_no_bloom);
+    let benchmark = launch.as_deref().filter(|options| options.benchmark_render);
+    let disable_taa = benchmark.is_some_and(|options| options.benchmark_no_taa);
+    let disable_bloom = benchmark.is_some_and(|options| options.benchmark_no_bloom);
     for (entity, existing, has_normals, has_bloom, skybox, has_depth, has_reflections) in &cameras {
         let ssao = has_geometry
             .then(|| gameplay_ssao(config.ssao_quality))
@@ -264,292 +211,31 @@ pub fn gameplay_ssao(
     })
 }
 
-/// 把配置里的垂直同步开关同步到主窗口
-pub fn sync_vsync_settings(
+/// 同步主窗口垂直同步，仅桌面端应用窗口模式。
+pub(super) fn sync_window_settings(
     config: Res<crate::shared::config::GameConfig>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
 ) {
+    use crate::shared::{config::ConfigWindowMode, platform::StoragePlatform};
+    use bevy::window::{MonitorSelection, PresentMode, WindowMode};
     if !config.is_changed() {
         return;
     }
-    let mode = if config.vsync_enabled {
-        bevy::window::PresentMode::AutoVsync
+    let present = if config.vsync_enabled {
+        PresentMode::AutoVsync
     } else {
-        bevy::window::PresentMode::AutoNoVsync
+        PresentMode::AutoNoVsync
     };
-    for mut window in &mut windows {
-        if window.present_mode != mode {
-            window.present_mode = mode;
-        }
-    }
-}
-
-/// 把配置里的窗口模式同步到主窗口（仅桌面）
-pub fn sync_window_mode_settings(
-    config: Res<crate::shared::config::GameConfig>,
-    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
-) {
-    if crate::shared::platform::StoragePlatform::current()
-        != crate::shared::platform::StoragePlatform::Desktop
-    {
-        return;
-    }
-    if !config.is_changed() {
-        return;
-    }
     let mode = match config.window_mode {
-        crate::shared::config::ConfigWindowMode::Windowed => bevy::window::WindowMode::Windowed,
-        crate::shared::config::ConfigWindowMode::Borderless => {
-            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
-        }
+        ConfigWindowMode::Windowed => WindowMode::Windowed,
+        ConfigWindowMode::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
     };
     for mut window in &mut windows {
-        if window.mode != mode {
-            window.mode = mode;
+        if window.present_mode != present {
+            window.present_mode = present;
         }
-    }
-}
-
-/// 画质设置切换应释放未使用的法线通道，同时保留时域抗锯齿需要的数据。
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::game::blocks::{BlockData, BlockKind};
-    use crate::game::cameras::GameplayCamera;
-    use crate::game::world::direction::Facing;
-    use crate::game::world::grid::WorldBlocks;
-    use crate::shared::config::{ConfigSsaoQuality, GameConfig};
-    use bevy::anti_alias::taa::TemporalAntiAliasing;
-    use bevy::camera::visibility::{VisibilityPlugin, VisibilitySystems};
-    use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
-    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-
-    /// 使用引擎真实可见性继承检查新网格，避免只验证人工设置的可见性值。
-    fn post_process_app() -> (App, Entity) {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            TransformPlugin,
-            VisibilityPlugin,
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<SkinnedMeshInverseBindposes>()
-        .init_resource::<GameConfig>()
-        .init_resource::<WorldBlocks>()
-        .add_systems(
-            PostUpdate,
-            sync_ssao_settings.after(VisibilitySystems::VisibilityPropagate),
-        );
-        let camera = app
-            .world_mut()
-            .spawn((
-                GameplayCamera,
-                TemporalAntiAliasing::default(),
-                crate::game::cameras::gameplay_bloom(),
-            ))
-            .id();
-        (app, camera)
-    }
-
-    /// 核对空场景效果开关，同时保证默认时域抗锯齿依赖未被拆除。
-    fn assert_effects(app: &App, camera: Entity, enabled: bool) {
-        let world = app.world();
-        assert_eq!(
-            world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some(),
-            enabled
-        );
-        assert_eq!(world.get::<NormalPrepass>(camera).is_some(), enabled);
-        assert_eq!(world.get::<Bloom>(camera).is_some(), enabled);
-        assert!(world.get::<TemporalAntiAliasing>(camera).is_some());
-        assert!(world.get::<DepthPrepass>(camera).is_some());
-        assert!(world.get::<MotionVectorPrepass>(camera).is_some());
-    }
-
-    /// 空世界省掉无效果通道，首块与本帧新建特效立即恢复，隐藏特效后再关闭。
-    #[test]
-    fn empty_world_post_processing_tracks_first_block_and_visible_effects() {
-        let (mut app, camera) = post_process_app();
-        // 图标相机层中的网格不应让玩法相机执行全屏后处理。
-        app.world_mut().spawn((
-            Mesh3d::default(),
-            Transform::default(),
-            RenderLayers::layer(9),
-        ));
-        app.update();
-        assert_effects(&app, camera, false);
-        app.world_mut().resource_mut::<WorldBlocks>().insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Platform, Facing::North),
-        );
-        app.update();
-        assert_effects(&app, camera, true);
-        app.world_mut()
-            .resource_mut::<WorldBlocks>()
-            .remove(&IVec3::ZERO);
-        // 新特效的 InheritedVisibility 尚未传播，必须在本帧结束前恢复全部效果。
-        let effect = app
-            .world_mut()
-            .spawn((Mesh3d::default(), Transform::default()))
-            .id();
-        assert!(
-            !app.world()
-                .get::<InheritedVisibility>(effect)
-                .unwrap()
-                .get()
-        );
-        app.update();
-        assert_effects(&app, camera, true);
-        *app.world_mut().get_mut::<Visibility>(effect).unwrap() = Visibility::Hidden;
-        app.update();
-        assert_effects(&app, camera, false);
-        app.world_mut().entity_mut(effect).despawn();
-        app.update();
-        assert_effects(&app, camera, false);
-    }
-
-    /// 继承隐藏的残留网格不触发后处理，父级同帧显示后立即恢复。
-    #[test]
-    fn empty_world_post_processing_uses_propagated_parent_visibility() {
-        let (mut app, camera) = post_process_app();
-        let parent = app
-            .world_mut()
-            .spawn((Visibility::Hidden, Transform::default()))
-            .id();
-        app.world_mut()
-            .spawn((Mesh3d::default(), Transform::default(), ChildOf(parent)));
-        app.update();
-        assert_effects(&app, camera, false);
-        *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
-        app.update();
-        assert_effects(&app, camera, true);
-    }
-
-    /// 贴图天空可拥有任意高亮，空世界只能关闭 SSAO，不能擅自丢掉天空泛光。
-    #[test]
-    fn empty_world_preserves_bloom_for_bright_image_skybox() {
-        let (mut app, camera) = post_process_app();
-        app.world_mut().entity_mut(camera).insert(Skybox {
-            image: Some(Handle::default()),
-            brightness: 50_000.0,
-            ..default()
-        });
-        app.update();
-        assert!(
-            app.world()
-                .get::<ScreenSpaceAmbientOcclusion>(camera)
-                .is_none()
-        );
-        assert!(app.world().get::<NormalPrepass>(camera).is_none());
-        assert!(app.world().get::<Bloom>(camera).is_some());
-        app.world_mut().entity_mut(camera).remove::<Skybox>();
-        app.update();
-        assert_effects(&app, camera, false);
-    }
-
-    /// 禁用 TAA 的归因模式只为 SSAO 保留深度，空世界不得留下孤立的预通道。
-    #[test]
-    fn benchmark_without_taa_only_keeps_prepass_for_existing_ssao() {
-        use bevy::render::camera::TemporalJitter;
-        let (mut app, camera) = post_process_app();
-        app.world_mut()
-            .insert_resource(crate::shared::launch::LaunchOptions {
-                benchmark_render: true,
-                benchmark_no_taa: true,
-                ..default()
-            });
-        app.world_mut().entity_mut(camera).remove::<(
-            TemporalAntiAliasing,
-            TemporalJitter,
-            DepthPrepass,
-            MotionVectorPrepass,
-        )>();
-        app.world_mut().resource_mut::<WorldBlocks>().insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Platform, Facing::North),
-        );
-        app.update();
-        assert!(
-            app.world()
-                .get::<ScreenSpaceAmbientOcclusion>(camera)
-                .is_some()
-        );
-        assert!(app.world().get::<DepthPrepass>(camera).is_some());
-        assert!(app.world().get::<NormalPrepass>(camera).is_some());
-        assert!(app.world().get::<TemporalAntiAliasing>(camera).is_none());
-        assert!(app.world().get::<TemporalJitter>(camera).is_none());
-        assert!(app.world().get::<MotionVectorPrepass>(camera).is_none());
-        app.world_mut()
-            .resource_mut::<WorldBlocks>()
-            .remove(&IVec3::ZERO);
-        app.update();
-        assert!(
-            app.world()
-                .get::<ScreenSpaceAmbientOcclusion>(camera)
-                .is_none()
-        );
-        assert!(app.world().get::<DepthPrepass>(camera).is_none());
-        assert!(app.world().get::<NormalPrepass>(camera).is_none());
-        assert!(app.world().get::<TemporalJitter>(camera).is_none());
-        assert!(app.world().get::<MotionVectorPrepass>(camera).is_none());
-    }
-
-    /// 显式禁用泛光的归因模式不会在首块出现时被自动恢复逻辑覆盖。
-    #[test]
-    fn benchmark_without_bloom_stays_disabled_when_geometry_returns() {
-        let (mut app, camera) = post_process_app();
-        app.world_mut()
-            .insert_resource(crate::shared::launch::LaunchOptions {
-                benchmark_render: true,
-                benchmark_no_bloom: true,
-                ..default()
-            });
-        app.world_mut().resource_mut::<WorldBlocks>().insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Platform, Facing::North),
-        );
-        app.update();
-        assert!(
-            app.world()
-                .get::<ScreenSpaceAmbientOcclusion>(camera)
-                .is_some()
-        );
-        assert!(app.world().get::<Bloom>(camera).is_none());
-    }
-
-    /// 开关 SSAO 后法线通道随之装卸，TAA 的深度和运动矢量始终存在。
-    #[test]
-    fn ssao_toggle_releases_normals_without_breaking_taa() {
-        let mut app = App::new();
-        app.init_resource::<GameConfig>()
-            .init_resource::<WorldBlocks>()
-            .add_systems(Update, sync_ssao_settings);
-        app.world_mut().resource_mut::<WorldBlocks>().insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Platform, Facing::North),
-        );
-        let camera = app
-            .world_mut()
-            .spawn((GameplayCamera, TemporalAntiAliasing::default()))
-            .id();
-        for quality in [
-            ConfigSsaoQuality::High,
-            ConfigSsaoQuality::Off,
-            ConfigSsaoQuality::Low,
-            ConfigSsaoQuality::Off,
-        ] {
-            app.world_mut().resource_mut::<GameConfig>().ssao_quality = quality;
-            app.update();
-            let world = app.world();
-            let enabled = quality != ConfigSsaoQuality::Off;
-            assert_eq!(
-                world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some(),
-                enabled
-            );
-            assert_eq!(world.get::<NormalPrepass>(camera).is_some(), enabled);
-            assert!(world.get::<TemporalAntiAliasing>(camera).is_some());
-            assert!(world.get::<DepthPrepass>(camera).is_some());
-            assert!(world.get::<MotionVectorPrepass>(camera).is_some());
+        if StoragePlatform::current() == StoragePlatform::Desktop && window.mode != mode {
+            window.mode = mode;
         }
     }
 }

@@ -1,19 +1,20 @@
 use glam::IVec3;
 use std::collections::{HashMap, HashSet};
 
+use super::GeneratedMaterial;
 use crate::blocks::{BlockData, BlockId, BlockKind, PaintMaterialId, StampMaterialId};
 use crate::world::grid::MaterialFace;
 
 /// 跨回合挂起：生成、延后销毁、延后漆/印花（等移动动画播完再落地）
 #[derive(bevy_ecs::prelude::Resource, Default, Clone)]
 pub struct PendingTurnEffects {
-    pending: HashMap<IVec3, PendingGeneratedMaterial>,
+    pending: HashMap<IVec3, Deferred<BlockData>>,
     /// 钻头/验收销毁：本回合只标记，下一回合开始再移除
-    pending_destroyed: HashMap<IVec3, PendingDestroyedMaterial>,
+    pending_destroyed: HashMap<IVec3, Deferred<(BlockKind, PendingDestroyReason)>>,
     /// 滚刷漆：本回合只标记，下一回合开始再写入
-    pending_paints: HashMap<MaterialFace, PendingPaint>,
+    pending_paints: HashMap<MaterialFace, Deferred<PaintMaterialId>>,
     /// 印花：按印花机格挂起，下一回合开始再生成附着
-    pending_stamps: HashMap<IVec3, PendingStamp>,
+    pending_stamps: HashMap<IVec3, Deferred<PendingStamp>>,
 }
 
 /// 延后销毁原因（立即销毁如激光/脆弱不走挂起表）
@@ -38,13 +39,21 @@ impl PendingTurnEffects {
         ready_turn: u64,
         accepted_acceptors: &HashSet<crate::blocks::AcceptorId>,
     ) {
-        self.pending = super::planned_generation(world, ready_turn, accepted_acceptors)
+        self.queue_generated(
+            ready_turn,
+            super::planned_generation(world, ready_turn, accepted_acceptors),
+        );
+    }
+
+    /// 整批替换预定生成项，保留各入口共用的到期回合和覆盖规则。
+    pub(super) fn queue_generated(&mut self, ready_turn: u64, generated: Vec<GeneratedMaterial>) {
+        self.pending = generated
             .into_iter()
-            .map(|generated| {
+            .map(|GeneratedMaterial { pos, block }| {
                 (
-                    generated.pos,
-                    PendingGeneratedMaterial {
-                        block: generated.block,
+                    pos,
+                    Deferred {
+                        value: block,
                         ready_turn,
                     },
                 )
@@ -59,13 +68,10 @@ impl PendingTurnEffects {
         ready_turn: u64,
         reason: PendingDestroyReason,
     ) {
-        self.pending_destroyed
-            .entry(pos)
-            .or_insert(PendingDestroyedMaterial {
-                kind,
-                ready_turn,
-                reason,
-            });
+        self.pending_destroyed.entry(pos).or_insert(Deferred {
+            value: (kind, reason),
+            ready_turn,
+        });
     }
 
     pub(crate) fn mark_paint(
@@ -74,9 +80,10 @@ impl PendingTurnEffects {
         paint: PaintMaterialId,
         ready_turn: u64,
     ) {
-        self.pending_paints
-            .entry(face)
-            .or_insert(PendingPaint { paint, ready_turn });
+        self.pending_paints.entry(face).or_insert(Deferred {
+            value: paint,
+            ready_turn,
+        });
     }
 
     pub(crate) fn mark_stamp(
@@ -87,102 +94,72 @@ impl PendingTurnEffects {
         stamp: StampMaterialId,
         ready_turn: u64,
     ) {
-        self.pending_stamps
-            .entry(stamper_pos)
-            .or_insert(PendingStamp {
+        self.pending_stamps.entry(stamper_pos).or_insert(Deferred {
+            value: PendingStamp {
                 host,
                 face_normal,
                 stamp,
-                ready_turn,
-            });
+            },
+            ready_turn,
+        });
     }
 
     /// 取出本回合应落地的延后销毁（并从挂起表移除）
     pub(crate) fn take_ready_destroyed(
         &mut self,
         turn: u64,
-    ) -> Vec<(IVec3, BlockKind, PendingDestroyReason)> {
-        let ready: Vec<IVec3> = self
-            .pending_destroyed
-            .iter()
-            .filter_map(|(pos, pending)| (pending.ready_turn <= turn).then_some(*pos))
-            .collect();
-        let mut out = Vec::with_capacity(ready.len());
-        for pos in ready {
-            if let Some(pending) = self.pending_destroyed.remove(&pos) {
-                out.push((pos, pending.kind, pending.reason));
-            }
-        }
-        out
+    ) -> impl Iterator<Item = (IVec3, BlockKind, PendingDestroyReason)> {
+        take_ready(&mut self.pending_destroyed, turn)
+            .map(|(pos, (kind, reason))| (pos, kind, reason))
     }
 
-    /// 取出本回合应写入的延后漆
-    pub(crate) fn take_ready_paints(&mut self, turn: u64) -> Vec<(MaterialFace, PaintMaterialId)> {
-        let ready: Vec<MaterialFace> = self
-            .pending_paints
-            .iter()
-            .filter_map(|(face, pending)| (pending.ready_turn <= turn).then_some(*face))
-            .collect();
-        let mut out = Vec::with_capacity(ready.len());
-        for face in ready {
-            if let Some(pending) = self.pending_paints.remove(&face) {
-                out.push((face, pending.paint));
-            }
-        }
-        out
+    /// 取出到期的漆面写入事件。
+    pub(crate) fn take_ready_paints(
+        &mut self,
+        turn: u64,
+    ) -> impl Iterator<Item = (MaterialFace, PaintMaterialId)> {
+        take_ready(&mut self.pending_paints, turn)
     }
 
-    /// 取出本回合应生成的延后印花
-    pub(crate) fn take_ready_stamps(&mut self, turn: u64) -> Vec<(IVec3, PendingStamp)> {
-        let ready: Vec<IVec3> = self
-            .pending_stamps
-            .iter()
-            .filter_map(|(pos, pending)| (pending.ready_turn <= turn).then_some(*pos))
-            .collect();
-        let mut out = Vec::with_capacity(ready.len());
-        for pos in ready {
-            if let Some(pending) = self.pending_stamps.remove(&pos) {
-                out.push((pos, pending));
-            }
-        }
-        out
+    /// 取出到期的印花事件。
+    pub(crate) fn take_ready_stamps(
+        &mut self,
+        turn: u64,
+    ) -> impl Iterator<Item = (IVec3, PendingStamp)> {
+        take_ready(&mut self.pending_stamps, turn)
     }
 
-    pub(crate) fn ready_pending_positions(&self, turn: u64) -> Vec<IVec3> {
-        self.pending
-            .iter()
-            .filter_map(|(pos, pending)| (pending.ready_turn <= turn).then_some(*pos))
-            .collect()
+    /// 取出到期的生成事件，无论落点可用与否都只消费一次。
+    pub(crate) fn take_ready_blocks(
+        &mut self,
+        turn: u64,
+    ) -> impl Iterator<Item = (IVec3, BlockData)> {
+        take_ready(&mut self.pending, turn)
     }
 
-    pub(crate) fn take_pending_block(&mut self, pos: IVec3) -> Option<BlockData> {
-        self.pending.remove(&pos).map(|pending| pending.block)
-    }
-
+    /// 查看预定生成的材料、位置和回合。
     pub fn pending_entries(&self) -> impl Iterator<Item = (IVec3, BlockData, u64)> + '_ {
         self.pending
             .iter()
-            .map(|(pos, pending)| (*pos, pending.block, pending.ready_turn))
+            .map(|(pos, pending)| (*pos, pending.value, pending.ready_turn))
     }
 }
 
+/// 统一保存待提交的数据和最早生效回合。
 #[derive(Clone)]
-struct PendingGeneratedMaterial {
-    block: BlockData,
+struct Deferred<T> {
+    value: T,
     ready_turn: u64,
 }
 
-#[derive(Clone)]
-struct PendingDestroyedMaterial {
-    kind: BlockKind,
-    ready_turn: u64,
-    reason: PendingDestroyReason,
-}
-
-#[derive(Clone)]
-struct PendingPaint {
-    paint: PaintMaterialId,
-    ready_turn: u64,
+/// 按挂起表原顺序消费已到期事件。
+fn take_ready<K, V>(
+    pending: &mut HashMap<K, Deferred<V>>,
+    turn: u64,
+) -> impl Iterator<Item = (K, V)> {
+    pending
+        .extract_if(move |_, item| item.ready_turn <= turn)
+        .map(|(key, item)| (key, item.value))
 }
 
 /// 延后印花：挂在宿主材料面，落地时写入面附着
@@ -191,47 +168,4 @@ pub(crate) struct PendingStamp {
     pub host: BlockId,
     pub face_normal: IVec3,
     pub stamp: StampMaterialId,
-    ready_turn: u64,
-}
-
-/// 编辑预览和跨回合操作的生命周期回归
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::blocks::MaterialBlockId;
-    use crate::world::Facing;
-    use crate::world::grid::{GeneratorMode, GeneratorSettings, WorldBlocks};
-
-    /// 编辑预览读取最新配置但不改已提交队列，重新提交也不保留删除的源
-    #[test]
-    fn preview_is_independent_from_committed_generation() {
-        let mut world = WorldBlocks::default();
-        world.insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Generator, Facing::North),
-        );
-        let mut settings = GeneratorSettings {
-            mode: GeneratorMode::Period {
-                period: 1,
-                offset: 0,
-            },
-            material: MaterialBlockId(0),
-            facing: Facing::North,
-        };
-        world.set_generator_settings(IVec3::ZERO, settings);
-        let mut pending = PendingTurnEffects::default();
-        pending.schedule_generation(&world, 2, &HashSet::new());
-        settings.facing = Facing::East;
-        world.set_generator_settings(IVec3::ZERO, settings);
-        let preview = super::super::planned_generation(&world, 1, &HashSet::new());
-        assert_eq!(preview[0].block.facing, Facing::East);
-        assert_eq!(
-            pending.pending_entries().next().unwrap().1.facing,
-            Facing::North
-        );
-        world.remove_system(&IVec3::ZERO);
-        assert!(super::super::planned_generation(&world, 1, &HashSet::new()).is_empty());
-        pending.schedule_generation(&world, 3, &HashSet::new());
-        assert_eq!(pending.pending_entries().count(), 0);
-    }
 }

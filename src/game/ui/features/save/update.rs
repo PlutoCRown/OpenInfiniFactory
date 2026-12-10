@@ -1,450 +1,258 @@
+use crate::game::ui::components::{
+    decode_ui_png,
+    form::{show_if, show_page},
+};
 use crate::shared::i18n::I18n;
-use bevy::asset::RenderAssetUsages;
-use bevy::image::{CompressedImageFormats, ImageFormat, ImageType};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, block_on, futures_lite::future};
 use bevy::ui_widgets::Button;
 
+use super::types::*;
 use crate::game::state::GameMode;
-use crate::game::ui::access::UiContext;
 use crate::game::ui::components::{ButtonSkin, DisabledButton};
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::screens::{spawn_save_puzzle_row, spawn_save_solution_card};
-use crate::game::ui::types::{
-    SaveListAction, SaveListCloseButton, SaveListCoverHost, SaveListCoverImage,
-    SaveListCoverLoading, SaveListFavoriteStar, SaveListFreeHint, SaveListLevelDescription,
-    SaveListPreviewTitle, SaveListPuzzleRows, SaveListRenderState, SaveListRowKind,
-    SaveListRowMeta, SaveListRowName, SaveListSolutionRows, SaveListSolutionSection,
-    SaveListTitleText,
-};
-use crate::shared::save::{SaveKind, SaveSlot, SaveState, read_cover_png};
+use crate::game::ui::types::LocalizedText;
+use crate::shared::save::{SaveKind, SaveState, read_cover_png};
 
-use super::view::{
-    SaveListViewCtx, save_list_puzzle_rows, save_list_title, selected_top_level_kind,
-};
+use super::view::{button_meta, row_kind, save_list_title};
 
-fn save_list_visible(mode: &State<GameMode>, navigation: &UiNavigation) -> bool {
+/// 仅在启动菜单的存档页更新列表。
+pub(super) fn save_list_visible(mode: Res<State<GameMode>>, navigation: Res<UiNavigation>) -> bool {
     *mode.get() == GameMode::StartMenu && navigation.start_menu() == StartMenuPage::SaveList
 }
 
-/// 重建谜题/方案行，并刷新标题
-pub fn update_save_list_rows(
-    ui_context: UiContext,
-    mode: Res<State<GameMode>>,
-    navigation: Res<UiNavigation>,
-    save_state: Res<SaveState>,
-    mut render_state: ResMut<SaveListRenderState>,
-    mut commands: Commands,
-    mut titles: Query<
-        (&mut Text, Has<SaveListPreviewTitle>),
-        (
-            Or<(With<SaveListTitleText>, With<SaveListPreviewTitle>)>,
-            Without<SaveListLevelDescription>,
-        ),
-    >,
-    mut level_descriptions: Query<(&mut Text, &mut Node), With<SaveListLevelDescription>>,
-    puzzle_rows_query: Query<Entity, With<SaveListPuzzleRows>>,
-    solution_rows_query: Query<Entity, With<SaveListSolutionRows>>,
-    children_query: Query<&Children>,
-) {
-    let locale = ui_context.locale();
-    let locale_changed = ui_context.locale_changed();
-    let _ui_scope = ui_context.enter();
-    if !save_list_visible(&mode, &navigation) {
-        return;
-    }
+/// 两列使用相同的实际子节点计数和随宿主销毁的行键缓存。
+type RowHosts<'w, 's, K> =
+    Query<'w, 's, (Entity, &'static mut SaveRows<K>, Option<&'static Children>)>;
 
-    let structure_changed = mode.is_changed() || navigation.is_changed() || save_state.is_changed();
-    if !structure_changed
-        && !locale_changed
-        && !render_state.paint_buttons
-        && !row_hosts_stale(
-            puzzle_rows_query.iter(),
-            &children_query,
-            render_state.puzzle_keys.len(),
-        )
-        && !row_hosts_stale(
-            solution_rows_query.iter(),
-            &children_query,
-            render_state.solution_keys.len()
-                + usize::from(
-                    save_state.selected_puzzle.is_some()
-                        && selected_top_level_kind(&save_state) != Some(SaveKind::Free),
-                ),
-        )
-    {
-        render_state.rows_rebuilt = false;
-        return;
-    }
-
-    let puzzle_rows = save_list_puzzle_rows(&save_state, render_state.filter);
-    let free_selected = selected_top_level_kind(&save_state) == Some(SaveKind::Free);
-    let solution_rows = if free_selected {
-        Vec::new()
-    } else {
-        save_state
-            .selected_puzzle_solutions()
-            .filter_map(|entry| Some((entry.slot.solution.clone()?, entry.completed)))
-            .collect::<Vec<_>>()
-    };
-
-    let puzzle_rows_stale =
-        row_hosts_stale(puzzle_rows_query.iter(), &children_query, puzzle_rows.len())
-            || render_state.puzzle_keys != puzzle_rows;
-    let solution_expected = if free_selected {
-        0
-    } else if save_state.selected_puzzle.is_some() {
-        solution_rows.len() + 1
-    } else {
-        0
-    };
-    let solution_rows_stale = row_hosts_stale(
-        solution_rows_query.iter(),
-        &children_query,
-        solution_expected,
-    ) || render_state.solution_keys != solution_rows;
-
-    if structure_changed || locale_changed {
-        let title = save_list_title(locale, save_state.collection);
-        let description = if save_state.collection.allows_puzzle_editing() {
-            None
-        } else {
-            save_state
-                .selected_puzzle
-                .as_deref()
-                .and_then(|puzzle| crate::shared::levels::description(puzzle, locale.language()))
-        };
-        for (mut text, mut node) in &mut level_descriptions {
-            text.0 = description.clone().unwrap_or_default();
-            node.display = if description.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
-        }
-        let preview = save_state
-            .top_level_worlds()
-            .find(|entry| Some(&entry.slot.puzzle) == save_state.selected_puzzle.as_ref())
-            .map(|entry| entry.name.clone())
-            .unwrap_or_else(|| locale.t("save.preview").to_owned());
-        for (mut text, is_preview) in &mut titles {
-            let label = if is_preview { &preview } else { &title };
-            if text.0 != *label {
-                text.0 = label.clone();
-            }
-        }
-    }
-
+/// 数据未变时只检查子项数量，避免每帧克隆存档名和重建节点。
+fn sync_rows<K: Clone + PartialEq + Send + Sync + 'static>(
+    commands: &mut Commands,
+    mut hosts: RowHosts<K>,
+    dirty: bool,
+    rows: impl Fn() -> Vec<K>,
+    spawn: impl Fn(&mut ChildSpawnerCommands, K),
+) -> bool {
     let mut rebuilt = false;
-    if puzzle_rows_stale {
-        if puzzle_rows_query.is_empty() {
-            render_state.paint_buttons = true;
-        } else {
-            for entity in &puzzle_rows_query {
-                commands.entity(entity).despawn_related::<Children>();
-                commands.entity(entity).with_children(|parent| {
-                    for name in &puzzle_rows {
-                        spawn_save_puzzle_row(parent, name.clone());
-                    }
-                });
-            }
-            render_state.puzzle_keys = puzzle_rows;
-            rebuilt = true;
+    for (entity, mut cache, children) in &mut hosts {
+        let stale = children.map_or(0, |c| c.len()) != cache.0.len();
+        if !dirty && !cache.is_added() && !stale {
+            continue;
         }
-    }
-
-    if solution_rows_stale {
-        if solution_rows_query.is_empty() {
-            render_state.paint_buttons = true;
-        } else {
-            for entity in &solution_rows_query {
-                commands.entity(entity).despawn_related::<Children>();
-                commands.entity(entity).with_children(|parent| {
-                    for solution in &solution_rows {
-                        spawn_save_solution_card(parent, Some(solution.clone()));
-                    }
-                    if !free_selected && save_state.selected_puzzle.is_some() {
-                        spawn_save_solution_card(parent, None);
-                    }
-                });
-            }
-            render_state.solution_keys = solution_rows;
-            rebuilt = true;
+        let keys = rows();
+        if !stale && cache.0 == keys {
+            continue;
         }
+        commands
+            .entity(entity)
+            .despawn_related::<Children>()
+            .with_children(|parent| {
+                for key in &keys {
+                    spawn(parent, key.clone());
+                }
+            });
+        cache.0 = keys;
+        rebuilt = true;
     }
-
-    if rebuilt {
-        render_state.paint_buttons = true;
-        render_state.rows_rebuilt = true;
-    } else {
-        render_state.rows_rebuilt = false;
-    }
+    rebuilt
 }
 
-/// 刷新封面图（后台读盘解码，不阻塞点选；含 object-fit: cover 尺寸）
-pub fn update_save_list_cover(
+/// 按同一份选择刷新左右两列、面板标题和关卡说明。
+pub fn update_save_list_rows(
     locale: Res<I18n>,
-    mode: Res<State<GameMode>>,
-    navigation: Res<UiNavigation>,
-    save_state: Res<SaveState>,
-    mut render_state: ResMut<SaveListRenderState>,
-    mut images: ResMut<Assets<Image>>,
-    mut cover_images: Query<(&mut ImageNode, &mut Node), With<SaveListCoverImage>>,
-    mut cover_loading: Query<
-        (
-            &mut Visibility,
-            &mut Text,
-            &mut crate::game::ui::types::LocalizedText,
-        ),
-        With<SaveListCoverLoading>,
-    >,
-    cover_hosts: Query<&ComputedNode, With<SaveListCoverHost>>,
+    saves: Res<SaveState>,
+    mut render: ResMut<SaveListRenderState>,
+    mut commands: Commands,
+    mut titles: Query<(&SaveLabel, &mut Text, &mut Node), Without<SaveSection>>,
+    mut sections: Query<(&SaveSection, &mut Node)>,
+    puzzles: RowHosts<String>,
+    solutions: RowHosts<Option<(String, bool)>>,
 ) {
-    if !save_list_visible(&mode, &navigation) {
-        render_state.cover_task = None;
+    let dirty = saves.is_changed() || render.paint_buttons;
+    let filter = render.filter;
+    let left = sync_rows(
+        &mut commands,
+        puzzles,
+        dirty,
+        || {
+            filter
+                .worlds(&saves)
+                .map(|e| e.slot.puzzle.clone())
+                .collect()
+        },
+        spawn_save_puzzle_row,
+    );
+
+    let right = sync_rows(
+        &mut commands,
+        solutions,
+        dirty,
+        || {
+            if saves.selected_puzzle.is_none()
+                || SaveTarget::World
+                    .selected(&saves)
+                    .is_some_and(|e| e.kind == SaveKind::Free)
+            {
+                return Vec::new();
+            }
+            saves
+                .selected_puzzle_solutions()
+                .filter_map(|e| Some(Some((e.slot.solution.clone()?, e.completed))))
+                .chain([None])
+                .collect()
+        },
+        spawn_save_solution_card,
+    );
+    if !dirty && !locale.is_changed() && !left && !right {
         return;
     }
-
-    let cover_slot = match selected_top_level_kind(&save_state) {
-        Some(SaveKind::Free) => save_state
-            .selected_puzzle
-            .as_ref()
-            .map(|name| SaveSlot::free(name.clone())),
-        Some(SaveKind::Puzzle) => {
-            if let Some(solution) = save_state.selected_solution.as_ref() {
-                save_state
-                    .selected_puzzle
-                    .as_ref()
-                    .map(|puzzle| SaveSlot::solution(puzzle.clone(), solution.clone()))
-            } else {
-                save_state
-                    .selected_puzzle
-                    .as_ref()
-                    .map(|puzzle| SaveSlot::puzzle(puzzle.clone()))
-            }
-        }
-        _ => None,
+    render.paint_buttons = true;
+    let title = save_list_title(&locale, saves.collection);
+    let selected = SaveTarget::World.selected(&saves);
+    let section = if selected.is_some_and(|e| e.kind == SaveKind::Free) {
+        SaveSection::FreeHint
+    } else {
+        SaveSection::Solutions
     };
-    let next_key = cover_slot
-        .as_ref()
-        .map(|slot| slot.storage_path())
-        .unwrap_or_default();
-    let key_changed = render_state.cover_key.as_deref() != Some(next_key.as_str());
-
-    if key_changed {
-        render_state.cover_key = Some(next_key.clone());
-        render_state.cover_task = None;
-        for (mut image_node, mut node) in cover_images.iter_mut() {
-            *image_node = ImageNode::default();
-            node.display = Display::None;
-        }
-        let show_loading = !next_key.is_empty();
-        for (mut visibility, mut text, mut label) in &mut cover_loading {
-            label.key = if show_loading {
-                "save.cover_loading"
-            } else {
-                "save.choose_preview"
-            };
-            text.0 = locale.t(label.key).to_owned();
-            *visibility = Visibility::Visible;
-        }
-        if let Some(slot) = cover_slot {
-            let key = next_key.clone();
-            render_state.cover_task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                let image = read_cover_png(&slot).and_then(|bytes| {
-                    Image::from_buffer(
-                        &bytes,
-                        ImageType::Format(ImageFormat::Png),
-                        CompressedImageFormats::NONE,
-                        true,
-                        bevy::image::ImageSampler::Default,
-                        RenderAssetUsages::default(),
-                    )
-                    .ok()
-                });
-                (key, image)
-            }));
-        }
-    }
-
-    if let Some(mut task) = render_state.cover_task.take() {
-        match block_on(future::poll_once(&mut task)) {
-            Some((done_key, image_opt)) => {
-                if render_state.cover_key.as_deref() == Some(done_key.as_str()) {
-                    for (mut visibility, mut text, mut label) in &mut cover_loading {
-                        if image_opt.is_some() {
-                            *visibility = Visibility::Hidden;
-                        } else {
-                            label.key = "save.no_cover";
-                            text.0 = locale.t(label.key).to_owned();
-                            *visibility = Visibility::Visible;
-                        }
-                    }
-                    match image_opt {
-                        Some(image) => {
-                            let handle = images.add(image);
-                            for (mut image_node, mut node) in cover_images.iter_mut() {
-                                *image_node = ImageNode {
-                                    image: handle.clone(),
-                                    image_mode: NodeImageMode::Stretch,
-                                    ..default()
-                                };
-                                node.display = Display::Flex;
-                            }
-                        }
-                        None => {
-                            for (mut image_node, mut node) in cover_images.iter_mut() {
-                                *image_node = ImageNode::default();
-                                node.display = Display::None;
-                            }
-                        }
-                    }
-                }
+    show_page(&mut sections, Some(&section));
+    let description = saves
+        .selected_puzzle
+        .as_deref()
+        .filter(|_| !saves.collection.allows_puzzle_editing())
+        .and_then(|id| crate::shared::levels::description(id, locale.language()));
+    let preview = selected.map_or_else(|| locale.t("save.preview"), |e| e.name.as_str());
+    for (field, mut text, mut node) in &mut titles {
+        let label = match field {
+            SaveLabel::Title => title,
+            SaveLabel::Preview => preview,
+            SaveLabel::Description => {
+                show_if(&mut node, description.is_some());
+                description.as_deref().unwrap_or_default()
             }
-            None => {
-                render_state.cover_task = Some(task);
-            }
-        }
-    }
-
-    for (image_node, mut node) in cover_images.iter_mut() {
-        if node.display == Display::None {
-            continue;
-        }
-        let Some(host) = cover_hosts.iter().next() else {
-            continue;
         };
-        if host.is_empty() {
-            continue;
+        if text.0 != label {
+            label.clone_into(&mut text.0);
         }
-        let Some(image) = images.get(&image_node.image) else {
-            continue;
-        };
-        let size = image.size();
-        if size.x == 0 || size.y == 0 {
-            continue;
-        }
-        let inv = host.inverse_scale_factor();
-        let host_w = host.size().x * inv;
-        let host_h = host.size().y * inv;
-        if host_w <= 1.0 || host_h <= 1.0 {
-            continue;
-        }
-        let img_aspect = size.x as f32 / size.y as f32;
-        let host_aspect = host_w / host_h;
-        let (w, h) = if host_aspect > img_aspect {
-            (host_w, host_w / img_aspect)
-        } else {
-            (host_h * img_aspect, host_h)
-        };
-        let next = Node {
-            width: Val::Px(w),
-            height: Val::Px(h),
-            left: Val::Px((host_w - w) * 0.5),
-            top: Val::Px((host_h - h) * 0.5),
-            position_type: PositionType::Absolute,
-            ..node.clone()
-        };
-        node.set_if_neq(next);
     }
 }
 
-/// 刷新按钮样式与文案，并同步 Free/Puzzle 区域显隐
+/// 只持有当前槽位的解码任务，重新选择时丢弃旧任务与旧贴图。
+pub fn update_save_list_cover(
+    mut commands: Commands,
+    saves: Res<SaveState>,
+    mut render: ResMut<SaveListRenderState>,
+    mut images: ResMut<Assets<Image>>,
+    mut hosts: Query<(Ref<ComputedNode>, &mut ImageNode), With<SaveListCoverHost>>,
+    mut labels: Query<(Entity, &mut Visibility), With<SaveListCoverLoading>>,
+) {
+    let mut changed = false;
+    if saves.is_changed() || render.paint_buttons {
+        let slot = super::view::cover_slot(&saves);
+        if render.cover_slot != slot {
+            render.cover_slot = slot.clone();
+            render.cover_image = None;
+            render.cover_task = slot.map(|slot| {
+                AsyncComputeTaskPool::get()
+                    .spawn(async move { read_cover_png(&slot).as_deref().and_then(decode_ui_png) })
+            });
+            changed = true;
+        }
+    }
+    if let Some(task) = &mut render.cover_task
+        && let Some(image) = block_on(future::poll_once(task))
+    {
+        render.cover_task = None;
+        render.cover_image = image.map(|image| images.add(image));
+        changed = true;
+    }
+    if changed {
+        let key = if render.cover_task.is_some() {
+            "save.cover_loading"
+        } else if render.cover_slot.is_some() {
+            "save.no_cover"
+        } else {
+            "save.choose_preview"
+        };
+        for (entity, mut visibility) in &mut labels {
+            *visibility = if render.cover_image.is_some() {
+                Visibility::Hidden
+            } else {
+                commands.entity(entity).insert(LocalizedText { key });
+                Visibility::Inherited
+            };
+        }
+    }
+    for (host, mut image) in &mut hosts {
+        if !changed && !host.is_changed() {
+            continue;
+        }
+        if changed {
+            *image = ImageNode {
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            };
+            if let Some(handle) = &render.cover_image {
+                image.image = handle.clone();
+            }
+        }
+        // 按视口宽高比居中裁剪源图，窗口缩放不再改写布局节点。
+        let Some(source) = render.cover_image.as_ref().and_then(|id| images.get(id)) else {
+            continue;
+        };
+        let size = source.size().as_vec2();
+        let bounds = host.size();
+        if bounds.min_element() <= 0.0 || size.min_element() <= 0.0 {
+            continue;
+        }
+        let crop = Rect::from_center_size(size * 0.5, bounds * (size / bounds).min_element());
+        if image.rect != Some(crop) {
+            image.rect = Some(crop);
+        }
+    }
+}
+
+/// 只遍历实际存档行的字段，普通按钮仅同步权限与选中状态。
 pub fn update_save_list_styles(
     locale: Res<I18n>,
-    mode: Res<State<GameMode>>,
-    navigation: Res<UiNavigation>,
     save_state: Res<SaveState>,
     mut render_state: ResMut<SaveListRenderState>,
     mut commands: Commands,
-    mut texts: Query<&mut Text, (Without<SaveListTitleText>, Without<SaveListFavoriteStar>)>,
-    kind_texts: Query<(), With<SaveListRowKind>>,
-    name_texts: Query<(), With<SaveListRowName>>,
-    meta_texts: Query<(), With<SaveListRowMeta>>,
+    mut fields: Query<(&RowField, &mut Text, &mut TextColor, &mut Node), Without<Button>>,
     descendants: Query<&Children>,
-    mut star_texts: Query<(&mut Text, &mut TextColor), With<SaveListFavoriteStar>>,
-    mut meta_nodes: Query<&mut Node, (With<SaveListRowMeta>, Without<Button>)>,
+    puzzles: Query<&Children, With<SaveListPuzzleRows>>,
+    solutions: Query<&Children, With<SaveListSolutionRows>>,
     mut buttons: Query<
         (
             Entity,
             &SaveListAction,
             &mut ButtonSkin,
             &mut Node,
-            Option<&DisabledButton>,
+            Has<DisabledButton>,
         ),
-        (With<Button>, Without<SaveListCloseButton>),
-    >,
-    mut solution_sections: Query<
-        &mut Node,
-        (
-            With<SaveListSolutionSection>,
-            Without<Button>,
-            Without<SaveListRowMeta>,
-        ),
-    >,
-    mut free_hints: Query<
-        (&mut Node, &mut Visibility),
-        (
-            With<SaveListFreeHint>,
-            Without<Button>,
-            Without<SaveListSolutionSection>,
-            Without<SaveListRowMeta>,
-        ),
+        With<Button>,
     >,
 ) {
-    let locale_changed = locale.is_changed();
-
-    if !save_list_visible(&mode, &navigation) {
+    if !render_state.paint_buttons {
         return;
     }
-
-    let structure_changed = mode.is_changed() || navigation.is_changed() || save_state.is_changed();
-    let paint_labels = structure_changed || locale_changed || render_state.paint_buttons;
-    if !render_state.rows_rebuilt {
-        render_state.paint_buttons = false;
-    }
-
-    if !paint_labels {
-        return;
-    }
-    let ctx = SaveListViewCtx::new(&save_state);
-    if structure_changed {
-        let free_selected = ctx.selected_kind == Some(SaveKind::Free);
-        for mut node in &mut solution_sections {
-            node.display = if free_selected {
-                Display::None
-            } else {
-                Display::Flex
-            };
-        }
-        for (mut node, mut visibility) in &mut free_hints {
-            if free_selected {
-                node.display = Display::Flex;
-                *visibility = Visibility::Visible;
-            } else {
-                node.display = Display::None;
-                *visibility = Visibility::Hidden;
-            }
-        }
-    }
-
+    // 调用处使用 chain，行创建命令已在样式系统开始前落地。
+    render_state.paint_buttons = false;
+    let kind = SaveTarget::World
+        .selected(&save_state)
+        .map(|entry| entry.kind);
     for (entity, action, mut skin, mut node, disabled) in &mut buttons {
-        let view = action.button_view(&locale, &ctx);
-        if let Some(display) = view.display {
-            if node.display != display {
-                node.display = display;
-            }
-        } else if node.display == Display::None {
-            node.display = Display::Flex;
-        }
-        // 只提交业务选中状态；倒角、悬停和按压统一由公共按钮样式维护。
-        let selected = view.enabled && view.selected;
+        // 两列已按当前存档同步，事件执行时仍会复核目标是否存在。
+        let access = action.access(&save_state, kind);
+        let enabled = access == Some(true);
+        show_if(&mut node, access.is_some());
+        let selected = enabled && action.selected(&save_state);
         if skin.selected != selected {
             skin.selected = selected;
         }
 
         // 同步禁用标记，挡住全局 HoverButton 的按下/悬停反馈
-        match (view.enabled, disabled.is_some()) {
+        match (enabled, disabled) {
             (false, false) => {
                 commands.entity(entity).insert(DisabledButton);
             }
@@ -453,75 +261,45 @@ pub fn update_save_list_styles(
             }
             _ => {}
         }
+    }
 
-        if paint_labels {
-            for child in descendants.iter_descendants(entity) {
-                if name_texts.contains(child) {
-                    if let Ok(mut text) = texts.get_mut(child) {
-                        if text.0 != view.label {
-                            text.0 = view.label.clone();
-                        }
-                    }
-                } else if kind_texts.contains(child) {
-                    if let Ok(mut text) = texts.get_mut(child) {
-                        let kind = view.kind.clone().unwrap_or_default();
-                        if text.0 != kind {
-                            text.0 = kind;
-                        }
-                    }
-                } else if meta_texts.contains(child) {
-                    let meta = view.meta.clone().unwrap_or_default();
-                    if let Ok(mut text) = texts.get_mut(child) {
-                        if text.0 != meta {
-                            text.0 = meta;
-                        }
-                    }
-                    if let Ok(mut node) = meta_nodes.get_mut(child) {
-                        let display = if view.meta.is_some() {
-                            Display::Flex
-                        } else {
-                            Display::None
-                        };
-                        if node.display != display {
-                            node.display = display;
-                        }
-                    }
-                } else if let Ok((mut text, mut color)) = star_texts.get_mut(child) {
-                    let next_color = if view.favorite {
-                        Color::srgb(1.0, 0.78, 0.12)
-                    } else {
-                        Color::srgb(0.45, 0.45, 0.47)
-                    };
-                    let symbol = if view.favorite { "★" } else { "☆" };
-                    if text.0 != symbol {
-                        text.0 = symbol.to_owned();
-                    }
-                    if color.0 != next_color {
-                        color.0 = next_color;
-                    }
-                } else if let Ok(mut text) = texts.get_mut(child) {
-                    // 页脚等无分栏按钮：整段写 label
-                    if text.0 != view.label {
-                        text.0 = view.label.clone();
-                    }
+    // 节点顺序与建行时的条目顺序一致，末尾的新建按钮不参加条目配对。
+    let worlds = puzzles
+        .iter()
+        .flat_map(|host| host.iter())
+        .zip(render_state.filter.worlds(&save_state));
+    let cards = solutions.iter().flat_map(|host| host.iter()).zip(
+        save_state
+            .selected_puzzle_solutions()
+            .filter(|e| e.slot.solution.is_some()),
+    );
+    let now = crate::shared::save::unix_now_secs();
+    for (entity, entry) in worlds.chain(cards) {
+        let meta = button_meta(&locale, entry, now);
+        for child in descendants.iter_descendants(entity) {
+            let Ok((field, mut text, mut color, mut node)) = fields.get_mut(child) else {
+                continue;
+            };
+            let next = match field {
+                RowField::Name => entry.name.as_str(),
+                RowField::Kind => locale.t(row_kind(entry, save_state.collection)),
+                RowField::Meta => {
+                    show_if(&mut node, meta.is_some());
+                    meta.as_deref().unwrap_or_default()
                 }
+                RowField::Favorite => {
+                    let (symbol, tint) = if entry.favorite {
+                        ("★", Color::srgb(1.0, 0.78, 0.12))
+                    } else {
+                        ("☆", Color::srgb(0.45, 0.45, 0.47))
+                    };
+                    color.set_if_neq(TextColor(tint));
+                    symbol
+                }
+            };
+            if text.0 != next {
+                next.clone_into(&mut text.0);
             }
         }
     }
-}
-
-fn row_hosts_stale(
-    hosts: impl IntoIterator<Item = Entity>,
-    children: &Query<&Children>,
-    expected_len: usize,
-) -> bool {
-    let mut any = false;
-    for entity in hosts {
-        any = true;
-        let count = children.get(entity).map(|c| c.len()).unwrap_or(0);
-        if count != expected_len {
-            return true;
-        }
-    }
-    !any && expected_len > 0
 }

@@ -1,11 +1,6 @@
 """编写钻头、激光、镜子、吸盘与复杂活塞的当前 Free 存档用例。"""
 
-from author import block, write_case
-
-
-def floor(x0=-4, x1=7, z0=-5, z1=5):
-    """为桌面实验台铺设石质地板，范围端点均包含。"""
-    return [block("stone", x, 0, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)]
+from author import block, floor, write_case
 
 
 def supported_table(x0=-3, x1=4, z0=-3, z1=4):

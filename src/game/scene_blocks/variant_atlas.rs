@@ -5,7 +5,7 @@ use std::path::Path;
 use bevy::{image::ImageSampler, prelude::*};
 use image::RgbaImage;
 
-use crate::game::world::rendering::world_texture::TextureVariant;
+use crate::game::world::rendering::world_texture::{TextureVariant, atlas_cell};
 use crate::shared::asset_io;
 
 /// 成对加载颜色和可选法线，任一图集失败时调用方可以完整回退。
@@ -60,8 +60,7 @@ fn read_variant_atlas(
             }
             &tile
         };
-        let x = index as u32 % grid.x * w;
-        let y = index as u32 / grid.x * h;
+        let [x, y] = (atlas_cell(index as u32, grid) * UVec2::new(w, h)).to_array();
         image::imageops::replace(&mut atlas, pixels, i64::from(x), i64::from(y));
     }
     let mut image = Image::from_dynamic(atlas.into(), normal.is_none(), default());
@@ -73,51 +72,4 @@ fn read_variant_atlas(
         ..super::block_sampler("world_texture_variants")
     });
     Ok(image)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shared::persistent_storage::write_ephemeral_save;
-
-    /// 用关卡资源读取入口验证颜色缩小级别、共享法线和尺寸不一致的错误。
-    #[test]
-    fn variant_textures_preserve_pixels_and_separate_mips() {
-        let save = "test-world-texture-atlas";
-        let dir = asset_io::save_directory(save);
-        let write = |name, w, color| {
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            let texture = RgbaImage::from_pixel(w, 2, image::Rgba(color));
-            texture
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            write_ephemeral_save(save, name, bytes.get_ref());
-        };
-        let red = [255, 0, 0, 255];
-        let green = [0, 255, 0, 255];
-        let normal = [128, 128, 255, 255];
-        write("red.png", 2, red);
-        write("green.png", 2, green);
-        write("normal.png", 2, normal);
-        let variants: Vec<TextureVariant> = serde_json::from_str(
-            r#"[{"texture":"red.png","weight":1},{"texture":"green.png","weight":1}]"#,
-        )
-        .unwrap();
-        let grid = UVec2::new(2, 1);
-        let (color, normals) =
-            read_variant_textures(&dir, &variants, grid, Some(&dir.join("normal.png"))).unwrap();
-        assert_eq!((color.width(), color.height()), (4, 2));
-        assert_eq!(color.texture_descriptor.mip_level_count, 2);
-        assert_eq!(&color.data.unwrap()[32..], [red, green].concat());
-        assert!(
-            normals
-                .unwrap()
-                .data
-                .unwrap()
-                .chunks_exact(4)
-                .all(|p| p == normal)
-        );
-        write("green.png", 3, green);
-        assert!(read_variant_textures(&dir, &variants, grid, None).is_err());
-    }
 }

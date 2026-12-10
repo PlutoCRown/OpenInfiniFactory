@@ -1,18 +1,17 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::IVec3;
 
+use crate::blocks::BlockId;
+use crate::session::SimulationDebugLog;
 use crate::world::grid::WorldBlocks;
+use bevy_ecs::prelude::Resource;
 
-use super::behaviors::{
-    BreakDebris, LaserBeam, apply_pending_paints, apply_pending_stamps, probe_lasers,
-    run_material_acceptance_phase, run_material_conversion_phase, run_material_destroy_phase,
-    run_material_label_phase, run_material_teleport_phase, run_weld_behavior_phase,
-};
-use super::markers::run_static_marker_phase;
+use super::behaviors::{BreakDebris, LaserBeam, apply_pending_labels, finish_turn, run_destroyers};
+use super::markers::refresh_static_generated_markers;
 use super::motion::{BlockMotion, PusherMotion};
-use super::movement::{PusherState, mark_structure_movement_phase};
+use super::movement::{MovementDevices, PusherState, mark_structure_movement_phase};
 use super::pending::{PendingDestroyReason, PendingTurnEffects};
 use super::signals::SignalNetworkCache;
 use super::stats::SimulationStepStats;
@@ -31,20 +30,20 @@ pub enum PresentationPhase {
 }
 
 /// 单回合模拟输出：运动 DTO、通电表现与行为火花
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct TurnOutput {
     pub turn: u64,
     pub animations: HashMap<IVec3, BlockMotion>,
     pub pusher_animations: HashMap<IVec3, PusherMotion>,
     /// 本回合实际刷到有效材料面的滚刷机身份，供表现层播放一次行程。
-    pub roller_strokes: Vec<crate::blocks::BlockId>,
+    pub roller_strokes: Vec<BlockId>,
     pub powered_wires: HashSet<IVec3>,
     /// 本回合通电的用电器格（抬升器顶盘熄灭等）
     pub powered_devices: HashSet<IVec3>,
     /// 成功焊接的焊点对（本回合运动结束后，在两端格心连线中点播扩散粒子）
     pub weld_sparks: Vec<(IVec3, IVec3)>,
     /// 本回合成功落地的传送（源口、目标口、方块 id）；表现层闪烁并瞬时挪实体，不走移动动画
-    pub teleport_flashes: Vec<(IVec3, IVec3, crate::blocks::BlockId)>,
+    pub teleport_flashes: Vec<(IVec3, IVec3, BlockId)>,
     /// 激光打镜等非破坏火花
     pub behavior_sparks: Vec<IVec3>,
     /// 钻头/激光毁掉的材料碎片
@@ -74,51 +73,15 @@ impl TurnOutput {
     }
 }
 
-use crate::session::SimulationDebugLog;
-use bevy_ecs::prelude::*;
-
-/// 一次回合的短生命周期工作区；仅保存阶段之间需要传递的数据。
-#[derive(Resource)]
-struct TurnWork {
-    turn: u64,
-    total_start: Instant,
-    mark: Instant,
-    sample: SimulationStepStats,
-    log: Option<SimulationDebugLog>,
-    break_debris: Vec<BreakDebris>,
-    acceptance_sparks: Vec<BreakDebris>,
-    laser_devices: HashSet<IVec3>,
-    powered_devices: HashSet<IVec3>,
-    powered_wire_ids: HashSet<crate::blocks::BlockId>,
-    powered_device_ids: HashSet<crate::blocks::BlockId>,
-    laser_beams: Vec<LaserBeam>,
-    laser_probe_sparks: Vec<IVec3>,
-    animations: HashMap<IVec3, BlockMotion>,
-    pusher_animations: HashMap<IVec3, PusherMotion>,
-    fragile_debris: Vec<(IVec3, crate::blocks::BlockKind)>,
-    output: Option<TurnOutput>,
-}
-
-/// 可复用的回合执行器；GUI 和无头会话使用相同的 ECS 系统与顺序。
-#[derive(Resource)]
+/// 可跨回合复用的供电身份缓冲，图形界面和无头会话共用同一执行顺序。
+#[derive(Default, Resource)]
 pub struct TurnRunner {
-    world: World,
-    schedule: Schedule,
-}
-
-impl Default for TurnRunner {
-    fn default() -> Self {
-        let mut schedule = Schedule::default();
-        schedule.add_systems((prepare_turn, resolve_signals, move_structures, finish_turn).chain());
-        Self {
-            world: World::new(),
-            schedule,
-        }
-    }
+    wire_ids: Vec<BlockId>,
+    device_ids: Vec<BlockId>,
 }
 
 impl TurnRunner {
-    /// 原子推进回合：移动资源所有权，不复制世界；完成后归还宿主。
+    /// 串行执行各阶段，直接借用宿主资源并将事件写入本回合输出。
     pub fn run(
         &mut self,
         world: &mut WorldBlocks,
@@ -131,52 +94,72 @@ impl TurnRunner {
         mut sim_log: Option<&mut SimulationDebugLog>,
         stats: Option<&mut SimulationStepStats>,
     ) -> TurnOutput {
-        let now = Instant::now();
-        self.world.insert_resource(std::mem::take(world));
-        self.world.insert_resource(std::mem::take(pending_effects));
-        self.world.insert_resource(std::mem::take(signal_cache));
-        self.world.insert_resource(std::mem::take(structure_state));
-        self.world.insert_resource(std::mem::take(movement_history));
-        self.world.insert_resource(std::mem::take(pusher_state));
-        self.world.insert_resource(TurnWork {
+        let start = Instant::now();
+        let mut mark = start;
+        sim_log = sim_log.filter(|log| log.enabled);
+        let mut output = TurnOutput {
             turn,
-            total_start: now,
-            mark: now,
-            sample: SimulationStepStats::default(),
-            log: sim_log.as_deref_mut().map(std::mem::take),
-            break_debris: Vec::new(),
-            acceptance_sparks: Vec::new(),
-            laser_devices: HashSet::new(),
-            powered_devices: HashSet::new(),
-            powered_wire_ids: HashSet::new(),
-            powered_device_ids: HashSet::new(),
-            laser_beams: Vec::new(),
-            laser_probe_sparks: Vec::new(),
-            animations: HashMap::new(),
-            pusher_animations: HashMap::new(),
-            fragile_debris: Vec::new(),
-            output: None,
-        });
-        self.schedule.run(&mut self.world);
-        *world = self.world.remove_resource::<WorldBlocks>().unwrap();
-        *pending_effects = self.world.remove_resource::<PendingTurnEffects>().unwrap();
-        *signal_cache = self.world.remove_resource::<SignalNetworkCache>().unwrap();
-        *structure_state = self.world.remove_resource::<StructureState>().unwrap();
-        *movement_history = self.world.remove_resource::<MovementHistory>().unwrap();
-        *pusher_state = self.world.remove_resource::<PusherState>().unwrap();
-        let work = self.world.remove_resource::<TurnWork>().unwrap();
-        if let Some(log) = sim_log {
-            *log = work.log.unwrap();
+            ..Default::default()
+        };
+        if let Some(log) = &mut sim_log {
+            log.log(turn, "turn begin");
         }
-        let output = work.output.expect("turn schedule must produce its output");
+        refresh_static_generated_markers(world);
+        output.stats.prep_ms = mark_elapsed_ms(&mut mark);
+        prepare_turn(world, pending_effects, structure_state, &mut output);
+        let laser_devices = self.resolve_signals(
+            world,
+            signal_cache,
+            &mut output,
+            &mut mark,
+            sim_log.as_deref_mut(),
+        );
+        move_structures(
+            world,
+            structure_state,
+            movement_history,
+            pusher_state,
+            &mut output,
+            &mut mark,
+            sim_log.as_deref_mut(),
+        );
+        // 未发生二次扩展时，移动和激光结算共用同一批设备坐标。
+        let laser_devices =
+            laser_devices.unwrap_or_else(|| std::mem::take(&mut output.powered_devices));
+        finish_turn(
+            world,
+            pending_effects,
+            structure_state,
+            &laser_devices,
+            &mut output,
+        );
+        output.stats.behavior_ms = mark_elapsed_ms(&mut mark);
+        signal_cache.refresh(world);
+        output.stats.signal_refresh_ms = mark_elapsed_ms(&mut mark);
+        output.stats.total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        output.stats.has_sample = true;
+        if let Some(log) = sim_log {
+            log.log(turn, format!("turn end: {:.2} ms", output.stats.total_ms));
+        }
         if let Some(stats) = stats {
             *stats = output.stats.clone();
+        }
+
+        // 供电判定发生在移动前，表现坐标按移动后的身份一次重建。
+        output.powered_devices = laser_devices;
+        output.powered_devices.clear();
+        let positions = signal_cache.positions(world);
+        for (ids, cells) in [
+            (&self.wire_ids, &mut output.powered_wires),
+            (&self.device_ids, &mut output.powered_devices),
+        ] {
+            cells.extend(ids.iter().filter_map(|id| positions.get(id).copied()));
         }
         output
     }
 }
 
-/// 单次调用入口；连续会话应保留 TurnRunner，复用已经初始化的系统。
+/// 单次调用入口；连续会话应保留 TurnRunner，复用身份缓冲。
 pub fn simulate_turn(
     world: &mut WorldBlocks,
     pending_effects: &mut PendingTurnEffects,
@@ -203,31 +186,12 @@ pub fn simulate_turn(
 
 /// 回合准备系统：提交上一回合延后效果与本回合初始生成。
 fn prepare_turn(
-    mut world: ResMut<WorldBlocks>,
-    mut pending_effects: ResMut<PendingTurnEffects>,
-    mut structure_state: ResMut<StructureState>,
-    mut work: ResMut<TurnWork>,
+    world: &mut WorldBlocks,
+    pending_effects: &mut PendingTurnEffects,
+    structure_state: &mut StructureState,
+    output: &mut TurnOutput,
 ) {
-    let world = &mut *world;
-    let pending_effects = &mut *pending_effects;
-    let structure_state = &mut *structure_state;
-    let TurnWork {
-        turn,
-        mark,
-        sample,
-        log: sim_log,
-        break_debris,
-        acceptance_sparks,
-        ..
-    } = &mut *work;
-    let turn = *turn;
-    if let Some(sim_log) = sim_log.as_mut() {
-        sim_log.log(turn, "turn begin");
-    }
-
-    // 回合初：只重建静态 marker；不做焊/传送/生成/销毁落地
-    run_static_marker_phase(world);
-    sample.prep_ms = mark_elapsed_ms(mark);
+    let turn = output.turn;
 
     // 上一回合挂起的钻头/验收销毁：此时上一回合移动动画已结束，再真正移除
     let mut structures_dirty = false;
@@ -237,154 +201,105 @@ fn prepare_turn(
         }
         world.remove(&pos);
         structures_dirty = true;
-        match reason {
-            PendingDestroyReason::Drill => {
-                break_debris.push(BreakDebris { pos, kind });
-            }
-            PendingDestroyReason::Accept => {
-                acceptance_sparks.push(BreakDebris { pos, kind });
-            }
-        }
+        let debris = match reason {
+            PendingDestroyReason::Drill => &mut output.break_debris,
+            PendingDestroyReason::Accept => &mut output.acceptance_sparks,
+        };
+        debris.push(BreakDebris { pos, kind });
     }
     // 上一回合挂起的滚刷漆 / 印花：停稳后再附着
-    if apply_pending_paints(world, pending_effects, turn) {
-        structures_dirty = true;
-    }
-    if apply_pending_stamps(world, pending_effects, turn) {
-        structures_dirty = true;
-    }
+    structures_dirty |= apply_pending_labels(world, pending_effects, turn);
     // 首回合在模拟内部提交初始生成，GUI 预览和无头会话使用同一判定。
     if turn == 1 {
         pending_effects.schedule_generation(world, turn, &HashSet::new());
     }
     // 上一回合调度的生成：须在重力前落地，否则会多悬一回合才下落
-    if place_ready_generated_materials(world, pending_effects, turn) {
-        structures_dirty = true;
-    }
+    structures_dirty |= place_ready_generated_materials(world, pending_effects, turn);
     if structures_dirty {
         structure_state.refresh_material_structures(world);
     }
 }
 
-/// 信号系统：光学探测后计算供电，并保存移动前的方块身份。
-fn resolve_signals(
-    mut world: ResMut<WorldBlocks>,
-    mut signal_cache: ResMut<SignalNetworkCache>,
-    mut work: ResMut<TurnWork>,
-) {
-    let world = &mut *world;
-    let signal_cache = &mut *signal_cache;
-    let TurnWork {
-        turn,
-        mark,
-        sample,
-        log: sim_log,
-        ..
-    } = &mut *work;
-    let turn = *turn;
-    // —— 阶段 1 信号：光学探测（不销毁）→ 二次供电 ——
-    signal_cache.refresh(world);
-    let laser_power = signal_cache.powered_components(world, &HashSet::new());
-    let laser_devices = signal_cache.powered_devices(world, &laser_power);
-    let (laser_beams, laser_hit_detectors, laser_probe_sparks) =
-        probe_lasers(world, &laser_devices);
-    let powered_components = signal_cache.powered_components(world, &laser_hit_detectors);
-    let powered_devices = signal_cache.powered_devices(world, &powered_components);
-    let powered_wires = signal_cache.powered_wires(world, &powered_components);
-    // 通电判定在位移前；输出给表现层前再按 BlockId 映射到移动后坐标（否则反推带着电线走会晚一拍才亮）
-    let powered_wire_ids: HashSet<crate::blocks::BlockId> = powered_wires
-        .iter()
-        .filter_map(|pos| world.blocks.get(pos).map(|block| block.id))
-        .collect();
-    let powered_device_ids: HashSet<crate::blocks::BlockId> = powered_devices
-        .iter()
-        .filter_map(|pos| world.blocks.get(pos).map(|block| block.id))
-        .collect();
-    sample.signal_ms = mark_elapsed_ms(mark);
-    if let Some(sim_log) = sim_log.as_mut() {
-        sim_log.log(
-            turn,
-            format!(
-                "signals: {} powered networks, {} powered devices, {} laser-hit detectors",
-                powered_components.len(),
-                powered_devices.len(),
-                laser_hit_detectors.len()
-            ),
-        );
-        for pos in powered_devices.iter().copied().collect::<Vec<_>>() {
-            if let Some(block) = world.blocks.get(&pos) {
-                sim_log.log(
-                    turn,
-                    format!(
-                        "  powered device at ({}, {}, {}) {:?}",
-                        pos.x, pos.y, pos.z, block.kind
-                    ),
-                );
+/// 供电解析与位移前的身份记录。
+impl TurnRunner {
+    /// 先探测光束再求供电，保留第一轮的激光设备用于销毁阶段。
+    fn resolve_signals(
+        &mut self,
+        world: &mut WorldBlocks,
+        signal_cache: &mut SignalNetworkCache,
+        output: &mut TurnOutput,
+        mark: &mut Instant,
+        sim_log: Option<&mut SimulationDebugLog>,
+    ) -> Option<HashSet<IVec3>> {
+        let turn = output.turn;
+        // —— 阶段 1 信号：光学探测（不销毁）→ 二次供电 ——
+        signal_cache.refresh(world);
+        let mut powered_components = signal_cache.powered_components(world, &HashSet::new());
+        let mut powered_devices = signal_cache.powered_devices(world, &powered_components);
+        let laser_hit_detectors = run_destroyers(world, &powered_devices, None, output);
+        let laser_devices = signal_cache
+            .add_laser_power(world, &laser_hit_detectors, &mut powered_components)
+            .then(|| {
+                std::mem::replace(
+                    &mut powered_devices,
+                    signal_cache.powered_devices(world, &powered_components),
+                )
+            });
+        self.wire_ids.clear();
+        self.device_ids.clear();
+        if !powered_components.is_empty() {
+            self.wire_ids
+                .extend(signal_cache.powered_wire_ids(&powered_components));
+            self.device_ids
+                .extend(powered_devices.iter().map(|pos| world.blocks[pos].id));
+        }
+        output.stats.signal_ms = mark_elapsed_ms(mark);
+        if let Some(sim_log) = sim_log {
+            sim_log.log(
+                turn,
+                format!(
+                    "signals: {} powered networks, {} powered devices, {} laser-hit detectors",
+                    powered_components.len(),
+                    powered_devices.len(),
+                    laser_hit_detectors.len()
+                ),
+            );
+            for &pos in &powered_devices {
+                if let Some(block) = world.blocks.get(&pos) {
+                    sim_log.log(
+                        turn,
+                        format!(
+                            "  powered device at ({}, {}, {}) {:?}",
+                            pos.x, pos.y, pos.z, block.kind
+                        ),
+                    );
+                }
             }
         }
-    }
 
-    work.laser_devices = laser_devices;
-    work.powered_devices = powered_devices;
-    work.powered_wire_ids = powered_wire_ids;
-    work.powered_device_ids = powered_device_ids;
-    work.laser_beams = laser_beams;
-    work.laser_probe_sparks = laser_probe_sparks;
+        output.powered_devices = powered_devices;
+        laser_devices
+    }
 }
 
-/// 运动系统：统一标记、仲裁并提交重力和设备驱动的位移。
+/// 统一标记、仲裁并提交重力和设备驱动的位移。
 fn move_structures(
-    mut world: ResMut<WorldBlocks>,
-    mut structure_state: ResMut<StructureState>,
-    mut movement_history: ResMut<MovementHistory>,
-    mut pusher_state: ResMut<PusherState>,
-    mut work: ResMut<TurnWork>,
+    world: &mut WorldBlocks,
+    structure_state: &mut StructureState,
+    movement_history: &mut MovementHistory,
+    pusher_state: &mut PusherState,
+    output: &mut TurnOutput,
+    mark: &mut Instant,
+    mut sim_log: Option<&mut SimulationDebugLog>,
 ) {
-    let world = &mut *world;
-    let structure_state = &mut *structure_state;
-    let movement_history = &mut *movement_history;
-    let pusher_state = &mut *pusher_state;
-    let TurnWork {
-        turn,
-        mark,
-        sample,
-        log: sim_log,
-        powered_devices,
-        ..
-    } = &mut *work;
-    let turn = *turn;
-    let actuating_devices = pusher_state.actuating_devices(world, &powered_devices);
-    let actuating_structure_ids: HashSet<_> = actuating_devices
-        .iter()
-        .filter_map(|pos| structure_state.id_at(*pos))
-        .collect();
-    for id in actuating_structure_ids {
-        let needs_deform = structure_state.get(id).is_some_and(|structure| {
-            structure.head_of.is_empty()
-                && actuating_devices.iter().any(|pos| {
-                    if structure_state.id_at(*pos) != Some(id) {
-                        return false;
-                    }
-                    let Some(block) = world.blocks.get(pos) else {
-                        return false;
-                    };
-                    let head = *pos + block.facing.forward_ivec3();
-                    !structure.is_anchored()
-                        || world
-                            .blocks
-                            .get(&head)
-                            .is_some_and(|head| head.kind == crate::blocks::BlockKind::PusherHead)
-                        || (structure_state.id_at(head) == Some(id)
-                            && !structure.anchored_members.contains(&head))
-                })
-        });
-        if needs_deform {
-            structure_state.rebuild_deform_for(world, id);
-        }
-    }
-    if let Some(sim_log) = sim_log.as_mut() {
-        for pos in actuating_devices.iter().copied().collect::<Vec<_>>() {
-            sim_log.log(
+    let turn = output.turn;
+    let powered_devices = &output.powered_devices;
+    let sample = &mut output.stats;
+    let mut devices = MovementDevices::collect(world, powered_devices, pusher_state);
+    let mut rebuild = HashSet::new();
+    for (pos, head) in devices.actuating() {
+        if let Some(log) = sim_log.as_mut() {
+            log.log(
                 turn,
                 format!(
                     "  actuating pusher/blocker at ({}, {}, {})",
@@ -392,19 +307,30 @@ fn move_structures(
                 ),
             );
         }
+        let Some(structure) = structure_state.structure(pos) else {
+            continue;
+        };
+        let id = structure.id;
+        if !structure.head_of.is_empty() || rebuild.contains(&id) {
+            continue;
+        }
+        if !structure.is_anchored()
+            || devices.hard_heads.contains(&head)
+            || (structure_state.id_at(head) == Some(id)
+                && !structure.anchored_members.contains(&head))
+        {
+            rebuild.insert(id);
+        }
+    }
+    for id in rebuild {
+        structure_state.rebuild_deform_for(world, id);
     }
 
-    let suction = SuctionLinks::rebuild(world, structure_state, &powered_devices);
+    let suction = SuctionLinks::rebuild(world, structure_state, powered_devices);
     sample.deform_prepare_ms = mark_elapsed_ms(mark);
 
     // —— 阶段 2 运动标记：重力 + 通电设备，再 merge ——
-    let hard_pusher_head_occupancy = PusherState::hard_head_occupancy(world);
-    let mut movement_plan = gravity_moves(
-        world,
-        structure_state,
-        &hard_pusher_head_occupancy,
-        &suction,
-    );
+    let mut movement_plan = gravity_moves(world, structure_state, &devices.hard_heads, &suction);
     sample.gravity_ms = mark_elapsed_ms(mark);
     if let Some(sim_log) = sim_log.as_mut() {
         log_movement_plan(turn, sim_log, world, "gravity", &movement_plan);
@@ -414,10 +340,11 @@ fn move_structures(
 
     let (device_movement_plan, conveyor_diag) = mark_structure_movement_phase(
         world,
-        &powered_devices,
+        powered_devices,
         structure_state,
         pusher_state,
         &suction,
+        &mut devices,
     );
     if let Some(sim_log) = sim_log.as_mut() {
         let avg = if conveyor_diag.can_translate_calls == 0 {
@@ -458,153 +385,32 @@ fn move_structures(
         apply_fragile_shatter_before_execute(world, &mut movement_plan, structure_state);
 
     // —— 阶段 3b 执行运动：位姿/推杆，再重生静态 marker ——
-    let (animations, pusher_animations, extension_commits) = execute_structure_moves_with_pushers(
-        world,
-        movement_plan,
-        structure_state,
-        movement_history,
-        &hard_pusher_head_occupancy,
-        &suction,
-    );
+    let (animations, mut pusher_animations, extension_commits) =
+        execute_structure_moves_with_pushers(
+            world,
+            movement_plan,
+            structure_state,
+            movement_history,
+            devices.hard_heads,
+            &suction,
+        );
     // 粘头/空头推动只有执行成功才提交伸出/收回（按 BlockId，避免互推后坐标过期）
     for (id, (pos, extended)) in extension_commits {
         pusher_state.set_extended(world, id, pos, extended);
     }
-    let mut pusher_animations = pusher_animations;
-    for (pos, animation) in pusher_state.sustained_animations(world) {
-        pusher_animations.entry(pos).or_insert(animation);
-    }
+    pusher_state.fill_sustained_animations(world, &mut pusher_animations);
     sample.movement_execute_ms = mark_elapsed_ms(mark);
 
-    run_static_marker_phase(world);
+    refresh_static_generated_markers(world);
     sample.marker_after_move_ms = mark_elapsed_ms(mark);
 
-    work.animations = animations;
-    work.pusher_animations = pusher_animations;
-    work.fragile_debris = fragile_debris;
-}
-
-/// 后处理系统：执行业务效果、刷新索引并生成本回合表现输出。
-fn finish_turn(
-    mut world: ResMut<WorldBlocks>,
-    mut pending_effects: ResMut<PendingTurnEffects>,
-    mut signal_cache: ResMut<SignalNetworkCache>,
-    mut structure_state: ResMut<StructureState>,
-    mut work: ResMut<TurnWork>,
-) {
-    let world = &mut *world;
-    let pending_effects = &mut *pending_effects;
-    let signal_cache = &mut *signal_cache;
-    let structure_state = &mut *structure_state;
-    let TurnWork {
-        turn,
-        mark,
-        sample,
-        log: sim_log,
-        total_start,
-        laser_devices,
-        laser_probe_sparks,
-        break_debris,
-        fragile_debris,
-        animations,
-        pusher_animations,
-        laser_beams,
-        acceptance_sparks,
-        powered_wire_ids,
-        powered_device_ids,
-        ..
-    } = &mut *work;
-    let turn = *turn;
-    // —— 阶段 4 结构后处理（销毁 → 传送 → 转换 → 验收 → 生成 → 焊 → 漆/印花挂起）——
-    let mut behavior_sparks = std::mem::take(laser_probe_sparks);
-    break_debris.extend(
-        std::mem::take(fragile_debris)
+    output.animations = animations;
+    output.pusher_animations = pusher_animations;
+    output.break_debris.extend(
+        fragile_debris
             .into_iter()
             .map(|(pos, kind)| BreakDebris { pos, kind }),
     );
-    let had_materials = world.material_count > 0;
-    // 材料销毁：钻头挂起至 turn+1；通电激光当场移除（与阶段 1 探测同一批激光设备）
-    let (laser_destroy_sparks, laser_debris) = if had_materials || !laser_devices.is_empty() {
-        run_material_destroy_phase(world, pending_effects, &laser_devices, turn + 1)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    behavior_sparks.extend(laser_destroy_sparks);
-    break_debris.extend(laser_debris);
-
-    // 传送：本回合当场落地（拆焊 + 搬到配对口），与焊接同拍
-    let teleport_flashes = if had_materials && !world.system_blocks.is_empty() {
-        run_material_teleport_phase(world)
-    } else {
-        Vec::new()
-    };
-    if had_materials && !world.system_blocks.is_empty() {
-        run_material_conversion_phase(world);
-    }
-
-    // 验收：计数立刻生效，材料挂起至 turn+1 再删
-    let accepted_acceptors = if had_materials && !structure_state.acceptor_structures().is_empty() {
-        run_material_acceptance_phase(world, structure_state, pending_effects, turn)
-    } else {
-        HashSet::new()
-    };
-
-    // 只调度下一回合生成；落地已在回合初完成
-    pending_effects.schedule_generation(world, turn + 1, &accepted_acceptors);
-
-    let weld_sparks = if had_materials && !world.system_blocks.is_empty() {
-        run_weld_behavior_phase(world)
-    } else {
-        Vec::new()
-    };
-    // 漆/印花：挂起至 turn+1，等本回合移动动画播完再附着
-    let roller_strokes = if had_materials {
-        run_material_label_phase(world, pending_effects, turn + 1)
-    } else {
-        Vec::new()
-    };
-    if had_materials || world.material_count > 0 {
-        structure_state.refresh_material_structures(world);
-    }
-    sample.behavior_ms = mark_elapsed_ms(mark);
-
-    signal_cache.refresh(world);
-    sample.signal_refresh_ms = mark_elapsed_ms(mark);
-    sample.total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-    sample.has_sample = true;
-
-    if let Some(sim_log) = sim_log.as_mut() {
-        sim_log.log(turn, format!("turn end: {:.2} ms", sample.total_ms));
-    }
-
-    // 表现用通电格：同一批通电 BlockId，落到本回合结束后的坐标
-    let powered_wires: HashSet<IVec3> = world
-        .blocks
-        .iter()
-        .filter_map(|(pos, block)| powered_wire_ids.contains(&block.id).then_some(*pos))
-        .collect();
-    let powered_devices: HashSet<IVec3> = world
-        .blocks
-        .iter()
-        .filter_map(|(pos, block)| powered_device_ids.contains(&block.id).then_some(*pos))
-        .collect();
-
-    let output = TurnOutput {
-        turn,
-        animations: std::mem::take(animations),
-        pusher_animations: std::mem::take(pusher_animations),
-        roller_strokes,
-        powered_wires,
-        powered_devices,
-        weld_sparks,
-        teleport_flashes,
-        behavior_sparks,
-        break_debris: std::mem::take(break_debris),
-        laser_beams: std::mem::take(laser_beams),
-        acceptance_sparks: std::mem::take(acceptance_sparks),
-        stats: sample.clone(),
-    };
-    work.output = Some(output);
 }
 
 /// 落地 ready_turn 已到的生成材料，并焊接同参共生成块；有落地则返回 true
@@ -613,12 +419,8 @@ fn place_ready_generated_materials(
     pending_effects: &mut PendingTurnEffects,
     turn: u64,
 ) -> bool {
-    let ready = pending_effects.ready_pending_positions(turn);
     let mut placed = Vec::new();
-    for pos in ready {
-        let Some(block) = pending_effects.take_pending_block(pos) else {
-            continue;
-        };
+    for (pos, block) in pending_effects.take_ready_blocks(turn) {
         if world.can_place_platform_at(pos) {
             world.insert(pos, block);
             // 不播 SpawnScale：上一回合 pending 预览已播完生长，落地保持最终尺寸
@@ -632,25 +434,15 @@ fn place_ready_generated_materials(
 
 /// 同回合共生成且相邻的材料焊成一体
 fn weld_co_generated_materials(world: &mut WorldBlocks, placed: &[IVec3]) {
-    let offsets = [
-        IVec3::X,
-        IVec3::NEG_X,
-        IVec3::Y,
-        IVec3::NEG_Y,
-        IVec3::Z,
-        IVec3::NEG_Z,
-    ];
+    if placed.len() < 2 {
+        return;
+    }
     let placed_set: HashSet<IVec3> = placed.iter().copied().collect();
     for &pos in placed {
         let key = world.generator_settings(pos).trigger_key();
-        for offset in offsets {
+        // 正轴刚好对应字典序较大的相邻格，避免同一焊缝处理两次。
+        for offset in [IVec3::X, IVec3::Y, IVec3::Z] {
             let neighbor = pos + offset;
-            if neighbor.x < pos.x
-                || (neighbor.x == pos.x && neighbor.y < pos.y)
-                || (neighbor.x == pos.x && neighbor.y == pos.y && neighbor.z <= pos.z)
-            {
-                continue;
-            }
             if !placed_set.contains(&neighbor) || !world.is_material_at(neighbor) {
                 continue;
             }
@@ -661,6 +453,7 @@ fn weld_co_generated_materials(world: &mut WorldBlocks, placed: &[IVec3]) {
     }
 }
 
+/// 从上一阶段时间戳开始计时，并将计时起点推进到当前时刻。
 fn mark_elapsed_ms(mark: &mut Instant) -> f64 {
     let now = Instant::now();
     let elapsed = now.saturating_duration_since(*mark).as_secs_f64() * 1000.0;
@@ -668,6 +461,7 @@ fn mark_elapsed_ms(mark: &mut Instant) -> f64 {
     elapsed
 }
 
+/// 输出阶段运动摘要与前八个平移成员，便于复核仲裁顺序。
 fn log_movement_plan(
     turn: u64,
     sim_log: &mut crate::session::SimulationDebugLog,

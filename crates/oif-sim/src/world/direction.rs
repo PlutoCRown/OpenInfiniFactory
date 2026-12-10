@@ -46,6 +46,15 @@ impl Facing {
         }
     }
 
+    /// 将世界法线还原为资源包的局部面，非单位轴不允许连接。
+    pub(crate) fn connects(self, faces: [bool; 6], normal: IVec3) -> bool {
+        let local = self.inverse_rotate_offset(normal);
+        FACE_NORMALS
+            .iter()
+            .position(|&n| n == local)
+            .is_some_and(|i| faces[i])
+    }
+
     pub fn inverse_rotate_offset(self, offset: IVec3) -> IVec3 {
         match self {
             Facing::North => offset,
@@ -55,3 +64,13 @@ impl Facing {
         }
     }
 }
+
+/// 材料连接面、信号邻居与渲染连接器统一使用正负 X、Y、Z 的顺序。
+pub const FACE_NORMALS: [IVec3; 6] = [
+    IVec3::X,
+    IVec3::NEG_X,
+    IVec3::Y,
+    IVec3::NEG_Y,
+    IVec3::Z,
+    IVec3::NEG_Z,
+];

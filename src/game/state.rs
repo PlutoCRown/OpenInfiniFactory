@@ -17,6 +17,17 @@ pub struct PlacementState {
     pub gesture_audio_cells: Option<usize>,
 }
 
+impl PlacementState {
+    /// 快捷栏切换到另一格时取消当前框选和编辑手势。
+    pub(crate) fn select_slot(&mut self, slot: usize) {
+        if self.selected != slot {
+            self.selection.clear();
+            self.edit_gesture = None;
+            self.selected = slot;
+        }
+    }
+}
+
 impl Default for PlacementState {
     fn default() -> Self {
         Self {
@@ -109,19 +120,20 @@ pub struct SelectionBounds {
 }
 
 impl SelectionBounds {
+    /// 将任意对角点归一为闭区间。
     pub fn from_corners(a: IVec3, b: IVec3) -> Self {
         Self {
-            min: IVec3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)),
-            max: IVec3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)),
+            min: a.min(b),
+            max: a.max(b),
         }
     }
 
+    /// 判断格子是否在选区内，包含边界。
     pub fn contains(self, pos: IVec3) -> bool {
-        (self.min.x..=self.max.x).contains(&pos.x)
-            && (self.min.y..=self.max.y).contains(&pos.y)
-            && (self.min.z..=self.max.z).contains(&pos.z)
+        pos.cmpge(self.min).all() && pos.cmple(self.max).all()
     }
 
+    /// 保持选区大小，平移两个角点。
     pub fn moved(self, offset: IVec3) -> Self {
         Self {
             min: self.min + offset,
@@ -129,27 +141,23 @@ impl SelectionBounds {
         }
     }
 
-    pub fn positions(self) -> Vec<IVec3> {
-        let mut positions = Vec::new();
-        for x in self.min.x..=self.max.x {
-            for y in self.min.y..=self.max.y {
-                for z in self.min.z..=self.max.z {
-                    positions.push(IVec3::new(x, y, z));
-                }
-            }
-        }
-        positions
+    /// 按 X、Y、Z 的原顺序遍历选区，预览无需分配所有格子。
+    pub fn positions(self) -> impl Iterator<Item = IVec3> {
+        let Self { min, max } = self;
+        (min.x..=max.x).flat_map(move |x| {
+            (min.y..=max.y).flat_map(move |y| (min.z..=max.z).map(move |z| IVec3::new(x, y, z)))
+        })
     }
 
-    pub fn from_positions(positions: &[IVec3]) -> Option<Self> {
-        let first = *positions.first()?;
-        let mut min = first;
-        let mut max = first;
-        for pos in positions.iter().copied().skip(1) {
-            min = IVec3::new(min.x.min(pos.x), min.y.min(pos.y), min.z.min(pos.z));
-            max = IVec3::new(max.x.max(pos.x), max.y.max(pos.y), max.z.max(pos.z));
-        }
-        Some(Self { min, max })
+    /// 从筛选后的格子直接得到最小包围盒。
+    pub fn from_positions(mut cells: impl Iterator<Item = IVec3>) -> Option<Self> {
+        let first = cells.next()?;
+        Some(
+            cells.fold(Self::from_corners(first, first), |bounds, p| Self {
+                min: bounds.min.min(p),
+                max: bounds.max.max(p),
+            }),
+        )
     }
 }
 
@@ -173,6 +181,7 @@ pub enum GameMode {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum UiPanelId {
     Settings,
+    SaveSettings,
     Generator,
     Goal,
     Stamper,
@@ -183,26 +192,9 @@ pub enum UiPanelId {
 }
 
 impl UiPanelId {
+    /// 普通设置与存档草稿共用一个面板层。
     pub fn is_settings(self) -> bool {
-        self == Self::Settings
-    }
-
-    pub fn is_closable(self) -> bool {
-        matches!(
-            self,
-            Self::Settings
-                | Self::Generator
-                | Self::Goal
-                | Self::Stamper
-                | Self::Roller
-                | Self::Converter
-                | Self::Teleport
-                | Self::Sign
-        )
-    }
-
-    pub fn is_blocking_gameplay(self) -> bool {
-        true
+        matches!(self, Self::Settings | Self::SaveSettings)
     }
 }
 

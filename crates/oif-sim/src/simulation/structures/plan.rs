@@ -1,5 +1,5 @@
 use super::{
-    BlockId, HashMap, HashSet, IVec3, MovementHistory, MovementMark, StructureId, StructureMove,
+    HashMap, HashSet, IVec3, MovementHistory, MovementMark, StructureId, StructureMove,
     StructureState, WorldBlocks,
 };
 
@@ -11,188 +11,98 @@ pub(in crate::simulation) fn merge_structure_movement_plan(
     structures: &StructureState,
     world: &WorldBlocks,
 ) -> Vec<StructureMove> {
-    let living_structures: HashSet<StructureId> = structures.structure_ids().collect();
-    let living_blocks: HashSet<BlockId> = world.blocks.values().map(|block| block.id).collect();
-    history.prune_missing(&living_structures, &living_blocks);
+    history.prune_missing(structures, world);
     planned_moves.extend(device_moves);
-    // 抬升标签本身表达「压住重力」：重叠格子上的重力标签直接丢掉
-    let lift_positions: HashSet<IVec3> = planned_moves
-        .iter()
-        .filter_map(|movement| match movement {
-            StructureMove::Translate {
-                mark: MovementMark::Vertical,
-                source: Some(_),
-                structure,
-                ..
-            } => Some(structure.iter().copied()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    if !lift_positions.is_empty() {
-        planned_moves.retain(|movement| {
-            !matches!(
-                movement,
-                StructureMove::Translate {
-                    mark: MovementMark::Vertical,
-                    source: None,
-                    structure,
-                    ..
-                } if structure.iter().any(|pos| lift_positions.contains(pos))
-            )
-        });
-    }
-    // 活塞自身结构仍先尝试形变，独立下落物体先登记运动，不能再被活塞卷入。
-    let active_pusher_structures: HashSet<StructureId> = planned_moves
-        .iter()
-        .filter_map(|movement| match movement {
-            StructureMove::Translate {
-                actors,
-                mark: MovementMark::Push,
-                ..
-            } => Some(actors.iter()),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|actor| structures.id_at(actor.pos))
-        .collect();
-    planned_moves.sort_by_key(|movement| {
-        movement_priority_key(movement, history, &active_pusher_structures)
-    });
-    // 同结构同位移的 Push 合并推杆，粘头也能同回合同步推
-    let mut out = Vec::new();
-    let mut push_index: HashMap<(StructureId, IVec3), usize> = HashMap::new();
-    for movement in planned_moves {
-        match movement {
-            StructureMove::Translate {
-                structure_id,
-                structure,
-                offset,
-                actors,
-                mark: MovementMark::Push,
-                source,
-                source_pos,
-            } => {
-                let key = (structure_id, offset);
-                if let Some(&i) = push_index.get(&key) {
-                    if let StructureMove::Translate {
-                        structure: existing,
-                        actors: existing_actors,
-                        ..
-                    } = &mut out[i]
-                    {
-                        existing.extend(structure);
-                        existing_actors.extend(actors);
-                    }
-                } else {
-                    push_index.insert(key, out.len());
-                    out.push(StructureMove::Translate {
-                        structure_id,
-                        structure,
-                        offset,
-                        actors,
-                        mark: MovementMark::Push,
-                        source,
-                        source_pos,
-                    });
+    // 一次遍历收集抬升范围和活塞自身所属结构，再去掉被抬升压制的重力。
+    let mut lifted = HashSet::new();
+    let mut active = HashSet::new();
+    for movement in &planned_moves {
+        if let StructureMove::Translate {
+            mark,
+            actors,
+            structure,
+            source,
+            ..
+        } = movement
+        {
+            match mark {
+                MovementMark::Vertical if source.is_some() => {
+                    lifted.extend(structure.iter().copied())
                 }
+                MovementMark::Push => {
+                    active.extend(actors.iter().filter_map(|a| structures.id_at(a.pos)))
+                }
+                _ => {}
             }
-            other => out.push(other),
         }
+    }
+    planned_moves.retain(|m| match m {
+        StructureMove::Translate {
+            mark: MovementMark::Vertical,
+            structure,
+            source: None,
+            ..
+        } => structure.is_disjoint(&lifted),
+        _ => true,
+    });
+    planned_moves.sort_by_key(|m| priority(m, history, &active));
+
+    // 相同结构和方向的推杆动作只合并成员和演员，保留第一条的来源。
+    let mut out = Vec::new();
+    let mut pushes = HashMap::new();
+    for mut movement in planned_moves {
+        if let StructureMove::Translate {
+            structure_id,
+            offset,
+            mark: MovementMark::Push,
+            structure,
+            actors,
+            ..
+        } = &mut movement
+        {
+            let index = *pushes.entry((*structure_id, *offset)).or_insert(out.len());
+            if let Some(StructureMove::Translate {
+                structure: previous,
+                actors: group,
+                ..
+            }) = out.get_mut(index)
+            {
+                previous.extend(structure.drain());
+                group.append(actors);
+                continue;
+            }
+        }
+        out.push(movement);
     }
     out
 }
 
-/// 计算运动种类、历史次数和传送带位置的稳定裁决顺序
-fn movement_priority_key(
+/// 保持原先重力、伸缩、抬升、旋转和传送带的稳定裁决顺序。
+fn priority(
     movement: &StructureMove,
     history: &MovementHistory,
-    active_pusher_structures: &HashSet<StructureId>,
-) -> (u8, u32, ConveyorSourcePriority) {
-    // 独立下落优先，其余维持活塞、抬升、活塞自身下落、旋转、传送带的顺序。
-    (
-        movement_kind_priority(movement, active_pusher_structures),
-        history.count(movement),
-        conveyor_source_priority(movement),
-    )
-}
-
-/// 独立下落物体先占用格子；活塞自身的重力仍作为形变失败后的回退。
-fn movement_kind_priority(
-    movement: &StructureMove,
-    active_pusher_structures: &HashSet<StructureId>,
-) -> u8 {
-    match movement {
-        StructureMove::Translate {
-            mark: MovementMark::Vertical,
-            source: None,
-            structure_id,
-            ..
-        } if !active_pusher_structures.contains(structure_id) => 0,
-        StructureMove::Translate {
-            mark: MovementMark::Push,
-            ..
-        } => 1,
-        StructureMove::Translate {
-            mark: MovementMark::Vertical,
-            source: Some(_),
-            ..
-        } => 2,
-        StructureMove::Translate {
-            mark: MovementMark::Vertical,
-            source: None,
-            ..
-        } => 3,
+    active: &HashSet<StructureId>,
+) -> (u8, u32, [i32; 6]) {
+    let mut tie = [0; 6];
+    let rank = match movement {
         StructureMove::Rotate { .. } => 4,
         StructureMove::Translate {
-            mark: MovementMark::Conveyor,
+            mark,
+            source,
+            structure_id,
+            source_pos,
             ..
-        } => 5,
-    }
-}
-
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-struct ConveyorSourcePriority {
-    positive_x: i32,
-    negative_x: i32,
-    positive_y: i32,
-    negative_y: i32,
-    positive_z: i32,
-    negative_z: i32,
-}
-
-fn conveyor_source_priority(movement: &StructureMove) -> ConveyorSourcePriority {
-    let Some(source) = movement.source_pos() else {
-        return ConveyorSourcePriority::neutral();
+        } => match mark {
+            MovementMark::Vertical if source.is_some() => 2,
+            MovementMark::Vertical if active.contains(structure_id) => 3,
+            MovementMark::Vertical => 0,
+            MovementMark::Push => 1,
+            MovementMark::Conveyor => {
+                let IVec3 { x, y, z } = source_pos.unwrap_or_default();
+                tie = [-x, x, -y, y, -z, z];
+                5
+            }
+        },
     };
-    if !matches!(
-        movement,
-        StructureMove::Translate {
-            mark: MovementMark::Conveyor,
-            ..
-        }
-    ) {
-        return ConveyorSourcePriority::neutral();
-    }
-    ConveyorSourcePriority {
-        positive_x: -source.x,
-        negative_x: source.x,
-        positive_y: -source.y,
-        negative_y: source.y,
-        positive_z: -source.z,
-        negative_z: source.z,
-    }
-}
-
-impl ConveyorSourcePriority {
-    fn neutral() -> Self {
-        Self {
-            positive_x: 0,
-            negative_x: 0,
-            positive_y: 0,
-            negative_y: 0,
-            positive_z: 0,
-            negative_z: 0,
-        }
-    }
+    (rank, history.count(movement), tie)
 }

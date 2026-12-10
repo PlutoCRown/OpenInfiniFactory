@@ -20,6 +20,7 @@ pub fn reset_simulation_presentation(presentation: &mut SimulationPresentationSt
 pub struct SimulationBridgePlugin;
 
 impl bevy::prelude::Plugin for SimulationBridgePlugin {
+    /// 注册权威状态、控制、回合与表现阶段。
     fn build(&self, app: &mut bevy::prelude::App) {
         use crate::game::schedule::GameSet;
         use crate::game::simulation;
@@ -36,33 +37,23 @@ impl bevy::prelude::Plugin for SimulationBridgePlugin {
             .insert_resource(simulation::structure_state::StructureState::default())
             .insert_resource(simulation::movement::PusherState::default())
             .insert_resource(simulation::structures::MovementHistory::default())
-            .insert_resource(crate::sim_bridge::SimulationPresentationState::default())
-            .add_message::<crate::sim_bridge::TurnCommitted>()
+            .insert_resource(SimulationPresentationState::default())
+            .add_message::<TurnCommitted>()
             .add_systems(
                 Update,
-                simulation_controls.in_set(GameSet::SimulationControls),
-            )
-            .add_systems(
-                Update,
-                sync_generator_config_material_preview
-                    .in_set(GameSet::SimulationControls)
-                    .after(simulation_controls),
-            )
-            .add_systems(
-                Update,
-                crate::sim_bridge::advance_simulation.in_set(GameSet::Simulation),
-            )
-            .add_systems(
-                Update,
-                (crate::sim_bridge::present_simulation_turns, ApplyDeferred)
-                    .chain()
-                    .in_set(GameSet::Presentation),
-            )
-            .add_systems(
-                Update,
-                crate::sim_bridge::refresh_pending_generated_previews
-                    .after(crate::sim_bridge::present_simulation_turns)
-                    .in_set(GameSet::Presentation),
+                (
+                    (simulation_controls, sync_generator_config_material_preview)
+                        .chain()
+                        .in_set(GameSet::SimulationControls),
+                    advance_simulation.in_set(GameSet::Simulation),
+                    (
+                        present_simulation_turns,
+                        ApplyDeferred,
+                        refresh_pending_generated_previews,
+                    )
+                        .chain()
+                        .in_set(GameSet::Presentation),
+                ),
             );
     }
 }

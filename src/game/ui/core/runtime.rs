@@ -15,7 +15,6 @@ pub enum StartMenuPage {
 pub enum UiOverlay {
     Inventory,
     Pause,
-    Tutorial,
 }
 
 /// 覆盖层关闭结果；功能插件各自处理关闭后的业务。
@@ -31,20 +30,12 @@ pub enum UiModal {
     TextPrompt,
 }
 
-/// 面板打开时携带的业务上下文。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UiPanelContext {
-    SettingsFromStartMenu,
-    SettingsFromPause,
-    SaveSettingsFromPause,
-    Block { pos: IVec3 },
-}
-
 /// 导航栈中的面板会话。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UiPanelSession {
-    pub panel: UiPanelId,
-    pub context: UiPanelContext,
+struct UiPanelSession {
+    panel: UiPanelId,
+    block: Option<IVec3>,
+    entity: Entity,
 }
 
 /// 教程面板当前展示到的位置。
@@ -60,34 +51,22 @@ pub struct UiMountState {
     pub main_menu: Option<Entity>,
     pub save_list: Option<Entity>,
     pub session_busy: Option<Entity>,
-    pub inventory: Option<Entity>,
     pub pause: Option<Entity>,
-    pub tutorial: Option<Entity>,
+    /// 教程的全屏遮罩和可拖动面板。
+    pub tutorial: Option<(Entity, Entity)>,
 }
 
 /// UI 唯一权威导航状态；实体挂载只是它的渲染结果。
 #[derive(Resource, Debug, Default)]
 pub struct UiNavigation {
     start_menu: StartMenuPage,
-    overlays: Vec<UiOverlay>,
+    overlay: Option<UiOverlay>,
     panels: Vec<UiPanelSession>,
     modal: Option<UiModal>,
     tutorial: Option<TutorialSession>,
 }
 
 impl UiNavigation {
-    pub fn reset_for_playing(&mut self) {
-        self.overlays.clear();
-        self.panels.clear();
-        self.modal = None;
-        self.tutorial = None;
-        self.start_menu = StartMenuPage::Main;
-    }
-
-    pub fn reset_for_start_menu(&mut self) {
-        self.reset_for_playing();
-    }
-
     pub fn start_menu(&self) -> StartMenuPage {
         self.start_menu
     }
@@ -97,16 +76,15 @@ impl UiNavigation {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.overlays.contains(&UiOverlay::Pause)
+        self.overlay == Some(UiOverlay::Pause)
     }
 
     pub fn is_inventory_open(&self) -> bool {
-        self.overlays.contains(&UiOverlay::Inventory)
+        self.overlay == Some(UiOverlay::Inventory)
     }
 
     pub fn open_pause(&mut self) {
-        self.close_inventory();
-        self.push_overlay(UiOverlay::Pause);
+        self.overlay = Some(UiOverlay::Pause);
     }
 
     pub fn close_pause(&mut self) {
@@ -124,8 +102,7 @@ impl UiNavigation {
     }
 
     pub fn open_inventory(&mut self) {
-        self.close_pause();
-        self.push_overlay(UiOverlay::Inventory);
+        self.overlay = Some(UiOverlay::Inventory);
     }
 
     pub fn close_inventory(&mut self) {
@@ -133,60 +110,68 @@ impl UiNavigation {
     }
 
     pub fn active_play(&self) -> bool {
-        self.overlays.is_empty() && self.panels.is_empty() && self.modal.is_none()
+        self.overlay.is_none()
+            && self.tutorial.is_none()
+            && self.panels.is_empty()
+            && self.modal.is_none()
     }
 
-    pub fn open(&mut self, panel: UiPanelId, context: UiPanelContext) {
-        self.panels.retain(|session| session.panel != panel);
-        self.panels.push(UiPanelSession { panel, context });
+    /// 每类面板只保留最上层的实例，同时替换导航和挂载实体。
+    pub(crate) fn mount_panel(
+        &mut self,
+        commands: &mut Commands,
+        root: Option<Entity>,
+        panel: UiPanelId,
+        block: Option<IVec3>,
+        build: impl FnOnce(&mut ChildSpawnerCommands),
+    ) {
+        let Some(root) = root else { return };
+        if let Some(index) = self
+            .panels
+            .iter()
+            .position(|s| s.panel.is_settings() == panel.is_settings())
+        {
+            self.remove_panel(commands, index);
+        }
+        let entity = super::host::mount_view(commands, root, build);
+        self.panels.push(UiPanelSession {
+            panel,
+            block,
+            entity,
+        });
     }
 
-    pub fn open_block(&mut self, panel: UiPanelId, pos: IVec3) {
-        self.panels.retain(|session| session.panel.is_settings());
-        self.open(panel, UiPanelContext::Block { pos });
+    /// 销毁指定层面板和它的全部浮层。
+    fn remove_panel(&mut self, commands: &mut Commands, index: usize) {
+        commands
+            .entity(self.panels.remove(index).entity)
+            .try_despawn();
     }
 
-    pub fn close_panel(&mut self, panel: UiPanelId) {
-        self.panels.retain(|session| session.panel != panel);
-    }
-
-    pub fn close_all_panels(&mut self) {
-        self.panels.clear();
-    }
-
-    pub fn active(&self) -> Option<UiPanelSession> {
-        self.panels.last().copied()
+    /// 关闭当前顶层面板。
+    pub(crate) fn close_panel(&mut self, commands: &mut Commands) {
+        if let Some(index) = self.top_modal_layer() {
+            self.remove_panel(commands, index);
+        }
     }
 
     pub fn active_panel(&self) -> Option<UiPanelId> {
-        self.active().map(|session| session.panel)
+        self.panels.last().map(|session| session.panel)
     }
 
+    /// 普通设置可以从主菜单或暂停页打开。
     pub fn is_settings_open(&self) -> bool {
-        self.active().is_some_and(|session| {
-            session.panel.is_settings()
-                && matches!(
-                    session.context,
-                    UiPanelContext::SettingsFromStartMenu | UiPanelContext::SettingsFromPause
-                )
-        })
+        self.active_panel() == Some(UiPanelId::Settings)
     }
 
+    /// 存档草稿独立绑定自己的设置页。
     pub fn is_save_settings_open(&self) -> bool {
-        self.active().is_some_and(|session| {
-            session.panel.is_settings() && session.context == UiPanelContext::SaveSettingsFromPause
-        })
+        self.active_panel() == Some(UiPanelId::SaveSettings)
     }
 
-    pub fn blocks_gameplay(&self) -> bool {
-        !self.active_play()
-    }
-
+    /// 只有方块面板绑定世界坐标。
     pub fn active_block_pos(&self) -> Option<IVec3> {
-        match self.active()?.context {
-            UiPanelContext::Block { pos } => Some(pos),
-            _ => None,
-        }
+        self.panels.last()?.block
     }
 
     pub fn panel_layer(&self, panel: UiPanelId) -> Option<usize> {
@@ -196,9 +181,12 @@ impl UiNavigation {
     }
 
     pub fn top_modal_layer(&self) -> Option<usize> {
-        self.panels
-            .iter()
-            .rposition(|session| session.panel.is_blocking_gameplay())
+        self.panels.len().checked_sub(1)
+    }
+
+    /// 命名时把快捷键交由文本编辑器处理。
+    pub fn prompt_open(&self) -> bool {
+        self.modal == Some(UiModal::TextPrompt)
     }
 
     pub fn modal(&self) -> Option<UiModal> {
@@ -218,13 +206,11 @@ impl UiNavigation {
     }
 
     pub fn open_tutorial(&mut self, tutorial: impl Into<String>) {
-        self.close_inventory();
-        self.close_pause();
+        self.overlay = None;
         self.tutorial = Some(TutorialSession {
             tutorial: tutorial.into(),
             step: 0,
         });
-        self.push_overlay(UiOverlay::Tutorial);
     }
 
     pub fn set_tutorial_step(&mut self, step: usize) {
@@ -235,19 +221,12 @@ impl UiNavigation {
 
     pub fn close_tutorial(&mut self) {
         self.tutorial = None;
-        self.close_overlay(UiOverlay::Tutorial);
     }
 
-    fn push_overlay(&mut self, overlay: UiOverlay) {
-        self.overlays.retain(|current| *current != overlay);
-        self.overlays.push(overlay);
-    }
-
+    /// 仅关闭当前可见的背包或暂停层，教程单独维护进度。
     fn close_overlay(&mut self, overlay: UiOverlay) {
-        self.overlays.retain(|current| *current != overlay);
+        if self.overlay == Some(overlay) {
+            self.overlay = None;
+        }
     }
 }
-
-/// 把面板实体关联到唯一导航状态中的面板类型。
-#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UiPanelBinding(pub UiPanelId);

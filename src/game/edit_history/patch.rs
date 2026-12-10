@@ -1,394 +1,241 @@
-use std::collections::{HashMap, HashSet};
+//! 按实际编辑范围记录两层格子、配置、焊缝和线面板。
 
-use bevy::prelude::*;
-
-use crate::game::blocks::{BlockData, BlockId};
-use crate::game::world::direction::Facing;
+use crate::game::blocks::BlockData;
 use crate::game::world::grid::{BlockSettings, MaterialFace, MaterialWeld, WorldBlocks};
+use bevy::prelude::*;
+use std::collections::HashSet;
 
-/// 方块所在层：工厂/材料或系统层
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BlockLayer {
-    Factory,
-    System,
+/// 面板邻接和宿主附着都只涉及六个相邻格。
+fn neighbors(pos: IVec3) -> impl Iterator<Item = IVec3> {
+    [IVec3::X, IVec3::Y, IVec3::Z]
+        .into_iter()
+        .flat_map(move |axis| [pos + axis, pos - axis])
 }
 
-/// 单格编辑前后快照
+/// 同格可能同时有材料与系统方块，两个层分别比较和恢复。
 #[derive(Clone, Debug, PartialEq)]
-pub struct CellSnapshot {
-    pub block: BlockData,
-    pub layer: BlockLayer,
-    pub settings: Option<BlockSettings>,
+struct Cell {
+    pos: IVec3,
+    layers: [Option<BlockData>; 2],
+    settings: Option<BlockSettings>,
 }
 
-/// 单格前后差异
-#[derive(Clone, Debug, PartialEq)]
-pub struct CellDelta {
-    pub pos: IVec3,
-    pub before: Option<CellSnapshot>,
-    pub after: Option<CellSnapshot>,
-}
-
-/// 系统方块设置前后差异
-#[derive(Clone, Debug, PartialEq)]
-pub struct SettingsDelta {
-    pub pos: IVec3,
-    pub before: Option<BlockSettings>,
-    pub after: Option<BlockSettings>,
-}
-
-/// 电线面灯面板前后差异
-#[derive(Clone, Debug, PartialEq)]
-pub struct FacePanelDelta {
-    /// 电线所在格（用于编辑刷新）
-    pub pos: IVec3,
-    pub face: MaterialFace,
-    pub before: bool,
-    pub after: bool,
-}
-
-/// 可正向/反向应用的世界补丁
+/// 仅保留涉及当前编辑区域的关联数据。
 #[derive(Clone, Debug, Default, PartialEq)]
+struct Snapshot {
+    cells: Vec<Cell>,
+    welds: HashSet<MaterialWeld>,
+    panels: HashSet<MaterialFace>,
+}
+
+impl Snapshot {
+    /// 从已经去重的格子直接收集实例 ID，避免遍历整张地图建立反向索引。
+    fn capture(world: &WorldBlocks, positions: &[IVec3]) -> Self {
+        let mut ids = HashSet::new();
+        let mut snapshot = Self::default();
+        snapshot.cells.reserve(positions.len());
+        for &pos in positions {
+            let block = world.blocks().get(&pos).copied();
+            if let Some(b) = block.filter(|b| !b.id.is_none()) {
+                ids.insert(b.id);
+            }
+            snapshot.cells.push(Cell {
+                pos,
+                layers: [block, world.system_blocks().get(&pos).copied()],
+                settings: world.block_settings().get(&pos).cloned(),
+            });
+        }
+        if !ids.is_empty() {
+            snapshot.welds.extend(
+                world
+                    .material_welds()
+                    .iter()
+                    .filter(|w| ids.contains(&w.a) || ids.contains(&w.b)),
+            );
+            snapshot.panels.extend(
+                world
+                    .wire_face_panels()
+                    .iter()
+                    .filter(|f| ids.contains(&f.block)),
+            );
+        }
+        snapshot
+    }
+}
+
+/// 正向、反向操作共用同一组编辑前后快照。
+#[derive(Clone, Debug, Default)]
 pub struct WorldPatch {
-    pub cells: Vec<CellDelta>,
-    pub welds_add: Vec<MaterialWeld>,
-    pub welds_remove: Vec<MaterialWeld>,
-    pub face_panels: Vec<FacePanelDelta>,
-    pub settings: Vec<SettingsDelta>,
+    before: Snapshot,
+    after: Snapshot,
 }
 
 impl WorldPatch {
-    pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
-            && self.welds_add.is_empty()
-            && self.welds_remove.is_empty()
-            && self.face_panels.is_empty()
-            && self.settings.is_empty()
-    }
-
-    pub fn affected_positions(&self) -> HashSet<IVec3> {
-        let mut positions = HashSet::new();
-        for delta in &self.cells {
-            positions.insert(delta.pos);
-        }
-        for delta in &self.settings {
-            positions.insert(delta.pos);
-        }
-        for delta in &self.face_panels {
-            positions.insert(delta.pos);
-            for offset in [
-                IVec3::X,
-                IVec3::NEG_X,
-                IVec3::Y,
-                IVec3::NEG_Y,
-                IVec3::Z,
-                IVec3::NEG_Z,
-            ] {
-                positions.insert(delta.pos + offset);
+    /// 先确定受影响的格子，再执行一次修改并采集结果。
+    pub(super) fn edit(
+        world: &mut WorldBlocks,
+        positions: impl IntoIterator<Item = IVec3>,
+        mutate: impl FnOnce(&mut WorldBlocks),
+    ) -> Self {
+        let mut seen = HashSet::new();
+        let mut positions: Vec<_> = positions.into_iter().filter(|p| seen.insert(*p)).collect();
+        // 删除宿主会连带删除子方块，传送门删除也会清空另一端的配对。
+        for i in 0..positions.len() {
+            let pos = positions[i];
+            if let Some(partner) = world.teleport_partner(pos).filter(|p| seen.insert(*p)) {
+                positions.push(partner);
+            }
+            let links = world.factory_attachments();
+            if !links.is_empty()
+                && let Some(host) = world.blocks().get(&pos)
+            {
+                positions.extend(neighbors(pos).filter(|child| {
+                    world
+                        .blocks()
+                        .get(child)
+                        .and_then(|b| links.get(&b.id))
+                        .is_some_and(|link| link.parent == host.id)
+                        && seen.insert(*child)
+                }));
             }
         }
-        positions
+        let before = Snapshot::capture(world, &positions);
+        mutate(world);
+        let after = Snapshot::capture(world, &positions);
+        Self { before, after }
     }
 
-    pub fn touches_goal_or_generator(&self) -> bool {
-        self.cells.iter().any(|delta| {
-            delta
-                .before
-                .as_ref()
-                .is_some_and(|snap| snap.block.kind.shows_material_preview())
-                || delta
-                    .after
-                    .as_ref()
-                    .is_some_and(|snap| snap.block.kind.shows_material_preview())
-        }) || self.settings.iter().any(|delta| {
-            matches!(
-                (&delta.before, &delta.after),
-                (Some(BlockSettings::Generator(_)), _)
-                    | (_, Some(BlockSettings::Generator(_)))
-                    | (Some(BlockSettings::Goal(_)), _)
-                    | (_, Some(BlockSettings::Goal(_)))
-            )
-        })
-    }
-
-    pub fn apply_forward(&self, world: &mut WorldBlocks) {
-        self.apply(world, true);
-    }
-
-    pub fn apply_inverse(&self, world: &mut WorldBlocks) {
-        self.apply(world, false);
-    }
-
-    fn apply(&self, world: &mut WorldBlocks, forward: bool) {
-        for delta in &self.settings {
-            let value = if forward {
-                delta.after.clone()
-            } else {
-                delta.before.clone()
-            };
-            world.restore_block_settings(delta.pos, value);
+    /// 配置编辑只记录实际变化的端点，不拷贝无关的场景和连接信息。
+    pub(super) fn settings(
+        world: &WorldBlocks,
+        previous: impl IntoIterator<Item = (IVec3, Option<BlockSettings>)>,
+    ) -> Self {
+        let mut patch = Self::default();
+        for (pos, settings) in previous {
+            let next = world.block_settings().get(&pos);
+            if settings.as_ref() != next {
+                let cell = |settings| Cell {
+                    pos,
+                    layers: [None; 2],
+                    settings,
+                };
+                patch.before.cells.push(cell(settings));
+                patch.after.cells.push(cell(next.cloned()));
+            }
         }
+        patch
+    }
 
-        for delta in &self.cells {
-            let snapshot = if forward {
-                delta.after.clone()
-            } else {
-                delta.before.clone()
-            };
-            let layer = snapshot
-                .as_ref()
-                .or(if forward {
-                    delta.before.as_ref()
-                } else {
-                    delta.after.as_ref()
-                })
-                .map(|snapshot| snapshot.layer)
-                .expect("cell delta must identify its edited layer");
-            apply_cell_snapshot(world, delta.pos, layer, snapshot);
+    /// 选区本身也可撤销，此时没有世界差异。
+    pub fn is_empty(&self) -> bool {
+        self.before == self.after
+    }
+
+    /// 连续旋转同一格时沿用第一次操作的原始状态。
+    pub(super) fn merge_rotation(&mut self, next: Self) {
+        self.after = next.after;
+    }
+
+    /// 获取实际刷新范围，面板变化也影响毗邻方块。
+    pub(super) fn affected_positions(&self) -> HashSet<IVec3> {
+        let mut changed: HashSet<_> = self.before.cells.iter().map(|c| c.pos).collect();
+        let wires: HashSet<_> = self
+            .before
+            .panels
+            .symmetric_difference(&self.after.panels)
+            .map(|f| f.block)
+            .collect();
+        if !wires.is_empty() {
+            for cell in self.before.cells.iter().chain(&self.after.cells) {
+                if cell.layers[0].is_some_and(|b| wires.contains(&b.id)) {
+                    changed.extend(neighbors(cell.pos));
+                }
+            }
         }
+        changed
+    }
 
-        let (add, remove) = if forward {
-            (&self.welds_add, &self.welds_remove)
+    /// 只有方块实例或朝向变化才需要重新推断告示宿主。
+    fn layers_changed(&self) -> bool {
+        self.before
+            .cells
+            .iter()
+            .zip(&self.after.cells)
+            .any(|(a, b)| a.layers != b.layers)
+    }
+
+    /// 验收器与生成器的方块和设置变化都可能影响验收结构。
+    fn touches_goal_or_generator(&self) -> bool {
+        self.before
+            .cells
+            .iter()
+            .chain(&self.after.cells)
+            .any(|cell| {
+                cell.layers
+                    .iter()
+                    .flatten()
+                    .any(|block| block.kind.shows_material_preview())
+                    || matches!(
+                        cell.settings,
+                        Some(BlockSettings::Goal(_) | BlockSettings::Generator(_))
+                    )
+            })
+    }
+
+    /// 方块变化以及验收器和生成器的设置变化都要求重建派生标记。
+    pub(super) fn refresh_markers(&self) -> bool {
+        self.layers_changed() || self.touches_goal_or_generator()
+    }
+
+    /// 先清空被替换的实例，再安装新实例，避免重叠选区移位时误删刚恢复的块。
+    pub(super) fn apply(&self, world: &mut WorldBlocks, forward: bool) {
+        let (from, to) = if forward {
+            (&self.before, &self.after)
         } else {
-            (&self.welds_remove, &self.welds_add)
+            (&self.after, &self.before)
         };
-        world.apply_material_weld_changes(add.iter().copied(), remove.iter().copied());
-
-        for delta in &self.face_panels {
-            let present = if forward { delta.after } else { delta.before };
-            world.set_wire_face_panel(delta.face, present);
+        for (old, new) in from.cells.iter().zip(&to.cells) {
+            for layer in [0, 1] {
+                if let Some(b) = old.layers[layer]
+                    && !new.layers[layer].is_some_and(|next| next.id == b.id)
+                {
+                    world.restore_cell(old.pos, layer == 1, None, None);
+                }
+            }
         }
-
+        for cell in &to.cells {
+            for block in cell.layers.into_iter().flatten() {
+                let layer = if block.kind.is_system_layer() {
+                    world.system_blocks()
+                } else {
+                    world.blocks()
+                };
+                if layer.get(&cell.pos) != Some(&block) {
+                    world.insert(cell.pos, block);
+                }
+            }
+        }
+        for cell in &to.cells {
+            if world.block_settings().get(&cell.pos) != cell.settings.as_ref() {
+                world.restore_block_settings(cell.pos, cell.settings.clone());
+            }
+        }
+        // 恢复方块时可能移除了未改变的焊缝与灯面，目标快照须完整回放。
+        world.apply_material_weld_changes(
+            to.welds.iter().copied(),
+            from.welds.difference(&to.welds).copied(),
+        );
+        for &face in from.panels.difference(&to.panels) {
+            world.set_wire_face_panel(face, false);
+        }
+        for &face in &to.panels {
+            world.set_wire_face_panel(face, true);
+        }
         if self.touches_goal_or_generator() {
             world.resync_acceptor_structures();
         }
-        if !self.cells.is_empty() {
+        if self.layers_changed() {
             world.rebuild_factory_attachments();
         }
-    }
-}
-
-/// 读取单格当前快照
-pub fn capture_cell(world: &WorldBlocks, pos: IVec3) -> Option<CellSnapshot> {
-    if let Some(&block) = world.system_blocks().get(&pos) {
-        return Some(CellSnapshot {
-            block,
-            layer: BlockLayer::System,
-            settings: world.block_settings().get(&pos).cloned(),
-        });
-    }
-    world.blocks().get(&pos).copied().map(|block| CellSnapshot {
-        block,
-        layer: BlockLayer::Factory,
-        settings: world.block_settings().get(&pos).cloned(),
-    })
-}
-
-/// 从补丁涉及的方块实例收集焊缝
-pub fn capture_welds_for_ids(world: &WorldBlocks, ids: &HashSet<BlockId>) -> Vec<MaterialWeld> {
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    world
-        .material_welds()
-        .iter()
-        .filter(|weld| ids.contains(&weld.a) || ids.contains(&weld.b))
-        .copied()
-        .collect()
-}
-
-/// 从补丁涉及的方块实例收集灯面板（含电线坐标）
-pub fn capture_face_panels_for_ids(
-    world: &WorldBlocks,
-    ids: &HashSet<BlockId>,
-) -> HashMap<MaterialFace, IVec3> {
-    if ids.is_empty() {
-        return HashMap::new();
-    }
-    let id_to_pos: HashMap<BlockId, IVec3> = world
-        .blocks()
-        .iter()
-        .map(|(pos, block)| (block.id, *pos))
-        .collect();
-    world
-        .wire_face_panels()
-        .iter()
-        .filter_map(|face| {
-            ids.contains(&face.block)
-                .then(|| id_to_pos.get(&face.block).map(|pos| (*face, *pos)))
-                .flatten()
-        })
-        .collect()
-}
-
-pub fn face_panel_diff(
-    before: &HashMap<MaterialFace, IVec3>,
-    after: &HashMap<MaterialFace, IVec3>,
-) -> Vec<FacePanelDelta> {
-    let mut deltas = Vec::new();
-    for (face, pos) in before {
-        if !after.contains_key(face) {
-            deltas.push(FacePanelDelta {
-                pos: *pos,
-                face: *face,
-                before: true,
-                after: false,
-            });
-        }
-    }
-    for (face, pos) in after {
-        if !before.contains_key(face) {
-            deltas.push(FacePanelDelta {
-                pos: *pos,
-                face: *face,
-                before: false,
-                after: true,
-            });
-        }
-    }
-    deltas
-}
-
-pub fn weld_diff(
-    before: &[MaterialWeld],
-    after: &[MaterialWeld],
-) -> (Vec<MaterialWeld>, Vec<MaterialWeld>) {
-    let before_set: HashSet<_> = before.iter().copied().collect();
-    let after_set: HashSet<_> = after.iter().copied().collect();
-    let add = after
-        .iter()
-        .filter(|weld| !before_set.contains(weld))
-        .copied()
-        .collect();
-    let remove = before
-        .iter()
-        .filter(|weld| !after_set.contains(weld))
-        .copied()
-        .collect();
-    (add, remove)
-}
-
-pub fn block_ids_from_snapshots(
-    snapshots: impl Iterator<Item = Option<CellSnapshot>>,
-) -> HashSet<BlockId> {
-    snapshots
-        .flatten()
-        .map(|snap| snap.block.id)
-        .filter(|id| !id.is_none())
-        .collect()
-}
-
-pub fn build_cell_patch(
-    world: &mut WorldBlocks,
-    positions: &[IVec3],
-    mutate: impl FnOnce(&mut WorldBlocks),
-) -> WorldPatch {
-    let before_cells: HashMap<IVec3, Option<CellSnapshot>> = positions
-        .iter()
-        .map(|pos| (*pos, capture_cell(world, *pos)))
-        .collect();
-    let before_ids = block_ids_from_snapshots(before_cells.values().cloned());
-    let welds_before = capture_welds_for_ids(world, &before_ids);
-    let panels_before = capture_face_panels_for_ids(world, &before_ids);
-
-    mutate(world);
-
-    let mut cells = Vec::with_capacity(positions.len());
-    let mut after_ids = HashSet::new();
-    for pos in positions {
-        let after = capture_cell(world, *pos);
-        if let Some(ref snap) = after {
-            if !snap.block.id.is_none() {
-                after_ids.insert(snap.block.id);
-            }
-        }
-        cells.push(CellDelta {
-            pos: *pos,
-            before: before_cells[pos].clone(),
-            after,
-        });
-    }
-    after_ids.extend(before_ids);
-    let welds_after = capture_welds_for_ids(world, &after_ids);
-    let (welds_add, welds_remove) = weld_diff(&welds_before, &welds_after);
-    let panels_after = capture_face_panels_for_ids(world, &after_ids);
-    let face_panels = face_panel_diff(&panels_before, &panels_after);
-
-    WorldPatch {
-        cells,
-        welds_add,
-        welds_remove,
-        face_panels,
-        settings: Vec::new(),
-    }
-}
-
-pub fn build_relocate_patch(world: &WorldBlocks, moves: &[(IVec3, IVec3)]) -> WorldPatch {
-    let mut cells = Vec::new();
-    for (from, to) in moves {
-        let Some(before) = capture_cell(world, *from) else {
-            continue;
-        };
-        cells.push(CellDelta {
-            pos: *from,
-            before: Some(before.clone()),
-            after: None,
-        });
-        cells.push(CellDelta {
-            pos: *to,
-            before: capture_cell(world, *to),
-            after: Some(before),
-        });
-    }
-    WorldPatch {
-        cells,
-        ..Default::default()
-    }
-}
-
-pub fn build_rotation_patch(
-    pos: IVec3,
-    original: CellSnapshot,
-    current_facing: Facing,
-) -> Option<WorldPatch> {
-    if original.block.facing == current_facing {
-        return None;
-    }
-    let mut after_block = original.block;
-    after_block.facing = current_facing;
-    let after = CellSnapshot {
-        block: after_block,
-        layer: original.layer,
-        settings: original.settings.clone(),
-    };
-    Some(WorldPatch {
-        cells: vec![CellDelta {
-            pos,
-            before: Some(original),
-            after: Some(after),
-        }],
-        ..Default::default()
-    })
-}
-
-fn apply_cell_snapshot(
-    world: &mut WorldBlocks,
-    pos: IVec3,
-    layer: BlockLayer,
-    snapshot: Option<CellSnapshot>,
-) {
-    if let Some(snapshot) = snapshot {
-        debug_assert_eq!(
-            snapshot.layer == BlockLayer::System,
-            snapshot.block.kind.is_system_layer()
-        );
-        world.restore_cell(
-            pos,
-            layer == BlockLayer::System,
-            Some(snapshot.block),
-            snapshot.settings,
-        );
-    } else {
-        world.restore_cell(pos, layer == BlockLayer::System, None, None);
     }
 }

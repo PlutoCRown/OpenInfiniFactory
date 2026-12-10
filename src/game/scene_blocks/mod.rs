@@ -2,9 +2,7 @@
 
 mod glb;
 mod load;
-mod meta;
 mod mipmaps;
-mod registry;
 /// 加载世界纹理的加权花色图集。
 pub(crate) mod variant_atlas;
 
@@ -16,38 +14,88 @@ pub use glb::{
 };
 pub use load::load_global_scene_blocks;
 pub(crate) use load::prepare_scene_packs;
-pub use registry::{SceneBlockPresentation, SceneBlockRegistry};
 
-/// 从磁盘加载预烘焙 icon.png（UI 用线性采样）
-pub fn load_icon_png(
-    path: &std::path::Path,
-    images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
-) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
-    load_png_with_sampler(
-        path,
-        images,
-        bevy::image::ImageSamplerDescriptor::linear(),
-        true,
-    )
+use bevy::{
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    prelude::*,
+};
+use std::path::{Path, PathBuf};
+
+use crate::game::blocks::{BlockKind, SceneBlockId};
+
+/// 单个场景方块的表现数据（优先 model.glb，否则 texture.png 贴单位立方体）
+#[derive(Clone, Debug)]
+pub struct SceneBlockPresentation {
+    pub id: SceneBlockId,
+    pub string_id: String,
+    /// 场景块是否写入阴影贴图。
+    pub casts_shadow: bool,
+    /// 有则走 glb 网格/材质；与 texture_path 至少一个存在
+    pub model_path: Option<PathBuf>,
+    /// 无 model 时用 PNG 贴默认立方体
+    pub texture_path: Option<PathBuf>,
+    /// 世界纹理的格数及可选表面参数。
+    pub(crate) world_texture:
+        Option<crate::game::world::rendering::world_texture::WorldTextureConfig>,
+    /// 可选连接纹理图集，放在当前资源包内。
+    pub(crate) connected_texture: Option<crate::game::connected_texture::ConnectedTexturePack>,
+    /// collision.glb 三角形（局部系，中心原点）；无则玩家按整格 AABB
+    pub collision_tris: Option<Vec<[Vec3; 3]>>,
+    /// 预烘焙 UI 图标（同目录 icon.png）；缺省则热键栏无图
+    pub icon_path: Option<PathBuf>,
 }
 
-/// 载入方块颜色贴图，近处保留像素边缘，远处采样缩小级别。
-pub fn load_block_texture_png(
-    path: &std::path::Path,
-    images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
-) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
+/// 与模拟场景目录编号对齐的外观表。
+pub type SceneBlockRegistry =
+    crate::game::material_blocks::pack::PackRegistry<SceneBlockId, SceneBlockPresentation>;
+
+impl SceneBlockRegistry {
+    /// 按注册顺序收集场景类型。
+    pub fn ordered_kinds(&self) -> Vec<BlockKind> {
+        self.ordered().map(|p| BlockKind::Scene(p.id)).collect()
+    }
+
+    /// 场景块自定义碰撞网格使用局部坐标，缺省时由调用方按整格碰撞。
+    pub fn collision_tris(&self, kind: BlockKind) -> Option<&[[Vec3; 3]]> {
+        let BlockKind::Scene(id) = kind else {
+            return None;
+        };
+        self.get(id)?.collision_tris.as_deref()
+    }
+}
+
+/// 图标采用单级线性采样。
+pub fn load_icon_png(path: &Path, images: &mut Assets<Image>) -> Option<Handle<Image>> {
     let mut image = read_png(path, true)?;
-    mipmaps::build_mip_chain(&mut image);
-    image.sampler = bevy::image::ImageSampler::Descriptor(block_sampler("block_texture"));
+    image.sampler = ImageSampler::linear();
     Some(images.add(image))
 }
 
+/// 底色使用 sRGB，法线保留线性数据，二者共用世界材质过滤规则。
+fn block_png(path: &Path, images: &mut Assets<Image>, srgb: bool) -> Option<Handle<Image>> {
+    let mut image = read_png(path, srgb)?;
+    mipmaps::build_mip_chain(&mut image);
+    image.sampler = ImageSampler::Descriptor(block_sampler(if srgb {
+        "block_texture"
+    } else {
+        "block_normal"
+    }));
+    Some(images.add(image))
+}
+
+/// 载入方块颜色贴图。
+pub fn load_block_texture_png(path: &Path, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    block_png(path, images, true)
+}
+
+/// 载入方块法线贴图。
+pub fn load_block_normal_png(path: &Path, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    block_png(path, images, false)
+}
+
 /// 读取连接图集并把缩小级别限制在格子的像素扩边内。
-pub(crate) fn read_connected_texture_atlas(
-    path: &std::path::Path,
-) -> Result<bevy::prelude::Image, String> {
+pub(crate) fn read_connected_texture_atlas(path: &Path) -> Result<Image, String> {
     use crate::game::world::rendering::connected_texture::{ATLAS_COLUMNS, ATLAS_PADDING};
-    use bevy::image::{ImageAddressMode, ImageSampler};
 
     let mut image = read_png(path, true)
         .ok_or_else(|| format!("{}: unreadable connected texture atlas", path.display()))?;
@@ -66,7 +114,7 @@ pub(crate) fn read_connected_texture_atlas(
         .trailing_zeros()
         .min(ATLAS_PADDING.trailing_zeros());
     mipmaps::build_mip_chain_to(&mut image, last_level);
-    image.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
         lod_max_clamp: last_level as f32,
@@ -75,21 +123,8 @@ pub(crate) fn read_connected_texture_atlas(
     Ok(image)
 }
 
-/// 载入线性法线贴图，缩小过滤以避免细节在远处闪烁。
-pub fn load_block_normal_png(
-    path: &std::path::Path,
-    images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
-) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
-    let mut image = read_png(path, false)?;
-    mipmaps::build_mip_chain(&mut image);
-    image.sampler = bevy::image::ImageSampler::Descriptor(block_sampler("block_normal"));
-    Some(images.add(image))
-}
-
 /// 世界贴图放大用最近点，缩小时在 mip 之间平滑过渡。
-fn block_sampler(label: &str) -> bevy::image::ImageSamplerDescriptor {
-    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
-
+fn block_sampler(label: &str) -> ImageSamplerDescriptor {
     ImageSamplerDescriptor {
         label: Some(label.into()),
         address_mode_u: ImageAddressMode::Repeat,
@@ -102,22 +137,9 @@ fn block_sampler(label: &str) -> bevy::image::ImageSamplerDescriptor {
     }
 }
 
-/// 载入按 UI 采样的单级 PNG。
-fn load_png_with_sampler(
-    path: &std::path::Path,
-    images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
-    sampler: bevy::image::ImageSamplerDescriptor,
-    is_srgb: bool,
-) -> Option<bevy::prelude::Handle<bevy::prelude::Image>> {
-    let mut image = read_png(path, is_srgb)?;
-    image.sampler = bevy::image::ImageSampler::Descriptor(sampler);
-    Some(images.add(image))
-}
-
 /// 通过资源读取层统一解码不同平台上的 PNG。
-fn read_png(path: &std::path::Path, is_srgb: bool) -> Option<bevy::prelude::Image> {
+fn read_png(path: &Path, is_srgb: bool) -> Option<Image> {
     use bevy::asset::RenderAssetUsages;
-    use bevy::prelude::*;
 
     let bytes = crate::shared::asset_io::read_bytes(path).ok()?;
     Image::from_buffer(

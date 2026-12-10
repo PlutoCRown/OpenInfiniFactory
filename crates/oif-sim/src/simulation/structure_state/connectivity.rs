@@ -1,112 +1,90 @@
-use super::{
-    BlockId, BlockKind, GravitySupportContact, HashMap, HashSet, IVec3, VecDeque, WorldBlocks,
-    signal_offsets,
-};
+use super::{BlockId, BlockKind, FACE_NORMALS, HashMap, HashSet, IVec3, WorldBlocks};
 
-pub(super) fn bpos_facing_toward(body: IVec3, source: IVec3, target: IVec3) -> bool {
-    body + source == target
+/// 同一份世界快照的材料位置与焊缝，供重建、局部编辑和批量验收共用。
+#[derive(Default)]
+pub(in crate::simulation) struct MaterialGraph {
+    positions: HashMap<BlockId, IVec3>,
+    neighbors: HashMap<BlockId, Vec<BlockId>>,
 }
 
-/// 材料 id → 坐标（连通洪水复用，避免每个种子重建）
-pub(super) fn material_id_to_pos(world: &WorldBlocks) -> HashMap<BlockId, IVec3> {
-    world
-        .blocks
-        .iter()
-        .filter(|(_, block)| block.kind.is_material() && !block.id.is_none())
-        .map(|(pos, block)| (block.id, *pos))
-        .collect()
-}
-
-/// 材料焊接邻接表（同轮多次洪水复用，避免逐节点扫描全部焊缝）
-pub(super) fn material_weld_neighbors(world: &WorldBlocks) -> HashMap<BlockId, Vec<BlockId>> {
-    let mut neighbors: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
-    for weld in &world.material_welds {
-        neighbors.entry(weld.a).or_default().push(weld.b);
-        neighbors.entry(weld.b).or_default().push(weld.a);
-    }
-    neighbors
-}
-
-/// 材料焊接连通（即时）
-pub fn material_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IVec3> {
-    let id_to_pos = material_id_to_pos(world);
-    let weld_neighbors = material_weld_neighbors(world);
-    material_structure_from(world, start, &id_to_pos, &weld_neighbors)
-}
-
-pub(super) fn material_structure_from(
-    world: &WorldBlocks,
-    start: IVec3,
-    id_to_pos: &HashMap<BlockId, IVec3>,
-    weld_neighbors: &HashMap<BlockId, Vec<BlockId>>,
-) -> HashSet<IVec3> {
-    let Some(start_id) = world
-        .blocks
-        .get(&start)
-        .filter(|block| block.kind.is_material() && !block.id.is_none())
-        .map(|block| block.id)
-    else {
-        return HashSet::new();
-    };
-
-    let mut structure = HashSet::new();
-    let mut seen_ids = HashSet::from([start_id]);
-    let mut queue = VecDeque::from([start_id]);
-    structure.insert(start);
-
-    while let Some(id) = queue.pop_front() {
-        for &other_id in weld_neighbors.get(&id).into_iter().flatten() {
-            if !seen_ids.insert(other_id) {
-                continue;
-            }
-            let Some(&neighbor) = id_to_pos.get(&other_id) else {
-                continue;
-            };
-            if !world.is_material_at(neighbor) {
-                continue;
-            }
-            structure.insert(neighbor);
-            queue.push_back(other_id);
+impl MaterialGraph {
+    /// 无焊缝时所有有效材料均为单格，不必扫描世界。
+    pub(in crate::simulation) fn new(world: &WorldBlocks) -> Self {
+        if world.material_welds.is_empty() {
+            return Self::default();
         }
+        Self::collect(world, |_| {})
     }
 
-    structure
+    /// 全量重建时顺便收集排序所需的起始格，避免对主层做第二次遍历。
+    pub(super) fn collect(world: &WorldBlocks, mut start: impl FnMut(IVec3)) -> Self {
+        let mut graph = Self::default();
+        for weld in &world.material_welds {
+            graph.neighbors.entry(weld.a).or_default().push(weld.b);
+            graph.neighbors.entry(weld.b).or_default().push(weld.a);
+        }
+        for (&pos, block) in &world.blocks {
+            if block.kind.is_material() {
+                start(pos);
+                if !block.id.is_none() && graph.neighbors.contains_key(&block.id) {
+                    graph.positions.insert(block.id, pos);
+                }
+            }
+        }
+        graph
+    }
+
+    /// 仅返回另一端仍有有效材料的焊接邻居。
+    pub(super) fn adjacent(&self, id: BlockId) -> impl Iterator<Item = IVec3> {
+        self.neighbors
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|other| self.positions.get(other).copied())
+    }
+
+    /// 按宿主身份找焊接邻居，已访问格直接作为成员集合并截断环形焊缝。
+    pub(in crate::simulation) fn component(
+        &self,
+        world: &WorldBlocks,
+        start: IVec3,
+    ) -> HashSet<IVec3> {
+        let Some(block) = world
+            .blocks
+            .get(&start)
+            .filter(|b| b.kind.is_material() && !b.id.is_none())
+        else {
+            return HashSet::new();
+        };
+        if !self.neighbors.contains_key(&block.id) {
+            return HashSet::from([start]);
+        }
+        crate::world::connected([start], |pos, visit| {
+            for next in self.adjacent(world.blocks[&pos].id) {
+                visit(next);
+            }
+        })
+    }
 }
 
+/// 对单次查询即时创建材料连通索引。
+pub fn material_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IVec3> {
+    MaterialGraph::new(world).component(world, start)
+}
+
+/// 从工厂格查询整个连通分量。
 pub fn query_factory_structure(world: &WorldBlocks, pos: IVec3) -> Option<HashSet<IVec3>> {
     world
         .is_factory_at(pos)
         .then(|| factory_structure(world, pos))
 }
 
-pub(super) fn collect_gravity_support(
-    world: &WorldBlocks,
-    structure: &HashSet<IVec3>,
-    hard_pusher_head_occupancy: &HashSet<IVec3>,
-) -> Vec<GravitySupportContact> {
-    structure
-        .iter()
-        .filter_map(|pos| {
-            let below = *pos + IVec3::NEG_Y;
-            (below.y >= 0
-                && !structure.contains(&below)
-                && (!world.can_move_into_yielding_fragile(below)
-                    || hard_pusher_head_occupancy.contains(&below)))
-            .then_some((*pos, IVec3::NEG_Y))
-        })
-        .collect()
-}
-
 /// 收集工厂连通成员，真实活塞头可作为连接桥
 pub(super) fn factory_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IVec3> {
-    let mut structure = HashSet::new();
-    let mut queue = VecDeque::from([start]);
-    structure.insert(start);
-
-    while let Some(pos) = queue.pop_front() {
-        for offset in signal_offsets() {
+    crate::world::connected([start], |pos, visit| {
+        for offset in FACE_NORMALS {
             let neighbor = pos + offset;
-            if structure.contains(&neighbor) {
+            if !factory_faces_connect(world, pos, neighbor) {
                 continue;
             }
             if world
@@ -114,31 +92,17 @@ pub(super) fn factory_structure(world: &WorldBlocks, start: IVec3) -> HashSet<IV
                 .get(&neighbor)
                 .is_some_and(|block| block.kind == BlockKind::PusherHead)
             {
-                if !factory_faces_connect(world, pos, neighbor) {
-                    continue;
-                }
-                for offset2 in signal_offsets() {
-                    let beyond = neighbor + offset2;
-                    if structure.contains(&beyond) || !world.is_factory_at(beyond) {
-                        continue;
+                for beyond in FACE_NORMALS.map(|offset| neighbor + offset) {
+                    if world.is_factory_at(beyond) && factory_faces_connect(world, neighbor, beyond)
+                    {
+                        visit(beyond);
                     }
-                    if !factory_faces_connect(world, neighbor, beyond) {
-                        continue;
-                    }
-                    structure.insert(beyond);
-                    queue.push_back(beyond);
                 }
-                continue;
+            } else if world.is_factory_at(neighbor) {
+                visit(neighbor);
             }
-            if !world.is_factory_at(neighbor) || !factory_faces_connect(world, pos, neighbor) {
-                continue;
-            }
-            structure.insert(neighbor);
-            queue.push_back(neighbor);
         }
-    }
-
-    structure
+    })
 }
 
 /// 工厂与场景的连接要求相邻两面均可连接，活塞头沿用连通桥语义

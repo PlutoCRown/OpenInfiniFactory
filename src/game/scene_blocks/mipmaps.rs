@@ -1,7 +1,12 @@
 //! 为世界材质生成缩小级别，保留近处纹理并压低远处高频噪声。
 
-use bevy::prelude::Image;
+use bevy::prelude::{Image, Srgba};
 use bevy::render::render_resource::TextureFormat;
+use std::sync::LazyLock;
+
+/// 8 位底色共用 Bevy 的 sRGB 解码表，法线和参数贴图无需初始化它。
+static LINEAR: LazyLock<[f32; 256]> =
+    LazyLock::new(|| std::array::from_fn(|i| Srgba::gamma_function(i as f32 / 255.0)));
 
 /// 对颜色在线性空间求平均，对法线及参数贴图直接过滤数据。
 pub(super) fn build_mip_chain(image: &mut Image) {
@@ -26,14 +31,7 @@ pub(super) fn build_mip_chain_to(image: &mut Image, last_level: u32) {
         return;
     }
     let srgb = format == TextureFormat::Rgba8UnormSrgb;
-    let decode: [f32; 256] = std::array::from_fn(|i| {
-        let value = i as f32 / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    });
+    let decode = srgb.then(|| &*LINEAR);
     let mut offset = 0;
     while (width > 1 || height > 1) && image.texture_descriptor.mip_level_count <= last_level {
         let (next_width, next_height) = ((width / 2).max(1), (height / 2).max(1));
@@ -49,8 +47,10 @@ pub(super) fn build_mip_chain_to(image: &mut Image, last_level: u32) {
                     for col in cols.clone() {
                         let start = offset + (row * width + col) * channels;
                         for (channel, value) in pixels[start..start + channels].iter().enumerate() {
-                            sum[channel] += if srgb && channel < 3 {
-                                decode[*value as usize]
+                            sum[channel] += if let Some(table) = decode
+                                && channel < 3
+                            {
+                                table[*value as usize]
                             } else {
                                 f32::from(*value) / 255.0
                             };
@@ -60,11 +60,7 @@ pub(super) fn build_mip_chain_to(image: &mut Image, last_level: u32) {
                 for (channel, sum) in sum.into_iter().take(channels).enumerate() {
                     let value = sum / count;
                     let encoded = if srgb && channel < 3 {
-                        if value <= 0.0031308 {
-                            12.92 * value
-                        } else {
-                            1.055 * value.powf(1.0 / 2.4) - 0.055
-                        }
+                        Srgba::gamma_function_inverse(value)
                     } else {
                         value
                     };

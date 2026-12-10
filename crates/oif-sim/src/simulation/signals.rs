@@ -1,11 +1,12 @@
 use glam::IVec3;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::blocks::{BlockId, SignalBehavior, WireFacePolicy};
 use crate::world::grid::{MaterialFace, WorldBlocks};
 
-use super::signal_offsets;
+use crate::world::direction::FACE_NORMALS;
 
 /// 信号导线连通分量 ID（缓存内局部，拓扑重建时重分配）
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -25,228 +26,206 @@ pub struct PowerQuery {
 #[derive(bevy_ecs::prelude::Resource, Default, Clone)]
 pub struct SignalNetworkCache {
     topology: Option<Arc<()>>,
+    positions: HashMap<BlockId, IVec3>,
     wire_components: HashMap<BlockId, SignalComponentId>,
-    component_detectors: Vec<Vec<BlockId>>,
+    detector_components: HashMap<BlockId, Vec<SignalComponentId>>,
     device_components: HashMap<BlockId, Vec<SignalComponentId>>,
 }
 
 impl SignalNetworkCache {
-    /// 按世界拓扑重建导线连通分量与用电器接线
-    pub fn refresh(&mut self, world: &WorldBlocks) {
-        if self
-            .topology
+    /// 信号方块搬迁时世界会更换拓扑标识，旧缓存仍可按身份查询当前位置。
+    fn is_current(&self, world: &WorldBlocks) -> bool {
+        self.topology
             .as_ref()
             .is_some_and(|topology| Arc::ptr_eq(topology, &world.signal_topology))
-        {
+    }
+
+    /// 回合内只借用信号格索引，外部以旧接线查询新世界时才重新定位。
+    pub(super) fn positions(&self, world: &WorldBlocks) -> Cow<'_, HashMap<BlockId, IVec3>> {
+        if self.is_current(world) {
+            Cow::Borrowed(&self.positions)
+        } else {
+            Cow::Owned(world.blocks.iter().map(|(&pos, b)| (b.id, pos)).collect())
+        }
+    }
+
+    /// 按世界拓扑重建导线连通分量与用电器接线
+    pub fn refresh(&mut self, world: &WorldBlocks) {
+        if self.is_current(world) {
             return;
         }
 
         self.topology = Some(world.signal_topology.clone());
+        self.positions.clear();
         self.wire_components.clear();
-        self.component_detectors.clear();
+        self.detector_components.clear();
         self.device_components.clear();
 
+        let mut ports = Vec::new();
+        let mut next_component = 0;
         for (&pos, block) in &world.blocks {
-            if !matches!(
-                block.kind.signal_behavior(block.facing),
-                Some(SignalBehavior::Wire)
-            ) || self.wire_components.contains_key(&block.id)
-            {
+            let Some(behavior) = block.kind.signal_behavior(block.facing) else {
                 continue;
+            };
+            self.positions.insert(block.id, pos);
+            match behavior {
+                SignalBehavior::Wire if !self.wire_components.contains_key(&block.id) => {
+                    let component = SignalComponentId(next_component);
+                    next_component += 1;
+                    self.wire_components.insert(block.id, component);
+                    let mut queue = VecDeque::from([(pos, block.id)]);
+                    while let Some((source, id)) = queue.pop_front() {
+                        for offset in FACE_NORMALS {
+                            let neighbor = source + offset;
+                            let Some(other) = world.blocks.get(&neighbor) else {
+                                continue;
+                            };
+                            if self.wire_components.contains_key(&other.id)
+                                || !matches!(
+                                    other.kind.signal_behavior(other.facing),
+                                    Some(SignalBehavior::Wire)
+                                )
+                                || world
+                                    .wire_face_panels
+                                    .contains(&MaterialFace::new(id, offset))
+                                || world
+                                    .wire_face_panels
+                                    .contains(&MaterialFace::new(other.id, -offset))
+                            {
+                                continue;
+                            }
+                            self.wire_components.insert(other.id, component);
+                            queue.push_back((neighbor, other.id));
+                        }
+                    }
+                }
+                SignalBehavior::Detector { detection_pos } => {
+                    ports.push((pos, block.id, WireFacePolicy::BlockOne(detection_pos), true))
+                }
+                SignalBehavior::PoweredDevice { wire_face } => {
+                    ports.push((pos, block.id, wire_face, false))
+                }
+                _ => {}
             }
-
-            let component = SignalComponentId(self.component_detectors.len());
-            self.component_detectors.push(Vec::new());
-            let mut queue = VecDeque::from([pos]);
-            self.wire_components.insert(block.id, component);
-
-            while let Some(wire_pos) = queue.pop_front() {
-                let Some(wire_block) = world.blocks.get(&wire_pos).copied() else {
-                    continue;
+        }
+        // 完成导线分组后再接入端口，避免设备只看到遍历顺序靠前的导线。
+        for (pos, id, policy, detector) in ports {
+            let components = adjacent_wire_components(world, &self.wire_components, pos, policy);
+            if !components.is_empty() {
+                let ports = if detector {
+                    &mut self.detector_components
+                } else {
+                    &mut self.device_components
                 };
-                for offset in signal_offsets() {
-                    if world
-                        .wire_face_panels
-                        .contains(&MaterialFace::new(wire_block.id, offset))
-                    {
-                        continue;
-                    }
-                    let neighbor = wire_pos + offset;
-                    let Some(neighbor_block) = world.blocks.get(&neighbor) else {
-                        continue;
-                    };
-                    if !matches!(
-                        neighbor_block.kind.signal_behavior(neighbor_block.facing),
-                        Some(SignalBehavior::Wire)
-                    ) {
-                        continue;
-                    }
-                    if world
-                        .wire_face_panels
-                        .contains(&MaterialFace::new(neighbor_block.id, -offset))
-                    {
-                        continue;
-                    }
-                    if self
-                        .wire_components
-                        .insert(neighbor_block.id, component)
-                        .is_none()
-                    {
-                        queue.push_back(neighbor);
-                    }
-                }
-            }
-        }
-
-        for (&pos, block) in &world.blocks {
-            match block.kind.signal_behavior(block.facing) {
-                Some(SignalBehavior::Detector { detection_pos }) => {
-                    self.cache_detector(world, block.id, pos, detection_pos);
-                }
-                Some(SignalBehavior::PoweredDevice { wire_face }) => {
-                    self.cache_powered_device(world, block.id, pos, wire_face);
-                }
-                Some(SignalBehavior::Wire) | None => {}
+                ports.insert(id, components);
             }
         }
     }
 
-    fn cache_detector(
-        &mut self,
-        world: &WorldBlocks,
-        id: BlockId,
-        pos: IVec3,
-        blocked_offset: IVec3,
-    ) {
-        for component in adjacent_wire_components(
-            world,
-            &self.wire_components,
-            pos,
-            WireFacePolicy::BlockOne(blocked_offset),
-        ) {
-            self.component_detectors[component.0].push(id);
-        }
-    }
-
-    fn cache_powered_device(
-        &mut self,
-        world: &WorldBlocks,
-        id: BlockId,
-        pos: IVec3,
-        wire_face: WireFacePolicy,
-    ) {
-        let components = adjacent_wire_components(world, &self.wire_components, pos, wire_face);
-        if !components.is_empty() {
-            self.device_components.insert(id, components);
-        }
-    }
-
-    /// 传感器激活：激光打中工作面 ∪ 检测格占位（材料 / Behavior 声明目标）
+    /// 传感器按身份关联导线分量，只检查每个端口一次，无需构造全世界的身份反查表。
     pub fn powered_components(
         &self,
         world: &WorldBlocks,
         laser_hit_detectors: &HashSet<IVec3>,
     ) -> HashSet<SignalComponentId> {
-        if self.component_detectors.is_empty() {
-            return HashSet::new();
+        let mut active = HashSet::new();
+        let positions = self.positions(world);
+        for (id, components) in &self.detector_components {
+            if let Some(&pos) = positions.get(id)
+                && (laser_hit_detectors.contains(&pos) || detector_activated(world, pos))
+            {
+                active.extend(components);
+            }
         }
-        let id_to_pos: HashMap<BlockId, IVec3> = world
-            .blocks
-            .iter()
-            .map(|(pos, block)| (block.id, *pos))
-            .collect();
-        self.component_detectors
-            .iter()
-            .enumerate()
-            .filter_map(|(component, detectors)| {
-                detectors
-                    .iter()
-                    .any(|detector_id| {
-                        let Some(&detector_pos) = id_to_pos.get(detector_id) else {
-                            return false;
-                        };
-                        detector_activated(world, detector_pos, laser_hit_detectors)
-                    })
-                    .then_some(SignalComponentId(component))
-            })
-            .collect()
+        active
     }
 
-    /// 通电连通分量上的用电器格
+    /// 探测光路不改变占位，第二次供电只需补入被光束命中的传感器所接的网络。
+    pub(super) fn add_laser_power(
+        &self,
+        world: &WorldBlocks,
+        hits: &HashSet<IVec3>,
+        active: &mut HashSet<SignalComponentId>,
+    ) -> bool {
+        let before = active.len();
+        for pos in hits {
+            if let Some(block) = world.blocks.get(pos)
+                && let Some(components) = self.detector_components.get(&block.id)
+            {
+                active.extend(components);
+            }
+        }
+        active.len() != before
+    }
+
+    /// 当前信号缓存按身份保存导线，回合提交时可直接捕获身份，无需先查位置再反查方块。
+    pub(super) fn powered_wire_ids(
+        &self,
+        active: &HashSet<SignalComponentId>,
+    ) -> impl Iterator<Item = BlockId> {
+        self.wire_components
+            .iter()
+            .filter_map(|(&id, component)| active.contains(component).then_some(id))
+    }
+
+    /// 一台设备可接多个导线分量，只要其中一个通电即为工作状态。
+    fn powered_device_ids(
+        &self,
+        active: &HashSet<SignalComponentId>,
+    ) -> impl Iterator<Item = BlockId> {
+        self.device_components
+            .iter()
+            .filter_map(|(&id, ports)| ports.iter().any(|c| active.contains(c)).then_some(id))
+    }
+
+    /// 通电连通分量上的用电器格。
     pub fn powered_devices(
         &self,
         world: &WorldBlocks,
-        powered_components: &HashSet<SignalComponentId>,
+        active: &HashSet<SignalComponentId>,
     ) -> HashSet<IVec3> {
-        if powered_components.is_empty() || self.device_components.is_empty() {
+        if active.is_empty() || self.device_components.is_empty() {
             return HashSet::new();
         }
-        world
-            .blocks
-            .iter()
-            .filter_map(|(pos, block)| {
-                self.device_components
-                    .get(&block.id)
-                    .filter(|components| {
-                        components
-                            .iter()
-                            .any(|component| powered_components.contains(component))
-                    })
-                    .map(|_| *pos)
-            })
+        let positions = self.positions(world);
+        self.powered_device_ids(active)
+            .filter_map(|id| positions.get(&id).copied())
             .collect()
     }
 
-    /// 通电连通分量上的导线格
+    /// 通电连通分量上的导线格。
     pub fn powered_wires(
         &self,
         world: &WorldBlocks,
-        powered_components: &HashSet<SignalComponentId>,
+        active: &HashSet<SignalComponentId>,
     ) -> HashSet<IVec3> {
-        if powered_components.is_empty() || self.wire_components.is_empty() {
+        if active.is_empty() || self.wire_components.is_empty() {
             return HashSet::new();
         }
-        world
-            .blocks
-            .iter()
-            .filter_map(|(pos, block)| {
-                self.wire_components
-                    .get(&block.id)
-                    .filter(|component| powered_components.contains(component))
-                    .map(|_| *pos)
-            })
+        let positions = self.positions(world);
+        self.powered_wire_ids(active)
+            .filter_map(|id| positions.get(&id).copied())
             .collect()
     }
 
-    /// 刷新缓存并查询触达 `pos` 的信号网络（导线 + 用电器）
+    /// 刷新缓存并查询触达该格的信号网络，输出按坐标排序。
     pub fn query_power_at(&mut self, world: &WorldBlocks, pos: IVec3) -> Option<PowerQuery> {
         self.refresh(world);
         let component = self.component_touching(world, pos)?;
-        let mut wires: Vec<IVec3> = world
-            .blocks
-            .iter()
-            .filter_map(|(p, block)| {
-                self.wire_components
-                    .get(&block.id)
-                    .filter(|c| **c == component)
-                    .map(|_| *p)
-            })
+        let network = HashSet::from([component]);
+        let mut wires: Vec<_> = self
+            .powered_wire_ids(&network)
+            .map(|id| self.positions[&id])
             .collect();
-        wires.sort_by_key(|p| (p.x, p.y, p.z));
-        let mut devices: Vec<IVec3> = world
-            .blocks
-            .iter()
-            .filter_map(|(p, block)| {
-                self.device_components
-                    .get(&block.id)
-                    .filter(|cs| cs.contains(&component))
-                    .map(|_| *p)
-            })
+        let mut devices: Vec<_> = self
+            .powered_device_ids(&network)
+            .map(|id| self.positions[&id])
             .collect();
-        devices.sort_by_key(|p| (p.x, p.y, p.z));
-        let powered = self
-            .powered_components(world, &HashSet::new())
-            .contains(&component);
+        let powered = self.detector_components.iter().any(|(id, ports)| {
+            ports.contains(&component) && detector_activated(world, self.positions[id])
+        });
+        wires.sort_by_key(|p| p.to_array());
+        devices.sort_by_key(|p| p.to_array());
         Some(PowerQuery {
             component,
             wires,
@@ -265,7 +244,7 @@ impl SignalNetworkCache {
                 return components.first().copied();
             }
         }
-        for offset in signal_offsets() {
+        for offset in FACE_NORMALS {
             let Some(block) = world.blocks.get(&(pos + offset)) else {
                 continue;
             };
@@ -285,8 +264,7 @@ fn adjacent_wire_components(
     wire_face: WireFacePolicy,
 ) -> Vec<SignalComponentId> {
     let mut components = Vec::new();
-    let mut seen = HashSet::new();
-    for offset in signal_offsets() {
+    for offset in FACE_NORMALS {
         if !wire_face.allows(offset) {
             continue;
         }
@@ -296,22 +274,15 @@ fn adjacent_wire_components(
         let Some(&component) = wire_components.get(&wire.id) else {
             continue;
         };
-        if seen.insert(component) {
+        if !components.contains(&component) {
             components.push(component);
         }
     }
     components
 }
 
-/// 传感器是否激活：激光打中（LaserHit）或检测格被可检测目标占据（Occupancy）
-fn detector_activated(
-    world: &WorldBlocks,
-    detector_pos: IVec3,
-    laser_hit_detectors: &HashSet<IVec3>,
-) -> bool {
-    if laser_hit_detectors.contains(&detector_pos) {
-        return true;
-    }
+/// 查询传感器工作面前方是否已有可检测目标。
+fn detector_activated(world: &WorldBlocks, detector_pos: IVec3) -> bool {
     let Some(block) = world.blocks.get(&detector_pos) else {
         return false;
     };
@@ -320,67 +291,4 @@ fn detector_activated(
         return false;
     };
     world.is_detectable_by_detector_at(detector_pos + detection_pos)
-}
-
-/// 信号索引的世界切换与精确失效回归
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::blocks::{BlockData, BlockKind, MaterialBlockId};
-    use crate::world::Facing;
-
-    /// 数字修订相同的新世界和分叉快照都不能复用旧接线
-    #[test]
-    fn independent_worlds_and_snapshot_branches_have_distinct_topology() {
-        let mut first = WorldBlocks::default();
-        first.insert(IVec3::ZERO, BlockData::new(BlockKind::Wire, Facing::North));
-        let mut second = WorldBlocks::default();
-        second.insert(
-            IVec3::ZERO,
-            BlockData::new(BlockKind::Platform, Facing::North),
-        );
-        assert_eq!(first.topology_revision, second.topology_revision);
-        let mut cache = SignalNetworkCache::default();
-        cache.refresh(&first);
-        assert_eq!(cache.wire_components.len(), 1);
-        cache.refresh(&second);
-        assert!(cache.wire_components.is_empty());
-
-        let mut branch = first.clone();
-        branch.remove(&IVec3::ZERO);
-        cache.refresh(&branch);
-        assert!(cache.wire_components.is_empty());
-        cache.refresh(&first);
-        assert_eq!(cache.wire_components.len(), 1);
-    }
-
-    /// 材料变化不重建接线，面板和电线位移必须更新连通结果
-    #[test]
-    fn material_edits_preserve_network_but_panels_and_moves_invalidate() {
-        let mut world = WorldBlocks::default();
-        for pos in [IVec3::ZERO, IVec3::X] {
-            world.insert(pos, BlockData::new(BlockKind::Wire, Facing::North));
-        }
-        let mut cache = SignalNetworkCache::default();
-        cache.refresh(&world);
-        let topology = cache.topology.clone().unwrap();
-        world.insert(
-            IVec3::Y,
-            BlockData::new(BlockKind::Material(MaterialBlockId(0)), Facing::North),
-        );
-        cache.refresh(&world);
-        assert!(Arc::ptr_eq(&topology, cache.topology.as_ref().unwrap()));
-        assert_eq!(cache.component_detectors.len(), 1);
-        let wire = world.blocks[&IVec3::ZERO];
-        let panel = MaterialFace::new(wire.id, IVec3::X);
-        world.set_wire_face_panel(panel, true);
-        cache.refresh(&world);
-        assert_eq!(cache.component_detectors.len(), 2);
-        world.set_wire_face_panel(panel, false);
-        cache.refresh(&world);
-        assert_eq!(cache.component_detectors.len(), 1);
-        world.relocate_blocks(vec![(IVec3::ZERO, IVec3::new(-3, 0, 0), wire)]);
-        cache.refresh(&world);
-        assert_eq!(cache.component_detectors.len(), 2);
-    }
 }

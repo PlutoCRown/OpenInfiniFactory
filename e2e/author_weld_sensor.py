@@ -1,11 +1,6 @@
 """创建焊接器、传感器、电线和基础活塞的标准自由模式测试存档。"""
 
-from author import block, write_case
-
-
-def floor(x0, x1, z0, z1):
-    """铺设静态观察地板；需要移动的工厂块另用非连接工作面支撑。"""
-    return [block("stone", x, 0, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)]
+from author import block, floor, write_case
 
 
 def expect_block(position, kind=None, **fields):

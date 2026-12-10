@@ -1,5 +1,6 @@
 //! 游戏资源读写：桌面/存档用文件系统；Android 打包资源走 AssetManager
 
+use super::persistent_storage as storage;
 use std::path::{Path, PathBuf};
 
 // APK 内随程序打包的资源目录，用于 Android 运行时枚举资源包。
@@ -25,7 +26,7 @@ fn save_asset_location(path: &Path) -> Option<(&str, String)> {
 /// 读资源文件全部字节
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     if let Some((save, file)) = save_asset_location(path) {
-        return crate::shared::persistent_storage::read_save_bytes(save, &file)
+        return storage::read_save_bytes(save, &file)
             .ok_or_else(|| format!("missing save resource {}", path.display()));
     }
     #[cfg(target_os = "android")]
@@ -45,7 +46,7 @@ pub fn read_to_string(path: &Path) -> Result<String, String> {
 /// 是否为可读文件
 pub fn is_file(path: &Path) -> bool {
     if let Some((save, file)) = save_asset_location(path) {
-        return crate::shared::persistent_storage::read_save_asset(save, &file).is_some();
+        return storage::read_save_asset(save, &file).is_some();
     }
     #[cfg(target_os = "android")]
     if let Some(key) = android_asset_key(path) {
@@ -57,7 +58,7 @@ pub fn is_file(path: &Path) -> bool {
 /// 是否为可列目录
 pub fn is_dir(path: &Path) -> bool {
     if let Some((save, file)) = save_asset_location(path) {
-        return crate::shared::persistent_storage::has_save_asset_directory(save, &file);
+        return storage::has_save_asset_directory(save, &file);
     }
     #[cfg(target_os = "android")]
     if let Some(key) = android_asset_key(path) {
@@ -69,49 +70,45 @@ pub fn is_dir(path: &Path) -> bool {
 /// 列出子目录（按目录名排序）；根不存在则空列表
 pub fn list_subdirs(path: &Path) -> Result<Vec<PathBuf>, String> {
     if let Some((save, file)) = save_asset_location(path) {
-        return Ok(
-            crate::shared::persistent_storage::save_asset_subdirectories(save, &file)
-                .into_iter()
-                .map(|child| path.join(child))
-                .collect(),
-        );
+        return Ok(storage::save_asset_subdirectories(save, &file)
+            .into_iter()
+            .map(|child| path.join(child))
+            .collect());
     }
     if !is_dir(path) {
         return Ok(Vec::new());
     }
+    let mut dirs = asset_subdirs(path)?;
+    dirs.sort_by(|a, b| directory_name(a).cmp(directory_name(b)));
+    Ok(dirs)
+}
 
+/// APK 使用打包清单，绝对路径和其他平台直接枚举本地目录。
+fn asset_subdirs(path: &Path) -> Result<Vec<PathBuf>, String> {
     #[cfg(target_os = "android")]
     if let Some(key) = android_asset_key(path) {
-        let prefix = (!key.is_empty()).then(|| format!("{key}/"));
-        let mut dirs: Vec<PathBuf> = PACKAGED_ASSET_DIRS
+        let root = Path::new(&key);
+        return Ok(PACKAGED_ASSET_DIRS
             .lines()
-            .filter_map(|entry| match &prefix {
-                Some(prefix) => entry.strip_prefix(prefix),
-                None => Some(entry),
-            })
-            .filter(|relative| !relative.is_empty() && !relative.contains('/'))
-            .map(|relative| path.join(relative))
-            .collect();
-        dirs.sort_by(|a, b| {
-            let a_name = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            let b_name = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            a_name.cmp(b_name)
-        });
-        return Ok(dirs);
+            .map(Path::new)
+            .filter(|entry| entry.parent() == Some(root))
+            .filter_map(Path::file_name)
+            .map(|name| path.join(name))
+            .collect());
     }
-
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(path)
+    Ok(std::fs::read_dir(path)
         .map_err(|e| format!("read {}: {e}", path.display()))?
-        .filter_map(|entry| entry.ok())
+        .flatten()
         .map(|entry| entry.path())
         .filter(|child| child.is_dir())
-        .collect();
-    dirs.sort_by(|a, b| {
-        let a_name = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        let b_name = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        a_name.cmp(b_name)
-    });
-    Ok(dirs)
+        .collect())
+}
+
+/// 本地文件系统与 APK 中的目录使用相同的 UTF-8 文件名排序规则。
+fn directory_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
 }
 
 /// 若路径指向 APK 内打包资源，返回 AssetManager 相对键；绝对路径（如存档）返回 None
@@ -133,6 +130,7 @@ fn android_asset_key(path: &Path) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// 获取 Bevy 注册的 Android 应用。
 #[cfg(target_os = "android")]
 fn android_app() -> Result<&'static bevy::android::android_activity::AndroidApp, String> {
     bevy::android::ANDROID_APP
@@ -140,6 +138,7 @@ fn android_app() -> Result<&'static bevy::android::android_activity::AndroidApp,
         .ok_or_else(|| "ANDROID_APP not set".to_string())
 }
 
+/// 优先读取映射缓冲，压缩资源回退到流式读取。
 #[cfg(target_os = "android")]
 fn android_read_bytes(key: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
@@ -159,6 +158,7 @@ fn android_read_bytes(key: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// 用 AssetManager 打开资源以确认文件存在。
 #[cfg(target_os = "android")]
 fn android_is_file(key: &str) -> bool {
     let Ok(app) = android_app() else {
@@ -170,6 +170,7 @@ fn android_is_file(key: &str) -> bool {
     app.asset_manager().open(&c_key).is_some()
 }
 
+/// 在打包时生成的目录清单中查找 APK 目录。
 #[cfg(target_os = "android")]
 fn android_is_dir(key: &str) -> bool {
     key.is_empty() || PACKAGED_ASSET_DIRS.lines().any(|dir| dir == key)

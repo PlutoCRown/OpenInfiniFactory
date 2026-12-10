@@ -1,29 +1,32 @@
-use super::traits::PlaceableBlock;
-use super::{Block, BlockKind, EditableBlock};
+use super::{BlockKind, BlockPresent, presentation};
+use oif_sim::blocks::BUILTIN_BLOCKS;
 use oif_sim::blocks::{
     FALLBACK_MATERIAL_STRING_ID, FALLBACK_SCENE_STRING_ID, material_catalog, scene_catalog,
     stamp_catalog,
 };
 
+/// 枚举地图编辑器中可配置的方块。
 pub fn edit_blocks() -> Vec<BlockKind> {
-    let mut blocks: Vec<_> = registrations()
-        .filter_map(|registration| registration.editable_block.is_some().then_some(registration.kind))
+    let mut blocks: Vec<_> = BUILTIN_BLOCKS
+        .iter()
+        .copied()
+        .filter(|kind| kind.is_editable())
         .collect();
     blocks.extend(scene_kinds());
     sort_blocks(&mut blocks);
     blocks
 }
 
+/// 枚举所有方块和资源包条目。
 pub fn all_blocks() -> Vec<BlockKind> {
-    let mut blocks: Vec<_> = registrations()
-        .map(|registration| registration.kind)
-        .collect();
+    let mut blocks = BUILTIN_BLOCKS.to_vec();
     blocks.extend(scene_kinds());
     blocks.extend(material_kinds());
     sort_blocks(&mut blocks);
     blocks
 }
 
+/// 取得除兜底块外的场景方块。
 fn scene_kinds() -> Vec<BlockKind> {
     scene_catalog()
         .iter()
@@ -32,6 +35,7 @@ fn scene_kinds() -> Vec<BlockKind> {
         .collect()
 }
 
+/// 取得除兜底块外的材料和印花。
 fn material_kinds() -> Vec<BlockKind> {
     material_catalog()
         .iter()
@@ -41,123 +45,58 @@ fn material_kinds() -> Vec<BlockKind> {
         .collect()
 }
 
-pub const PLAY_BLOCKS: [BlockKind; 20] = [
-    BlockKind::Platform,
-    BlockKind::Welder,
-    BlockKind::DownWelder,
-    BlockKind::Conveyor,
-    BlockKind::ReverseConveyor,
-    BlockKind::Detector,
-    BlockKind::DownDetector,
-    BlockKind::Wire,
-    BlockKind::Pusher,
-    BlockKind::Lifter,
-    BlockKind::Rotator,
-    BlockKind::CounterRotator,
-    BlockKind::Blocker,
-    BlockKind::Drill,
-    BlockKind::Laser,
-    BlockKind::Mirror,
-    BlockKind::VerticalMirror,
-    BlockKind::Splitter,
-    BlockKind::SuctionCup,
-    BlockKind::Sign,
-];
+/// 物品栏的默认顺序，也用于编辑器里的工厂方块排序。
+pub const PLAY_BLOCKS: [BlockKind; 20] = {
+    use BlockKind::*;
+    [
+        Platform,
+        Welder,
+        DownWelder,
+        Conveyor,
+        ReverseConveyor,
+        Detector,
+        DownDetector,
+        Wire,
+        Pusher,
+        Lifter,
+        Rotator,
+        CounterRotator,
+        Blocker,
+        Drill,
+        Laser,
+        Mirror,
+        VerticalMirror,
+        Splitter,
+        SuctionCup,
+        Sign,
+    ]
+};
 
-pub fn get(kind: BlockKind) -> &'static (dyn Block + Send + Sync) {
-    registrations()
-        .find_map(|registration| (registration.kind == kind).then_some(registration.block))
-        .expect("every BlockKind must be registered")
-}
-
-pub fn save_stores_facing(kind: BlockKind) -> bool {
-    oif_sim::blocks::save_stores_facing(kind)
-}
-
-pub fn is_editable(kind: BlockKind) -> bool {
-    // 场景块不走 inventory 注册，但编辑热键栏可放置
-    if matches!(kind, BlockKind::Scene(_)) {
-        return true;
-    }
-    registrations().any(|registration| registration.kind == kind && registration.editable_block.is_some())
-}
-
-pub fn editable(kind: BlockKind) -> Option<&'static (dyn EditableBlock + Send + Sync)> {
-    registrations().find_map(|registration| {
-        (registration.kind == kind)
-            .then_some(registration.editable_block)
-            .flatten()
-    })
-}
-
-pub fn placeable(kind: BlockKind) -> Option<&'static (dyn PlaceableBlock + Send + Sync)> {
-    registrations().find_map(|registration| {
-        (registration.kind == kind)
-            .then_some(registration.placeable_block)
-            .flatten()
-    })
-}
-
+/// 在游戏启动时检查模拟与表现的分层和能力一致。
 pub fn assert_registry_consistent() {
     oif_sim::blocks::assert_registry_consistent();
-    for registration in registrations() {
-        let definition = registration.block.definition();
-        debug_assert_eq!(definition.kind, registration.kind);
-        debug_assert_eq!(definition.kind, registration.block.id());
-        debug_assert_eq!(definition.class(), registration.kind.layer().class());
+    for &kind in BUILTIN_BLOCKS {
         debug_assert_eq!(
-            registration.editable_block.is_some() || PLAY_BLOCKS.contains(&registration.kind),
-            registration.placeable_block.is_some()
+            kind.is_editable() || PLAY_BLOCKS.contains(&kind),
+            presentation(kind).is_some()
         );
-    }
-
-    for kind in edit_blocks() {
-        debug_assert!(is_editable(kind));
-        // 场景块没有 EditableBlock 实现（无设置面板），只校验可编辑标记
-        if matches!(kind, BlockKind::Scene(_)) {
-            continue;
+        if let Some(panel) = kind.ui_panel() {
+            debug_assert!(crate::game::block_editing::spec::find(panel).is_some());
         }
-        debug_assert!(editable(kind).is_some());
-    }
-
-    for kind in PLAY_BLOCKS {
-        debug_assert!(registrations().any(|registration| registration.kind == kind));
     }
 }
 
-fn registrations() -> impl Iterator<Item = &'static super::register::BlockRegistration> {
-    inventory::iter::<super::register::BlockRegistration>.into_iter()
-}
-
+/// 使用稳定排序保留排序编号相同的条目顺序。
 fn sort_blocks(blocks: &mut [BlockKind]) {
     blocks.sort_by_key(|kind| block_order(*kind));
 }
 
+/// 分配背包显示编号，保留资源包和虚拟块的顺序。
 fn block_order(kind: BlockKind) -> usize {
     match kind {
         BlockKind::Scene(id) => id.0 as usize,
         BlockKind::Generator => 100,
         BlockKind::Goal => 101,
-        BlockKind::Platform => 102,
-        BlockKind::Welder => 103,
-        BlockKind::DownWelder => 104,
-        BlockKind::Conveyor => 105,
-        BlockKind::ReverseConveyor => 106,
-        BlockKind::Detector => 107,
-        BlockKind::DownDetector => 108,
-        BlockKind::Wire => 109,
-        BlockKind::Pusher => 110,
-        BlockKind::Lifter => 111,
-        BlockKind::Rotator => 112,
-        BlockKind::CounterRotator => 113,
-        BlockKind::Blocker => 114,
-        BlockKind::Drill => 115,
-        BlockKind::Laser => 116,
-        BlockKind::Mirror => 117,
-        BlockKind::VerticalMirror => 118,
-        BlockKind::Splitter => 119,
-        BlockKind::SuctionCup => 120,
-        BlockKind::Sign => 121,
         BlockKind::Stamper => 122,
         BlockKind::Roller => 123,
         BlockKind::Converter => 124,
@@ -167,5 +106,11 @@ fn block_order(kind: BlockKind) -> usize {
         BlockKind::WeldPoint => 300,
         BlockKind::DrillHead => 301,
         BlockKind::PusherHead => 304,
+        other => {
+            102 + PLAY_BLOCKS
+                .iter()
+                .position(|kind| *kind == other)
+                .expect("play block order")
+        }
     }
 }

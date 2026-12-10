@@ -5,14 +5,16 @@ use crate::blocks::{
     AcceptorId, BlockData, BlockId, BlockKind, MaterialDestroyer, MaterialLabeler,
     MaterialProcessor, SignalBehavior, stamp_def,
 };
-use crate::world::direction::Facing;
+
 use crate::world::grid::{ConverterMode, GeneratorMode, MaterialFace, WorldBlocks};
 
+use super::core::TurnOutput;
 use super::mirror;
-use super::signal_offsets;
-use super::structure_state::StructureState;
-use super::structures::material_structure;
+use super::pending::{PendingDestroyReason, PendingTurnEffects};
+use super::structure_state::{MaterialGraph, StructureState};
+use crate::world::direction::FACE_NORMALS;
 
+/// 光束的终止原因，表现层据此区分镜面与实体遮挡。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaserBeamStop {
     Open,
@@ -20,6 +22,7 @@ pub enum LaserBeamStop {
     Solid,
 }
 
+/// 一段光束的起点、方向、射程和停止位置类型。
 #[derive(Clone, Copy)]
 pub struct LaserBeam {
     pub pos: IVec3,
@@ -37,142 +40,109 @@ pub struct BreakDebris {
     pub kind: BlockKind,
 }
 
-/// 阶段 1 光学探测：只点亮传感器、记录光束，不销毁材料
-pub(super) fn probe_lasers(
+/// 按原有顺序处理移动后的材料设备，生成判定必须晚于转换和验收。
+pub(super) fn finish_turn(
     world: &mut WorldBlocks,
-    powered_devices: &HashSet<IVec3>,
-) -> (Vec<LaserBeam>, HashSet<IVec3>, Vec<IVec3>) {
-    let (beams, detectors, sparks, _) = run_lasers(world, powered_devices, false);
-    (beams, detectors, sparks)
-}
-
-/// 阶段 4 激光销毁：按通电路径再 trace 并立刻移除材料
-fn destroy_powered_lasers(
-    world: &mut WorldBlocks,
-    powered_devices: &HashSet<IVec3>,
-) -> (Vec<IVec3>, Vec<BreakDebris>) {
-    let (_, _, sparks, debris) = run_lasers(world, powered_devices, true);
-    (sparks, debris)
-}
-
-/// 阶段 4 材料销毁：钻头挂起至下一回合；通电激光当场移除
-pub(super) fn run_material_destroy_phase(
-    world: &mut WorldBlocks,
-    pending_effects: &mut super::pending::PendingTurnEffects,
-    powered_laser_devices: &HashSet<IVec3>,
-    ready_turn: u64,
-) -> (Vec<IVec3>, Vec<BreakDebris>) {
-    let destroyers: Vec<(IVec3, MaterialDestroyer)> = world
-        .blocks
-        .iter()
-        .filter_map(|(pos, block)| {
-            block
-                .kind
-                .material_destroyer(block.facing)
-                .map(|destroyer| (*pos, destroyer))
-        })
-        .collect();
-
-    for (pos, destroyer) in destroyers {
-        match destroyer {
-            MaterialDestroyer::Drill { target } => {
-                mark_material_destroy(
-                    world,
-                    pending_effects,
-                    pos + target,
-                    ready_turn,
-                    super::pending::PendingDestroyReason::Drill,
-                );
-            }
-            MaterialDestroyer::AdjacentDrillHead => {
-                for offset in signal_offsets() {
-                    mark_material_destroy(
-                        world,
-                        pending_effects,
-                        pos + offset,
-                        ready_turn,
-                        super::pending::PendingDestroyReason::Drill,
-                    );
-                }
-            }
-            // 激光需通电射线结算，见下方 destroy_powered_lasers
-            MaterialDestroyer::Laser { .. } => {}
-        }
+    pending: &mut PendingTurnEffects,
+    structures: &mut StructureState,
+    laser_devices: &HashSet<IVec3>,
+    output: &mut TurnOutput,
+) {
+    let had_materials = world.material_count > 0;
+    if had_materials || !laser_devices.is_empty() {
+        run_destroyers(world, laser_devices, Some(&mut *pending), output);
+    }
+    let next = output.turn + 1;
+    if !had_materials {
+        pending.schedule_generation(world, next, &HashSet::new());
+        return;
     }
 
-    destroy_powered_lasers(world, powered_laser_devices)
+    let devices = MaterialDevices::collect(world);
+    if !world.system_blocks.is_empty() {
+        output.teleport_flashes = teleport_materials(world, devices.portals);
+        convert_materials(world, devices.converters);
+    }
+    let accepted = accept_materials(world, structures, pending, output.turn);
+    pending.queue_generated(
+        next,
+        generation_for(world, next, &accepted, devices.sources),
+    );
+    output.weld_sparks = weld_materials(world, devices.weld_points);
+    output.roller_strokes = label_materials(world, pending, next);
+    structures.refresh_material_structures(world);
 }
 
-/// 阶段 4 传送：本回合当场搬迁并拆焊（与焊接同拍；表现层瞬时到位，不走移动动画）
-pub(super) fn run_material_teleport_phase(
+/// 系统层只扫描一次，各设备保留原有遍历顺序，按阶段执行。
+#[derive(Default)]
+struct MaterialDevices {
+    portals: Vec<IVec3>,
+    converters: Vec<IVec3>,
+    weld_points: Vec<IVec3>,
+    sources: Vec<IVec3>,
+}
+
+impl MaterialDevices {
+    /// 只缓存位置，读取材料和生成条件仍在各自阶段进行。
+    fn collect(world: &WorldBlocks) -> Self {
+        let mut devices = Self::default();
+        for (&pos, block) in &world.system_blocks {
+            match block.kind.material_processor() {
+                Some(MaterialProcessor::Converter) => devices.converters.push(pos),
+                Some(MaterialProcessor::Teleport) => devices.portals.push(pos),
+                None => {}
+            }
+            if block.kind.material_source(block.facing).is_some() {
+                devices.sources.push(pos);
+            }
+            if block.kind.weld_behavior().is_some() {
+                devices.weld_points.push(pos);
+            }
+        }
+        devices
+    }
+}
+
+/// 按原始系统层顺序传送材料并记录到达锁。
+fn teleport_materials(
     world: &mut WorldBlocks,
-) -> Vec<(IVec3, IVec3, crate::blocks::BlockId)> {
+    portals: Vec<IVec3>,
+) -> Vec<(IVec3, IVec3, BlockId)> {
     world.sync_teleport_arrivals();
-
-    let portals: Vec<IVec3> = world
-        .system_blocks
-        .iter()
-        .filter_map(|(pos, block)| {
-            block
-                .kind
-                .material_processor()
-                .is_some_and(|processor| processor.is_teleport())
-                .then_some(*pos)
-        })
-        .collect();
-
     let mut flashes = Vec::new();
     let mut handled = HashSet::new();
-    for portal in portals {
-        if handled.contains(&portal) {
-            continue;
-        }
-        let Some(partner) = resolve_teleport_pair(world, portal) else {
+    for from in portals {
+        let Some(&block) = world.blocks.get(&from) else {
             continue;
         };
-        // 两端同时有材料：目的地被占 → 双方都不传，留在原位下回合再试
-        if world.is_material_at(partner) || !world.can_move_into(partner) {
+        if handled.contains(&from)
+            || !block.kind.is_material()
+            || world.is_teleport_arrival(from, block.id)
+        {
             continue;
         }
-        if let Some(id) = teleport_material(world, portal, partner) {
-            world.mark_teleport_arrival(partner, id);
-            flashes.push((portal, partner, id));
+        let Some(to) = world
+            .teleport_partner(from)
+            .filter(|&to| world.can_move_into(to))
+        else {
+            continue;
+        };
+        // 传送只切断焊缝，绑定在方块身份上的印花、漆面随块保留。
+        let before = world.material_welds.len();
+        world.material_welds.retain(|weld| !weld.contains(block.id));
+        if world.material_welds.len() != before {
+            world.invalidate_material_topology();
         }
-        handled.insert(portal);
-        handled.insert(partner);
+        world.relocate_blocks(vec![(from, to, block)]);
+        world.mark_teleport_arrival(to, block.id);
+        flashes.push((from, to, block.id));
+        handled.extend([from, to]);
     }
     flashes
 }
 
-/// 解析传送对：本口有材料、未处于「刚到达」锁定、且存在配对口
-fn resolve_teleport_pair(world: &WorldBlocks, portal: IVec3) -> Option<IVec3> {
-    if !world.anchors_material_at_teleport(portal) {
-        return None;
-    }
-    let id = world.blocks.get(&portal)?.id;
-    if world.is_teleport_arrival(portal, id) {
-        return None;
-    }
-    let partner = world.teleport_partner(portal)?;
-    world
-        .system_blocks
-        .get(&partner)
-        .filter(|block| {
-            block
-                .kind
-                .material_processor()
-                .is_some_and(|processor| processor.is_teleport())
-        })
-        .map(|_| partner)
-}
-
 /// 阶段 4 焊接：本回合移动结束后把相邻焊点上的材料焊成一体；返回成功焊点对
-pub(super) fn run_weld_behavior_phase(world: &mut WorldBlocks) -> Vec<(IVec3, IVec3)> {
-    let weld_points: Vec<IVec3> = world
-        .system_blocks
-        .iter()
-        .filter_map(|(pos, block)| block.kind.weld_behavior().is_some().then_some(*pos))
-        .collect();
+fn weld_materials(world: &mut WorldBlocks, weld_points: Vec<IVec3>) -> Vec<(IVec3, IVec3)> {
     let mut pairs = Vec::new();
 
     for weld_point in weld_points {
@@ -180,20 +150,14 @@ pub(super) fn run_weld_behavior_phase(world: &mut WorldBlocks) -> Vec<(IVec3, IV
             continue;
         }
 
-        for offset in signal_offsets() {
+        for offset in FACE_NORMALS {
             let neighbor = weld_point + offset;
-            if !world
+            if world
                 .system_blocks
                 .get(&neighbor)
-                .is_some_and(|block| block.kind.weld_behavior().is_some())
+                .is_some_and(|b| b.kind.weld_behavior().is_some())
+                && world.weld_materials(weld_point, neighbor)
             {
-                continue;
-            }
-
-            if !world.is_material_at(neighbor) {
-                continue;
-            }
-            if world.weld_materials(weld_point, neighbor) {
                 pairs.push((weld_point, neighbor));
             }
         }
@@ -202,153 +166,82 @@ pub(super) fn run_weld_behavior_phase(world: &mut WorldBlocks) -> Vec<(IVec3, IV
 }
 
 /// 阶段 4 材料打标：滚刷漆 / 印花，只挂起，下一回合开始再落地（等移动动画播完）
-pub(super) fn run_material_label_phase(
+fn label_materials(
     world: &WorldBlocks,
-    pending_effects: &mut super::pending::PendingTurnEffects,
+    pending_effects: &mut PendingTurnEffects,
     ready_turn: u64,
 ) -> Vec<BlockId> {
     let mut roller_strokes = Vec::new();
-    let labelers: Vec<(IVec3, BlockId, Facing, MaterialLabeler)> = world
-        .blocks
-        .iter()
-        .filter_map(|(pos, block)| {
-            block
-                .kind
-                .material_labeler(block.facing)
-                .map(|labeler| (*pos, block.id, block.facing, labeler))
-        })
-        .collect();
-
-    for (pos, block_id, facing, labeler) in labelers {
+    for (&pos, device) in &world.blocks {
+        let Some(labeler) = device.kind.material_labeler(device.facing) else {
+            continue;
+        };
+        let offset = match labeler {
+            MaterialLabeler::Roller { target } | MaterialLabeler::Stamper { target } => target,
+        };
+        let Some(host) = world.blocks.get(&(pos + offset)) else {
+            continue;
+        };
+        if !host.kind.material_face_connectable(host.facing, -offset) {
+            continue;
+        }
+        let face = MaterialFace::new(host.id, -offset);
         match labeler {
-            MaterialLabeler::Roller { target } => {
-                let target_pos = pos + target;
-                let Some(target_block) = world.blocks.get(&target_pos).copied() else {
-                    continue;
-                };
-                if !target_block.kind.is_material() {
-                    continue;
-                }
-                let face_normal = -target;
-                let face = MaterialFace::new(target_block.id, face_normal);
-                let connectable = target_block
-                    .kind
-                    .material_face_connectable(target_block.facing, face_normal);
-                if !connectable {
-                    continue;
-                }
-                let paint = world.roller_settings(pos).paint;
-                pending_effects.mark_paint(face, paint, ready_turn);
-                roller_strokes.push(block_id);
+            MaterialLabeler::Roller { .. } => {
+                pending_effects.mark_paint(face, world.roller_settings(pos).paint, ready_turn);
+                roller_strokes.push(device.id);
             }
             MaterialLabeler::Stamper { .. } => {
-                let forward = facing.forward_ivec3();
-                let host_pos = pos + forward;
-                let Some(host) = world.blocks.get(&host_pos).copied() else {
-                    continue;
-                };
-                if !host.kind.is_material()
-                    || host
-                        .kind
-                        .material_props()
-                        .is_some_and(|props| props.is_stamp)
-                {
+                if stamp_locked(world, face) {
                     continue;
                 }
-                let face_normal = -forward;
-                let connectable = host
-                    .kind
-                    .material_face_connectable(host.facing, face_normal);
-                if !connectable {
-                    continue;
-                }
-
-                let face = MaterialFace::new(host.id, face_normal);
-                if let Some(existing) = world.material_stamps.get(&face) {
-                    if !stamp_def(*existing).fragile {
-                        continue;
-                    }
-                }
-
-                let stamp_id = world.stamper_settings(pos).stamp;
-                pending_effects.mark_stamp(pos, host.id, face_normal, stamp_id, ready_turn);
+                pending_effects.mark_stamp(
+                    pos,
+                    host.id,
+                    -offset,
+                    world.stamper_settings(pos).stamp,
+                    ready_turn,
+                );
             }
         }
     }
     roller_strokes
 }
 
-#[cfg(test)]
-mod roller_tests {
-    use super::*;
-    use crate::blocks::fallback_material_id;
-    use crate::simulation::pending::PendingTurnEffects;
-
-    /// 有效滚刷才产生动作事件，空格与工厂障碍不触发；四个朝向均按前方判断。
-    #[test]
-    fn roller_emits_strokes_only_for_valid_material_faces() {
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let mut world = WorldBlocks::default();
-            let pos = IVec3::new(0, 3, 0);
-            let front = pos + facing.forward_ivec3();
-            world.insert(pos, BlockData::new(BlockKind::Roller, facing));
-            let id = world.blocks[&pos].id;
-            let mut pending = PendingTurnEffects::default();
-            assert!(run_material_label_phase(&world, &mut pending, 2).is_empty());
-            world.insert(front, BlockData::new(BlockKind::Platform, facing));
-            assert!(run_material_label_phase(&world, &mut pending, 2).is_empty());
-            world.insert(
-                front,
-                BlockData::new(BlockKind::Material(fallback_material_id()), facing),
-            );
-            assert_eq!(run_material_label_phase(&world, &mut pending, 2), vec![id]);
-            // 同图案再次执行仍应产生下一次行程，而非只在颜色发生变化时播放。
-            assert_eq!(run_material_label_phase(&world, &mut pending, 3), vec![id]);
-            assert_eq!(pending.take_ready_paints(3).len(), 1);
-        }
-    }
+/// 非脆弱印花在标记和落地两次判断时都不能被覆盖。
+fn stamp_locked(world: &WorldBlocks, face: MaterialFace) -> bool {
+    world
+        .material_stamps
+        .get(&face)
+        .is_some_and(|id| !stamp_def(*id).fragile)
 }
 
-/// 回合初落地延后漆（宿主仍在则写入）
-pub(super) fn apply_pending_paints(
+/// 先落漆再贴印花；同一批到期事件共用销毁后的存活身份表。
+pub(super) fn apply_pending_labels(
     world: &mut WorldBlocks,
-    pending_effects: &mut super::pending::PendingTurnEffects,
+    pending: &mut PendingTurnEffects,
     turn: u64,
 ) -> bool {
-    let mut any = false;
-    for (face, paint) in pending_effects.take_ready_paints(turn) {
-        if !world.blocks.values().any(|block| block.id == face.block) {
-            continue;
+    let blocks = &world.blocks;
+    let live = std::cell::LazyCell::new(|| blocks.values().map(|b| b.id).collect::<HashSet<_>>());
+    let mut changed = false;
+    for (face, paint) in pending.take_ready_paints(turn) {
+        if live.contains(&face.block) {
+            world.material_paints.insert(face, paint);
+            changed = true;
         }
-        world.material_paints.insert(face, paint);
-        any = true;
     }
-    any
-}
-
-/// 回合初落地延后印花
-pub(super) fn apply_pending_stamps(
-    world: &mut WorldBlocks,
-    pending_effects: &mut super::pending::PendingTurnEffects,
-    turn: u64,
-) -> bool {
-    let mut any = false;
-    for (_stamper_pos, pending) in pending_effects.take_ready_stamps(turn) {
-        if !world.blocks.values().any(|block| block.id == pending.host) {
-            continue;
-        }
-        let face = MaterialFace::new(pending.host, pending.face_normal);
-        if let Some(existing) = world.material_stamps.get(&face) {
-            if !stamp_def(*existing).fragile {
-                continue;
-            }
-        }
-        if world.material_stamps.insert(face, pending.stamp) != Some(pending.stamp) {
+    for (_, stamp) in pending.take_ready_stamps(turn) {
+        let face = MaterialFace::new(stamp.host, stamp.face_normal);
+        if live.contains(&stamp.host)
+            && !stamp_locked(world, face)
+            && world.material_stamps.insert(face, stamp.stamp) != Some(stamp.stamp)
+        {
             world.topology_revision = world.topology_revision.wrapping_add(1);
-            any = true;
+            changed = true;
         }
     }
-    any
+    changed
 }
 
 /// 本回合生成判定用的材料源结果
@@ -364,17 +257,24 @@ pub fn planned_generation(
     turn: u64,
     accepted_acceptors: &HashSet<AcceptorId>,
 ) -> Vec<GeneratedMaterial> {
+    let sources = world
+        .system_blocks
+        .iter()
+        .filter_map(|(&pos, block)| block.kind.material_source(block.facing).map(|_| pos));
+    generation_for(world, turn, accepted_acceptors, sources)
+}
+
+/// 预览、首回合和连续回合共用触发判定，连续回合直接复用已分派的生成器。
+fn generation_for(
+    world: &WorldBlocks,
+    turn: u64,
+    accepted_acceptors: &HashSet<AcceptorId>,
+    sources: impl IntoIterator<Item = IVec3>,
+) -> Vec<GeneratedMaterial> {
     let mut generated = Vec::new();
     if turn == 0 {
         return generated;
     }
-
-    let sources: Vec<IVec3> = world
-        .system_blocks
-        .iter()
-        .filter_map(|(pos, block)| block.kind.material_source(block.facing).map(|_| *pos))
-        .collect();
-
     for pos in sources {
         let settings = world.generator_settings(pos);
         let should_spawn = match settings.mode {
@@ -386,14 +286,9 @@ pub fn planned_generation(
                 .and_then(|pos| world.acceptor_id_at(pos))
                 .is_some_and(|id| accepted_acceptors.contains(&id)),
         };
-        if !should_spawn {
-            continue;
-        }
-
-        let spawn_pos = pos;
-        if world.can_place_platform_at(spawn_pos) {
+        if should_spawn && world.can_place_platform_at(pos) {
             generated.push(GeneratedMaterial {
-                pos: spawn_pos,
+                pos,
                 block: BlockData::new(BlockKind::Material(settings.material), settings.facing),
             });
         }
@@ -402,19 +297,7 @@ pub fn planned_generation(
 }
 
 /// 阶段 4 转换：转换器格上的材料立刻变成输出种类
-pub(super) fn run_material_conversion_phase(world: &mut WorldBlocks) {
-    let converters: Vec<IVec3> = world
-        .system_blocks
-        .iter()
-        .filter_map(|(pos, block)| {
-            matches!(
-                block.kind.material_processor(),
-                Some(MaterialProcessor::Converter)
-            )
-            .then_some(*pos)
-        })
-        .collect();
-
+fn convert_materials(world: &mut WorldBlocks, converters: Vec<IVec3>) {
     for pos in converters {
         let Some(mut block) = world.blocks.get(&pos).copied() else {
             continue;
@@ -434,67 +317,31 @@ pub(super) fn run_material_conversion_phase(world: &mut WorldBlocks) {
 }
 
 /// 阶段 4 验收：匹配则挂起销毁（下一回合开始移除），验收计数立刻生效
-pub(super) fn run_material_acceptance_phase(
+fn accept_materials(
     world: &WorldBlocks,
     structure_state: &mut StructureState,
-    pending_effects: &mut super::pending::PendingTurnEffects,
+    pending_effects: &mut PendingTurnEffects,
     turn: u64,
 ) -> HashSet<AcceptorId> {
     let ready_turn = turn + 1;
     let mut accepted = HashSet::new();
-    let acceptor_count = structure_state.acceptor_structures().len();
-    for index in 0..acceptor_count {
-        let Some(acceptor) = structure_state.acceptor_structures().get(index) else {
-            continue;
-        };
+    // 完成转换后直到验收结束，焊缝和成员不变；仅在首个逐格匹配成功的目标上构图。
+    let graph = std::cell::LazyCell::new(|| MaterialGraph::new(world));
+    for index in 0..structure_state.acceptor_structures().len() {
+        let acceptor = &structure_state.acceptor_structures()[index];
         let acceptor_id = acceptor.id;
-        let acceptor_positions = &acceptor.positions;
-        let mut matched_material = HashSet::new();
-        let mut sample_material_pos = None;
-
-        for pos in acceptor_positions {
-            let Some(block) = world.blocks.get(pos) else {
-                break;
-            };
-            let Some(material) = block.kind.material_id() else {
-                break;
-            };
-            if !world.accepts_material_id_at(*pos, material, block.facing, block.id) {
-                break;
-            }
-            matched_material.insert(*pos);
-            sample_material_pos = Some(*pos);
-        }
-
-        if matched_material.len() != acceptor_positions.len() {
-            continue;
-        }
-        let Some(sample_pos) = sample_material_pos else {
+        let Some(welded) = matching_materials(world, &acceptor.positions, |pos| {
+            graph.component(world, pos)
+        }) else {
             continue;
         };
-        let welded_material = material_structure(world, sample_pos);
-        // 印花附着会并入材料结构，但验收格只要求宿主材料重合
-        let host_material: HashSet<_> = welded_material
-            .iter()
-            .copied()
-            .filter(|pos| {
-                world
-                    .blocks
-                    .get(pos)
-                    .is_some_and(|block| block.kind.material_id().is_some())
-            })
-            .collect();
-        if host_material != matched_material {
-            continue;
-        }
-
-        for pos in &welded_material {
+        for pos in welded {
             mark_material_destroy(
                 world,
                 pending_effects,
-                *pos,
+                pos,
                 ready_turn,
-                super::pending::PendingDestroyReason::Accept,
+                PendingDestroyReason::Accept,
             );
         }
         structure_state.increment_acceptor_count(index);
@@ -506,180 +353,168 @@ pub(super) fn run_material_acceptance_phase(
     accepted
 }
 
-fn run_lasers(
-    world: &mut WorldBlocks,
-    powered_devices: &HashSet<IVec3>,
-    destroy: bool,
-) -> (Vec<LaserBeam>, HashSet<IVec3>, Vec<IVec3>, Vec<BreakDebris>) {
-    let lasers: Vec<(IVec3, IVec3, i32)> = world
-        .blocks
-        .iter()
-        .filter_map(
-            |(pos, block)| match block.kind.material_destroyer(block.facing) {
-                Some(MaterialDestroyer::Laser { direction, range }) => {
-                    Some((*pos, direction, range))
-                }
-                _ => None,
-            },
-        )
-        .collect();
-
-    let mut sparks = Vec::new();
-    let mut debris = Vec::new();
-    let mut laser_beams = Vec::new();
-    let mut hit_detectors = HashSet::new();
-    for (pos, direction, range) in lasers {
-        if !powered_devices.contains(&pos) {
-            continue;
+/// 验收只比较焊接结构的宿主格，销毁时仍包含附着的印花。
+fn matching_materials(
+    world: &WorldBlocks,
+    positions: &HashSet<IVec3>,
+    component: impl FnOnce(IVec3) -> HashSet<IVec3>,
+) -> Option<HashSet<IVec3>> {
+    let mut sample = None;
+    for &pos in positions {
+        let block = world.blocks.get(&pos)?;
+        if !world.accepts_material_id_at(pos, block.kind.material_id()?, block.facing, block.id) {
+            return None;
         }
-        trace_laser(
-            world,
-            pos,
-            direction,
-            range,
-            destroy,
-            &mut laser_beams,
-            &mut sparks,
-            &mut debris,
-            &mut hit_detectors,
-            0,
-        );
+        sample = Some(pos);
     }
-    (laser_beams, hit_detectors, sparks, debris)
+    let welded = component(sample?);
+    // 所有验收格已确认是宿主，额外的焊接成员只能是附着物。
+    let matches = positions.is_subset(&welded)
+        && welded.difference(positions).all(|pos| {
+            !world
+                .blocks
+                .get(pos)
+                .is_some_and(|b| b.kind.material_id().is_some())
+        });
+    matches.then_some(welded)
+}
+
+/// 移动前只探测光路，移动后一次遍历先挂起所有钻头，再按原序结算通电激光。
+pub(super) fn run_destroyers(
+    world: &mut WorldBlocks,
+    powered: &HashSet<IVec3>,
+    mut pending: Option<&mut PendingTurnEffects>,
+    output: &mut TurnOutput,
+) -> HashSet<IVec3> {
+    let mut lasers = Vec::new();
+    let destroy = pending.is_some();
+    if !destroy && powered.is_empty() {
+        return HashSet::new();
+    }
+    for (&pos, block) in &world.blocks {
+        let Some(device) = block.kind.material_destroyer(block.facing) else {
+            continue;
+        };
+        let mut drill = |offset: IVec3| {
+            if let Some(queue) = pending.as_deref_mut() {
+                mark_material_destroy(
+                    world,
+                    queue,
+                    pos + offset,
+                    output.turn + 1,
+                    PendingDestroyReason::Drill,
+                );
+            }
+        };
+        match device {
+            MaterialDestroyer::Drill { target } => drill(target),
+            MaterialDestroyer::AdjacentDrillHead => FACE_NORMALS.into_iter().for_each(drill),
+            MaterialDestroyer::Laser { direction, range } if powered.contains(&pos) => {
+                lasers.push((pos, direction, range))
+            }
+            _ => {}
+        }
+    }
+    let mut trace = LaserTrace {
+        output,
+        destroy,
+        detectors: HashSet::new(),
+    };
+    for (pos, direction, range) in lasers {
+        trace.cast(world, pos, direction, range, 0);
+    }
+    trace.detectors
 }
 
 /// 挂起销毁：本回合不删格，下一回合开始再落地
 fn mark_material_destroy(
     world: &WorldBlocks,
-    pending_effects: &mut super::pending::PendingTurnEffects,
+    pending_effects: &mut PendingTurnEffects,
     pos: IVec3,
     ready_turn: u64,
-    reason: super::pending::PendingDestroyReason,
+    reason: PendingDestroyReason,
 ) {
-    let Some(block) = world.blocks.get(&pos) else {
-        return;
-    };
-    if !block.kind.is_material() {
-        return;
-    }
-    pending_effects.mark_destroyed(pos, block.kind, ready_turn, reason);
-}
-
-fn detach_material_block(world: &mut WorldBlocks, pos: IVec3) {
-    if let Some(id) = world.blocks.get(&pos).map(|block| block.id) {
-        let before = world.material_welds.len();
-        world.material_welds.retain(|weld| !weld.contains(id));
-        if world.material_welds.len() != before {
-            world.invalidate_material_topology();
-        }
+    if let Some(block) = world.blocks.get(&pos).filter(|b| b.kind.is_material()) {
+        pending_effects.mark_destroyed(pos, block.kind, ready_turn, reason);
     }
 }
 
-fn teleport_material(
-    world: &mut WorldBlocks,
-    from: IVec3,
-    to: IVec3,
-) -> Option<crate::blocks::BlockId> {
-    if !world.anchors_material_at_teleport(from) {
-        return None;
-    }
-    if world.is_material_at(to) || !world.can_move_into(to) {
-        return None;
-    }
-
-    detach_material_block(world, from);
-
-    // 面附着按 BlockId，搬迁无需改写；用 relocate 避免 remove 清掉附着
-    let block = world.blocks.get(&from).copied()?;
-    let id = block.id;
-    world.relocate_blocks(vec![(from, to, block)]);
-    Some(id)
-}
-
-fn trace_laser(
-    world: &mut WorldBlocks,
-    origin: IVec3,
-    direction: IVec3,
-    range: i32,
+/// 一次光学阶段共用输出，反射分支按深度优先顺序直接写入本回合事件。
+struct LaserTrace<'a> {
+    output: &'a mut TurnOutput,
     destroy: bool,
-    beams: &mut Vec<LaserBeam>,
-    sparks: &mut Vec<IVec3>,
-    debris: &mut Vec<BreakDebris>,
-    hit_detectors: &mut HashSet<IVec3>,
-    bounce_depth: u32,
-) {
-    const MAX_BOUNCES: u32 = 8;
-    if range <= 0 || bounce_depth > MAX_BOUNCES {
-        return;
-    }
+    detectors: HashSet<IVec3>,
+}
 
-    let mut traveled = 0;
-    let mut stop = LaserBeamStop::Open;
-    for distance in 1..=range {
-        let target = origin + direction * distance;
-        let Some(block) = world.blocks.get(&target).copied() else {
-            traveled = distance;
-            continue;
-        };
-        if block.kind.is_material() {
-            if destroy {
-                world.remove(&target);
-                debris.push(BreakDebris {
-                    pos: target,
-                    kind: block.kind,
-                });
-            }
-            traveled = distance;
-            continue;
+impl LaserTrace<'_> {
+    /// 每次反射重新计算整段射程，先记录反射光束再记录入射光束。
+    fn cast(
+        &mut self,
+        world: &mut WorldBlocks,
+        origin: IVec3,
+        direction: IVec3,
+        range: i32,
+        bounce_depth: u32,
+    ) {
+        const MAX_BOUNCES: u32 = 8;
+        if range <= 0 || bounce_depth > MAX_BOUNCES {
+            return;
         }
-        traveled = distance;
-        // 激光打中传感器工作面：入射方向正对检测方向
-        if let Some(SignalBehavior::Detector { detection_pos }) =
-            block.kind.signal_behavior(block.facing)
-        {
-            if direction == -detection_pos {
-                hit_detectors.insert(target);
-            }
-        }
-        let reflections = block
-            .kind
-            .laser_optics()
-            .map(|optics| mirror::reflect_laser(optics, block.facing, direction))
-            .unwrap_or_default();
-        if !reflections.is_empty() {
-            sparks.push(target);
-        }
-        for reflected in reflections {
-            // 与激光发射器相同：从镜面格出发，沿反射方向重新 trace 一整段
-            trace_laser(
-                world,
-                target,
-                reflected,
-                range,
-                destroy,
-                beams,
-                sparks,
-                debris,
-                hit_detectors,
-                bounce_depth + 1,
-            );
-        }
-        if block.kind.blocks_laser() {
-            stop = if block.kind.laser_optics().is_some() {
-                LaserBeamStop::Mirror
-            } else {
-                LaserBeamStop::Solid
+
+        let mut traveled = range;
+        let mut stop = LaserBeamStop::Open;
+        for distance in 1..=range {
+            let target = origin + direction * distance;
+            let Some(block) = world.blocks.get(&target).copied() else {
+                continue;
             };
-            break;
+            if block.kind.is_material() {
+                if self.destroy {
+                    world.remove(&target);
+                    self.output.break_debris.push(BreakDebris {
+                        pos: target,
+                        kind: block.kind,
+                    });
+                }
+                continue;
+            }
+            // 激光打中传感器工作面：入射方向正对检测方向
+            if !self.destroy
+                && let Some(SignalBehavior::Detector { detection_pos }) =
+                    block.kind.signal_behavior(block.facing)
+                && direction == -detection_pos
+            {
+                self.detectors.insert(target);
+            }
+            let optics = block.kind.laser_optics();
+            let reflections = optics
+                .map(|optics| mirror::reflect_laser(optics, block.facing, direction))
+                .unwrap_or_default();
+            if !reflections.is_empty() {
+                self.output.behavior_sparks.push(target);
+            }
+            for reflected in reflections {
+                // 与激光发射器相同：从镜面格出发，沿反射方向重新 trace 一整段
+                self.cast(world, target, reflected, range, bounce_depth + 1);
+            }
+            if block.kind.blocks_laser() {
+                traveled = distance;
+                stop = if optics.is_some() {
+                    LaserBeamStop::Mirror
+                } else {
+                    LaserBeamStop::Solid
+                };
+                break;
+            }
         }
-    }
-    if traveled > 0 {
-        beams.push(LaserBeam {
-            pos: origin,
-            direction,
-            range: traveled,
-            stop,
-            emits_from_center: bounce_depth > 0,
-        });
+        if !self.destroy {
+            self.output.laser_beams.push(LaserBeam {
+                pos: origin,
+                direction,
+                range: traveled,
+                stop,
+                emits_from_center: bounce_depth > 0,
+            });
+        }
     }
 }

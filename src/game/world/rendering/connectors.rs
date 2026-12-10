@@ -1,7 +1,9 @@
 use bevy::prelude::*;
 
 use crate::game::blocks::BlockPresent;
-use crate::game::blocks::{BlockData, WeldConnectorBehavior, WireConnectorBehavior};
+use crate::game::blocks::{
+    BlockData, RenderBehavior, WeldConnectorBehavior, WireConnectorBehavior,
+};
 use crate::game::world::grid::WorldBlocks;
 
 /// 面标记贴在方块表面：平面默认法线 +Y，按世界法线旋转；`surface_outset` 沿法线再外推
@@ -24,8 +26,8 @@ pub(crate) fn light_panel_transform(normal: IVec3) -> Transform {
 }
 
 /// 判断方块是否在指定方向接受焊接连接
-pub(super) fn weld_connects_to(block: &BlockData, connector_from_block: IVec3) -> bool {
-    match block.kind.render_behavior(block.facing).weld_connector {
+pub(super) fn weld_connects_to(behavior: RenderBehavior, connector_from_block: IVec3) -> bool {
+    match behavior.weld_connector {
         Some(WeldConnectorBehavior::AllSides) => true,
         Some(WeldConnectorBehavior::Offset(offset)) => connector_from_block == offset,
         None => false,
@@ -38,14 +40,16 @@ pub(super) fn weld_neighbor_connects_to(
     neighbor: IVec3,
     connector_from_block: IVec3,
 ) -> bool {
-    if let Some(block) = world.system_blocks().get(&neighbor) {
-        return weld_connects_to(block, connector_from_block);
-    }
-
     world
-        .blocks()
+        .system_blocks()
         .get(&neighbor)
-        .is_some_and(|block| weld_connects_to(block, connector_from_block))
+        .or_else(|| world.blocks().get(&neighbor))
+        .is_some_and(|block| {
+            weld_connects_to(
+                block.kind.render_behavior(block.facing),
+                connector_from_block,
+            )
+        })
 }
 
 /// 把世界方向偏移转成方块局部连接偏移
@@ -58,23 +62,11 @@ pub(super) fn local_connector_offset(data: BlockData, offset: IVec3) -> IVec3 {
 }
 
 /// 判断方块是否在指定方向接受电线连接
-pub(super) fn wire_connects_to(block: &BlockData, wire_from_block: IVec3) -> bool {
-    match block.kind.render_behavior(block.facing).wire_connector {
+pub(super) fn wire_connects_to(behavior: RenderBehavior, wire_from_block: IVec3) -> bool {
+    match behavior.wire_connector {
         Some(WireConnectorBehavior::Wire) => true,
         Some(WireConnectorBehavior::Device { blocked_offset }) => wire_from_block != blocked_offset,
         Some(WireConnectorBehavior::AllowOnly { offset }) => wire_from_block == offset,
         None => false,
     }
-}
-
-/// 信号/连接器六向偏移
-pub(crate) fn signal_neighbor_offsets() -> [IVec3; 6] {
-    [
-        IVec3::X,
-        IVec3::NEG_X,
-        IVec3::Y,
-        IVec3::NEG_Y,
-        IVec3::Z,
-        IVec3::NEG_Z,
-    ]
 }

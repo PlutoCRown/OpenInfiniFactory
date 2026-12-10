@@ -3,24 +3,17 @@ use bevy::prelude::*;
 
 use crate::game::session::exit_to_save_list_in_world;
 use crate::game::session::save_current_world_invalidate_in_world;
-use crate::game::ui::access::ui;
-use crate::game::ui::core::confirm_dialog::{ConfirmExtraButton, ConfirmProps, ConfirmResult};
+use crate::game::ui::core::confirm_dialog::{ConfirmProps, ConfirmResult};
 use crate::shared::save::{SaveSlot, SaveState, delete_save, invalidate_solutions_for_puzzle};
 
 use super::prompt::open_save_as_new_puzzle_prompt;
 
-pub const EXTRA_SAVE_AS: u32 = 1;
-
+/// 删除前展示实际存档名。
 pub fn open_delete_confirm(locale: &I18n, commands: &mut Commands, slot: SaveSlot) {
     let display = slot.display_name();
-    let spec = ConfirmProps {
-        title: locale.t("confirm.title").to_owned(),
-        message: locale.fmt("save.confirm_delete", &[("name", display.as_str())]),
-        confirm_text: locale.t("button.delete").to_owned(),
-        cancel_text: locale.t("button.cancel").to_owned(),
-        extra: None,
-    };
-    ui.open_confirm_then(commands, spec, move |result, world| {
+    let mut spec = ConfirmProps::new(locale, "save.confirm_delete", "button.delete", None);
+    spec.message = locale.fmt("save.confirm_delete", &[("name", &display)]);
+    spec.open(commands, move |result, world| {
         if !matches!(result, ConfirmResult::Confirmed) {
             return;
         }
@@ -44,50 +37,23 @@ pub fn open_delete_confirm(locale: &I18n, commands: &mut Commands, slot: SaveSlo
 
 /// 保存谜题将影响已有解法，局内保存和退出共用同一份提示。
 fn save_puzzle_confirmation(locale: &I18n) -> ConfirmProps {
-    ConfirmProps {
-        title: locale.t("confirm.title").to_owned(),
-        message: locale
-            .t("confirm.save_puzzle_invalidate_solutions")
-            .to_owned(),
-        confirm_text: locale.t("button.save_anyway").to_owned(),
-        cancel_text: locale.t("button.cancel").to_owned(),
-        extra: Some(ConfirmExtraButton {
-            text: locale.t("button.save_as").to_owned(),
-            tag: EXTRA_SAVE_AS,
-        }),
-    }
+    ConfirmProps::new(
+        locale,
+        "confirm.save_puzzle_invalidate_solutions",
+        "button.save_anyway",
+        Some("button.save_as"),
+    )
 }
 
-pub fn open_save_puzzle_confirm(locale: &I18n, commands: &mut Commands) {
-    let spec = save_puzzle_confirmation(locale);
-    ui.open_confirm_then(commands, spec, on_save_puzzle_confirm);
-}
-
-pub fn on_save_puzzle_confirm(result: ConfirmResult, world: &mut World) {
-    match result {
+/// 保存谜题时明确区分直接保存和保存后返回列表两种结果。
+pub fn open_save_puzzle_confirm(locale: &I18n, commands: &mut Commands, return_to_list: bool) {
+    save_puzzle_confirmation(locale).open(commands, move |result, world| match result {
+        ConfirmResult::Confirmed if return_to_list => exit_to_save_list_in_world(world, true, true),
         ConfirmResult::Confirmed => save_current_world_invalidate_in_world(world),
-        ConfirmResult::Extra(EXTRA_SAVE_AS) => {
+        ConfirmResult::Extra => {
             let locale = world.resource::<I18n>().clone();
-            open_save_as_new_puzzle_prompt(&locale, &mut world.commands(), false)
+            open_save_as_new_puzzle_prompt(&locale, &mut world.commands(), return_to_list)
         }
-        ConfirmResult::Cancelled | ConfirmResult::Extra(_) => {}
-    }
-}
-
-pub fn open_save_puzzle_confirm_before_exit(locale: &I18n, commands: &mut Commands) {
-    let spec = save_puzzle_confirmation(locale);
-    ui.open_confirm_then(commands, spec, on_save_puzzle_confirm_before_exit);
-}
-
-pub fn on_save_puzzle_confirm_before_exit(result: ConfirmResult, world: &mut World) {
-    match result {
-        ConfirmResult::Confirmed => {
-            exit_to_save_list_in_world(world, true, true);
-        }
-        ConfirmResult::Extra(EXTRA_SAVE_AS) => {
-            let locale = world.resource::<I18n>().clone();
-            open_save_as_new_puzzle_prompt(&locale, &mut world.commands(), true)
-        }
-        ConfirmResult::Cancelled | ConfirmResult::Extra(_) => {}
-    }
+        ConfirmResult::Cancelled => {}
+    });
 }

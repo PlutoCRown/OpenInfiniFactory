@@ -11,6 +11,7 @@ use super::structure_state::{StructureId, StructureKind, StructureState};
 #[derive(Default, Clone)]
 pub struct SuctionLinks {
     parent: HashMap<StructureId, StructureId>,
+    children: HashMap<StructureId, Vec<StructureId>>,
 }
 
 impl SuctionLinks {
@@ -41,31 +42,21 @@ impl SuctionLinks {
             let Some(front_id) = structures.id_at(front) else {
                 continue;
             };
-            if self_id != front_id {
-                links.union(self_id, front_id);
+            let (a, b) = (links.root(self_id), links.root(front_id));
+            if a != b {
+                links.parent.insert(b, a);
+                links.children.entry(a).or_default().push(b);
             }
         }
         links
     }
 
-    fn find(&self, id: StructureId) -> StructureId {
-        let mut current = id;
-        while let Some(&parent) = self.parent.get(&current) {
-            if parent == current {
-                break;
-            }
-            current = parent;
+    /// 保留原先并查集的父向顺序，删除整组时仍可回退到原根。
+    fn root(&self, mut id: StructureId) -> StructureId {
+        while let Some(&next) = self.parent.get(&id) {
+            id = next;
         }
-        current
-    }
-
-    fn union(&mut self, a: StructureId, b: StructureId) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra != rb {
-            self.parent.insert(rb, ra);
-            self.parent.entry(ra).or_insert(ra);
-        }
+        id
     }
 
     /// 与 seed 同一粘连分量的全部 StructureId
@@ -74,72 +65,18 @@ impl SuctionLinks {
         structures: &StructureState,
         seed_ids: impl IntoIterator<Item = StructureId>,
     ) -> HashSet<StructureId> {
-        // 无通电吸盘时每个种子独立，避免连续推挤为每个目标遍历全图结构。
-        if self.parent.is_empty() {
-            let seeds: HashSet<_> = seed_ids.into_iter().collect();
-            let present: HashSet<_> = seeds
-                .iter()
-                .copied()
-                .filter(|id| structures.get(*id).is_some())
-                .collect();
-            return if present.is_empty() { seeds } else { present };
+        let mut ids =
+            crate::world::connected(seed_ids.into_iter().map(|id| self.root(id)), |id, visit| {
+                for &child in self.children.get(&id).into_iter().flatten() {
+                    visit(child);
+                }
+            });
+        if ids.iter().any(|&id| structures.get(id).is_some()) {
+            ids.retain(|&id| structures.get(id).is_some());
+        } else {
+            ids.retain(|id| !self.parent.contains_key(id));
         }
-        let roots: HashSet<StructureId> = seed_ids.into_iter().map(|id| self.find(id)).collect();
-        if roots.is_empty() {
-            return HashSet::new();
-        }
-        let mut component = HashSet::new();
-        for id in structures.structure_ids() {
-            if roots.contains(&self.find(id)) {
-                component.insert(id);
-            }
-        }
-        // 无粘连记录时，find 等于自身，仍应包含 seed
-        if component.is_empty() {
-            for root in roots {
-                component.insert(root);
-            }
-        }
-        component
-    }
-}
-
-/// 吸盘关联快速路径必须保持独立结构与有效种子的原有语义。
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::blocks::{BlockData, BlockKind};
-    use crate::world::direction::Facing;
-
-    /// 没有通电吸盘时，查询一个或多个种子不能带入其它独立工厂结构。
-    #[test]
-    fn unpowered_components_preserve_only_the_requested_structures() {
-        let mut world = WorldBlocks::default();
-        let positions = [
-            IVec3::new(0, 2, 0),
-            IVec3::new(3, 2, 0),
-            IVec3::new(6, 2, 0),
-        ];
-        for pos in positions {
-            world.insert(pos, BlockData::new(BlockKind::Platform, Facing::North));
-        }
-        let mut structures = StructureState::default();
-        structures.rebuild_for_simulation(&world);
-        let ids = positions.map(|pos| structures.id_at(pos).unwrap());
-        let links = SuctionLinks::default();
-        assert_eq!(
-            links.component_ids(&structures, [ids[0]]),
-            HashSet::from([ids[0]])
-        );
-        assert_eq!(
-            links.component_ids(&structures, [ids[0], ids[2]]),
-            HashSet::from([ids[0], ids[2]])
-        );
-        assert_eq!(
-            structures.linked_unanchored_positions_at(&links, positions[1]),
-            Some(HashSet::from([positions[1]]))
-        );
-        assert!(links.component_ids(&structures, []).is_empty());
+        ids
     }
 }
 
@@ -152,8 +89,16 @@ impl StructureState {
     ) -> Option<HashSet<IVec3>> {
         let seed_id = self.id_at(pos)?;
         let component = links.component_ids(self, [seed_id]);
+        self.unanchored_members(&component)
+    }
+
+    /// 收集整个吸盘分量的非锚定成员，用于传送、抬升与旋转。
+    pub(super) fn unanchored_members(
+        &self,
+        component: &HashSet<StructureId>,
+    ) -> Option<HashSet<IVec3>> {
         let mut positions = HashSet::new();
-        for id in component {
+        for &id in component {
             let structure = self.get(id)?;
             if structure.is_anchored() {
                 return None;

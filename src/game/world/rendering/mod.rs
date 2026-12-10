@@ -7,19 +7,18 @@ pub(crate) mod connected_texture;
 mod connectors;
 pub(crate) mod depth_bias;
 mod directional_shadows;
-/// 按格子范围绘制选区和删除框。
-mod edit_bounds;
+/// 按透明绘制顺序叠加程序化天空和编辑框。
+mod view_layers;
 pub(crate) mod world_texture;
-pub(crate) use edit_bounds::{EditBounds, EditBoundsOverlay};
+pub(crate) use view_layers::{EditBounds, EditBoundsOverlay};
 mod frame_ready;
 mod fx;
 pub(crate) mod goal_ghost;
-mod goal_visual_sync;
-mod icons;
+/// 复用离屏图标相机与资源遍历供烘焙工具调用。
+pub(crate) mod icons;
 mod lighting;
 pub(crate) mod portal_material;
 mod previews;
-mod procedural_sky;
 mod reflections;
 mod scene;
 mod scene_chunks;
@@ -38,16 +37,10 @@ mod ssao_background;
 mod weld_arc;
 pub(crate) use incremental::{PendingTeleportSnap, refresh_animated_edit};
 mod scene_render;
-mod world_edit;
 
 pub use entity_index::BlockEntityIndex;
-pub use incremental::{
-    apply_pending_teleport_snaps, apply_turn_output, block_data_at, refresh_edit_changes,
-};
+pub use incremental::{apply_turn_output, block_data_at, refresh_edit_changes};
 pub use scene_render::SceneRenderMut;
-pub use world_edit::WorldEditScene;
-
-mod world_rebuild;
 
 pub use crate::game::world::render_assets::WorldRenderAssets;
 
@@ -61,36 +54,31 @@ pub(crate) use components::BlockIconRenderEntity;
 pub(crate) use components::GeneratorConfigMaterialPreview;
 pub use components::{
     AimFaceHighlight, BlockEntity, BlockEntityLayer, BlockIconAssets, BlockIconRenderRoot,
-    EditPreview, FactoryDebugOverlay, GameplayScene, HoverMarker, HoverStructureBounds,
-    PendingGeneratedPreview, PlacementPreview, StructureBounds, block_face_highlight_transform,
+    EditPreview, FactoryDebugOverlay, GameplayScene, HoverStructureBounds, PendingGeneratedPreview,
+    StructureBounds, block_face_highlight_transform,
 };
-pub(crate) use connectors::{light_panel_transform, signal_neighbor_offsets};
+pub(crate) use connectors::light_panel_transform;
 pub use frame_ready::SceneFrameReady;
+pub(crate) use frame_ready::WindowOutput;
 pub(crate) use fx::{SceneEffect, debris_quads};
-pub use fx::{
-    spawn_acceptance_sparks, spawn_break_debris, spawn_laser_beams, spawn_weld_bursts,
-    spawn_weld_sparks,
-};
-pub use goal_ghost::{GoalGhostMaterial, GoalGhostPlugin};
+pub use goal_ghost::GoalGhostMaterial;
 pub use icons::setup_block_icons;
 pub(crate) use lighting::{direct_illuminance, gameplay_ambient_light};
 pub use lighting::{environment_map_light, resolved_sun_direction};
-pub use portal_material::{PortalFlashQueue, PortalMaterial, PortalMaterialPlugin};
+pub use portal_material::{PortalFlashQueue, PortalMaterial};
 pub use previews::{despawn_edit_previews, spawn_block_preview};
-pub use scene::{
-    create_world_render_assets, gameplay_ssao, setup_scene, sync_ssao_settings,
-    sync_vsync_settings, sync_window_mode_settings, teardown_playing_scene,
-};
+pub(crate) use scene::{WorldRenderAssetDeps, setup_scene};
+pub use scene::{gameplay_ssao, sync_ssao_settings, teardown_playing_scene};
 pub use scene_chunks::{
     SceneChunkMeshes, clear_scene_chunks, forget_scene_chunks, rebuild_all_scene_chunks,
     sync_scene_chunks_for_positions,
 };
+pub use scene_render::{despawn_world, rebuild_world, rebuild_world_with_runtime_animations};
 pub use shadow_proxy_material::ShadowProxyMaterial;
-pub use skybox::SkyboxPlugin;
 pub use spawn::{SpawnBlockOpts, SpawnMode, spawn_pending_generated_block};
 pub(crate) use spawn::{factory_debug_overlay_material, spawn_factory_debug_overlay};
-pub use world_rebuild::{despawn_world, rebuild_world, rebuild_world_with_runtime_animations};
 
+use super::animation;
 use crate::game::schedule::GameSet;
 use crate::game::{material_blocks, scene_blocks};
 use bevy::camera::visibility::VisibilitySystems;
@@ -100,11 +88,13 @@ use bevy::prelude::*;
 pub struct WorldRenderingPlugin;
 
 impl Plugin for WorldRenderingPlugin {
+    /// 集中注册世界材质、环境系统和按表现顺序执行的动作。
     fn build(&self, app: &mut App) {
         directional_shadows::install_3d_shadow_view_filter(app);
         ssao_background::install_ssao_background_filter(app);
         app.init_resource::<BlockEntityIndex>()
             .init_resource::<SceneChunkMeshes>()
+            .init_resource::<PortalFlashQueue>()
             .init_resource::<connected_texture::ConnectedMaterialDirty>()
             .init_resource::<crate::game::cameras::GameplayRenderThrottle>()
             .init_resource::<scene_blocks::SceneBlockRegistry>()
@@ -115,12 +105,11 @@ impl Plugin for WorldRenderingPlugin {
             .init_resource::<bevy::light::DirectionalLightShadowMap>()
             .add_plugins((
                 frame_ready::SceneReadinessPlugin,
-                edit_bounds::EditBoundsPlugin,
-                SkyboxPlugin,
-                GoalGhostPlugin,
-                PortalMaterialPlugin,
+                view_layers::ViewLayersPlugin,
+                MaterialPlugin::<GoalGhostMaterial>::default(),
+                MaterialPlugin::<PortalMaterial>::default(),
                 weld_arc::WeldArcPlugin,
-                bevy::pbr::MaterialPlugin::<ShadowProxyMaterial>::default(),
+                MaterialPlugin::<ShadowProxyMaterial>::default(),
             ))
             .add_systems(
                 PostUpdate,
@@ -132,13 +121,22 @@ impl Plugin for WorldRenderingPlugin {
             )
             .add_systems(
                 Update,
+                goal_ghost::sync_goal_play_visual_on_builder_mode
+                    .in_set(GameSet::SimulationControls)
+                    .after(crate::game::systems::simulation_controls::simulation_controls),
+            )
+            .add_systems(
+                Update,
                 (
-                    crate::game::world::animation::animate_blocks,
-                    apply_pending_teleport_snaps,
+                    animation::animate_transforms,
+                    animation::spin_drills,
+                    fx::animate_effects,
+                    incremental::apply_pending_teleport_snaps,
+                    portal_material::update_portal_flashes,
                     connected_texture::update_material_tiles,
                     world_texture::settle_world_textures,
-                    crate::game::world::animation::scroll_conveyor_belts,
-                    crate::game::world::animation::update_lifter_disk_glow,
+                    animation::scroll_conveyor_belts,
+                    animation::update_lifter_disk_glow,
                     crate::game::world::roller_animation::animate_rollers,
                 )
                     .chain()
@@ -147,11 +145,11 @@ impl Plugin for WorldRenderingPlugin {
             .add_systems(
                 Update,
                 (
-                    sync_window_mode_settings,
-                    sync_vsync_settings,
+                    scene::sync_window_settings,
                     crate::game::cameras::sync_gameplay_view_image_size,
                     directional_shadows::sync_shadow_resolution
                         .run_if(resource_changed::<crate::shared::config::GameConfig>),
+                    skybox::sync_skybox,
                     lighting::sync_puzzle_lighting,
                     crate::game::cameras::sync_gameplay_render_rate,
                 )

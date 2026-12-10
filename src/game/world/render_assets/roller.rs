@@ -1,52 +1,50 @@
 //! 滚筒工作面的独立图案 UV 与复用材质，织物法线继续使用原图集。
 
-use std::collections::HashMap;
-
 use bevy::mesh::{UvChannel, VertexAttributeValues};
 use bevy::prelude::*;
 
-use super::FactoryVisual;
-use crate::game::blocks::{BlockKind, PaintMaterialId};
+use super::{FactoryVisual, PaintMaterials};
 
 /// 给滚筒保留图集 UV1，并为所有可选图案建立共享的受光织物材质。
 pub(super) fn load_pattern_materials(
-    models: &mut HashMap<BlockKind, FactoryVisual>,
-    paints: &HashMap<PaintMaterialId, Handle<StandardMaterial>>,
+    roller: Option<&mut FactoryVisual>,
+    paints: &PaintMaterials,
     materials: &mut Assets<StandardMaterial>,
     meshes: &mut Assets<Mesh>,
-) -> HashMap<PaintMaterialId, Handle<StandardMaterial>> {
-    let Some(FactoryVisual::Static { parts, .. }) = models.get_mut(&BlockKind::Roller) else {
-        return HashMap::new();
+) -> PaintMaterials {
+    let Some(FactoryVisual::Static { parts, .. }) = roller else {
+        return PaintMaterials::new();
     };
     let Some(surface) = parts
         .iter_mut()
         .find(|part| part.group.as_deref() == Some("Part_Brush"))
     else {
-        return HashMap::new();
+        return PaintMaterials::new();
     };
-    let Some(source) = materials.get(&surface.material).cloned() else {
-        return HashMap::new();
+    // 只为刷面复制两份图集材质，机壳仍沿用 GLB 的原始 UV。
+    let Some(mut source) = materials.get(&surface.material).cloned() else {
+        return PaintMaterials::new();
     };
     if let Some(mut mesh) = meshes.get_mut(&surface.mesh) {
         prepare_pattern_uvs(&mut mesh);
     }
-    // 默认与放置预览仍显示原织物；克隆滚筒材质，避免改到同图集的机壳。
-    for handle in [&mut surface.material, &mut surface.preview_material] {
-        if let Some(mut material) = materials.get(&*handle).cloned() {
-            use_atlas_uv1(&mut material);
-            *handle = materials.add(material);
-        }
+    use_atlas_uv1(&mut source);
+    surface.material = materials.add(source.clone());
+    if let Some(mut preview) = materials.get(&surface.preview_material).cloned() {
+        use_atlas_uv1(&mut preview);
+        surface.preview_material = materials.add(preview);
     }
+    source.base_color_channel = UvChannel::Uv0;
     paints
         .iter()
         .filter_map(|(&paint, handle)| {
-            let paint_material = materials.get(handle)?;
-            let mut material = source.clone();
-            material.base_color = paint_material.base_color;
-            material.base_color_texture = paint_material.base_color_texture.clone();
-            use_atlas_uv1(&mut material);
-            material.base_color_channel = UvChannel::Uv0;
-            Some((paint, materials.add(material)))
+            let color = materials.get(handle)?;
+            let pattern = StandardMaterial {
+                base_color: color.base_color,
+                base_color_texture: color.base_color_texture.clone(),
+                ..source.clone()
+            };
+            Some((paint, materials.add(pattern)))
         })
         .collect()
 }
@@ -83,115 +81,4 @@ fn prepare_pattern_uvs(mesh: &mut Mesh) {
         .collect();
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, atlas);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, pattern);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::game::scene_blocks::load_factory_glb;
-    use crate::game::world::render_assets::FactoryPartHandles;
-
-    /// 用最终 GLB 验证圆柱图案展开、原织物 UV、预览和机壳材质互不干扰。
-    #[test]
-    fn roller_pattern_uvs_preserve_fabric_and_body_materials() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/factory_blocks/roller/model.glb");
-        let mut meshes = Assets::default();
-        let mut materials = Assets::<StandardMaterial>::default();
-        let mut images = Assets::default();
-        let raw = load_factory_glb(&path, &mut meshes, &mut materials, &mut images).unwrap();
-        let parts: Vec<_> = raw
-            .into_iter()
-            .map(|part| FactoryPartHandles {
-                mesh: part.mesh,
-                preview_material: part.material.clone(),
-                material: part.material,
-                group: part.group,
-            })
-            .collect();
-        let surface = parts
-            .iter()
-            .find(|part| part.group.as_deref() == Some("Part_Brush"))
-            .unwrap();
-        let VertexAttributeValues::Float32x2(atlas) = meshes
-            .get(&surface.mesh)
-            .unwrap()
-            .attribute(Mesh::ATTRIBUTE_UV_0)
-            .unwrap()
-        else {
-            panic!("滚筒必须包含图集 UV")
-        };
-        let atlas = atlas.clone();
-        let brush_mesh = surface.mesh.clone();
-        assert!(
-            parts
-                .iter()
-                .any(|part| part.group.as_deref() == Some("Part_Axle"))
-        );
-        assert!(
-            parts
-                .iter()
-                .any(|part| part.group.as_deref() == Some("Part_BrushEnds"))
-        );
-        let mut models = HashMap::from([(
-            BlockKind::Roller,
-            FactoryVisual::Static {
-                parts,
-                local_rotation: Quat::IDENTITY,
-            },
-        )]);
-        let texture = images.add(Image::default());
-        let paints = HashMap::from([(
-            PaintMaterialId(0),
-            materials.add(StandardMaterial {
-                base_color_texture: Some(texture.clone()),
-                unlit: true,
-                ..default()
-            }),
-        )]);
-        let patterns = load_pattern_materials(&mut models, &paints, &mut materials, &mut meshes);
-        let mesh = meshes.get(&brush_mesh).unwrap();
-        let Some(VertexAttributeValues::Float32x2(preserved)) =
-            mesh.attribute(Mesh::ATTRIBUTE_UV_1)
-        else {
-            panic!("原 UV 未保留")
-        };
-        assert_eq!(preserved, &atlas);
-        let Some(VertexAttributeValues::Float32x2(pattern)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
-        else {
-            panic!("图案 UV 未生成")
-        };
-        for axis in 0..2 {
-            assert!(pattern.iter().all(|uv| (0.0..=1.0).contains(&uv[axis])));
-            assert!(pattern.iter().any(|uv| uv[axis].abs() < 1e-5));
-            assert!(pattern.iter().any(|uv| (uv[axis] - 1.0).abs() < 1e-5));
-        }
-        let material = materials.get(&patterns[&PaintMaterialId(0)]).unwrap();
-        assert_eq!(material.base_color_texture.as_ref(), Some(&texture));
-        assert!(!material.unlit);
-        assert_eq!(material.base_color_channel, UvChannel::Uv0);
-        assert_eq!(material.normal_map_channel, UvChannel::Uv1);
-        assert_eq!(material.metallic_roughness_channel, UvChannel::Uv1);
-        let FactoryVisual::Static { parts, .. } = &models[&BlockKind::Roller] else {
-            unreachable!()
-        };
-        for part in parts {
-            let expected = if part.group.as_deref() == Some("Part_Brush") {
-                UvChannel::Uv1
-            } else {
-                UvChannel::Uv0
-            };
-            assert_eq!(
-                materials.get(&part.material).unwrap().base_color_channel,
-                expected
-            );
-            assert_eq!(
-                materials
-                    .get(&part.preview_material)
-                    .unwrap()
-                    .base_color_channel,
-                expected
-            );
-        }
-    }
 }

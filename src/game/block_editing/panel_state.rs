@@ -1,21 +1,17 @@
+use super::spec::Slot;
 use bevy::prelude::*;
 
-use crate::game::state::UiPanelId;
-
-/// Which block-property dropdown is open: `(panel, slot)` where `slot` is block-defined.
+/// 当前打开的方块下拉框，直接保留目标槽及对应附着面。
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub struct OpenBlockPanelDropdown(pub Option<(UiPanelId, u8)>);
+pub struct OpenBlockPanelDropdown(pub(crate) Option<Slot>);
 
 impl OpenBlockPanelDropdown {
-    pub fn toggle(&mut self, panel: UiPanelId, slot: u8) {
-        let next = Some((panel, slot));
-        self.0 = if self.0 == next { None } else { next };
+    /// 同一个槽位再次点击时收起菜单。
+    pub(crate) fn toggle(&mut self, slot: Slot) {
+        self.0 = (self.0 != Some(slot)).then_some(slot);
     }
 
-    pub fn is_open(&self, panel: UiPanelId, slot: u8) -> bool {
-        self.0 == Some((panel, slot))
-    }
-
+    /// 关闭当前面板的下拉菜单。
     pub fn close(&mut self) {
         self.0 = None;
     }

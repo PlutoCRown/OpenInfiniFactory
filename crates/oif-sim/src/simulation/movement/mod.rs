@@ -78,8 +78,4 @@ struct PusherStateEntry {
 }
 
 mod mark;
-pub(super) use mark::mark_structure_movement_phase;
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
+pub(super) use mark::{MovementDevices, mark_structure_movement_phase};

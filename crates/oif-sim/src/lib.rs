@@ -6,7 +6,7 @@ pub mod simulation;
 pub mod world;
 
 pub use blocks::{
-    BlockData, BlockId, BlockKind, MaterialBlockId, MaterialProps, PaintMaterialId, StampMaterialId,
+    BlockData, BlockId, BlockKind, MaterialBlockId, PaintMaterialId, StampMaterialId,
 };
 pub use session::{SimSession, SimulationControl, SimulationDebugLog};
 pub use simulation::core::{TurnOutput, simulate_turn};

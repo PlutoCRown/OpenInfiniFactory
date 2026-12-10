@@ -1,179 +1,217 @@
-mod input;
+//! 世界变更统一记录、刷新和回放。
 mod patch;
 
-pub use input::edit_history_input;
-pub use patch::{
-    FacePanelDelta, WorldPatch, build_cell_patch, build_relocate_patch, build_rotation_patch,
-    capture_cell, capture_welds_for_ids, weld_diff,
-};
-
-use std::collections::HashSet;
-
+use crate::game::session::EditableWorldParams;
+use crate::game::simulation::markers::refresh_edited_markers;
+use crate::game::state::{PlacementState, SelectionSnapshot, SolutionState};
+use crate::game::systems::gameplay::GameplayPlayGate;
+use crate::game::ui::core::text_input::InlineTextEditState;
+use crate::game::world::{animation::BlockAnimation, grid::WorldBlocks};
+use crate::shared::config::{ActionKeyName, GameConfig};
 use bevy::prelude::*;
+use patch::WorldPatch;
+use std::collections::{HashMap, HashSet};
 
-use crate::game::state::{SelectionSnapshot, SelectionState};
-use crate::game::world::direction::Facing;
-use crate::game::world::grid::WorldBlocks;
-
-use patch::{CellSnapshot, SettingsDelta};
-
-const MAX_UNDO: usize = 128;
-
-/// 单条可撤销编辑命令
-#[derive(Clone, Debug)]
-pub struct EditCommand {
-    pub patch: WorldPatch,
-    /// 选区状态前后快照（创建/取消/搬移/复制选区时写入）
-    pub selection: Option<(SelectionSnapshot, SelectionSnapshot)>,
+/// 编辑命令可以只变更选区，也可以同时变更世界。
+struct EditCommand {
+    patch: WorldPatch,
+    selection: Option<(SelectionSnapshot, SelectionSnapshot)>,
 }
 
-/// 连续旋转合并缓冲
-#[derive(Clone, Debug)]
-struct PendingRotation {
-    pos: IVec3,
-    original: CellSnapshot,
-    current_facing: Facing,
-}
-
-/// 运行时编辑历史栈，不写入存档
+/// 运行时编辑历史栈，不写入存档。
 #[derive(Resource, Default)]
 pub struct EditHistory {
     undo: Vec<EditCommand>,
     redo: Vec<EditCommand>,
-    pending_rotation: Option<PendingRotation>,
+    rotation: Option<(IVec3, WorldPatch)>,
 }
 
 impl EditHistory {
+    /// 切换世界时清空本地撤销记录。
     pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-        self.pending_rotation = None;
+        *self = default();
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty() || self.pending_rotation.is_some()
+    /// 仅连续旋转同一格时保留合并窗口，切换目标或操作时先入栈。
+    pub(crate) fn finish_rotation_unless(&mut self, target: Option<IVec3>) {
+        if let Some((_, patch)) = self.rotation.take_if(|(pos, _)| Some(*pos) != target) {
+            self.push(patch, None);
+        }
     }
 
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+    /// 所有编辑共用入栈顺序，旋转只累积最后一份结果。
+    pub(crate) fn record(&mut self, patch: WorldPatch, kind: EditKind) {
+        let selection = match kind {
+            EditKind::Rotation(pos) => {
+                self.finish_rotation_unless(Some(pos));
+                if let Some((_, pending)) = &mut self.rotation {
+                    pending.merge_rotation(patch);
+                } else {
+                    self.rotation = Some((pos, patch));
+                }
+                return;
+            }
+            EditKind::Cells => None,
+            EditKind::Selection(before, after) => Some((before, after)),
+        };
+        self.finish_rotation_unless(None);
+        self.push(patch, selection);
     }
 
-    /// 提交一条补丁；会先冲刷未提交的旋转合并
-    pub fn record(&mut self, patch: WorldPatch) {
-        self.record_full(patch, None);
-    }
-
-    /// 提交补丁并附带选区状态变化
-    pub fn record_with_selection(
-        &mut self,
-        patch: WorldPatch,
-        before: SelectionSnapshot,
-        after: SelectionSnapshot,
-    ) {
-        self.record_full(patch, Some((before, after)));
-    }
-
-    fn record_full(
+    /// 丢弃重做分支并限制撤销栈大小。
+    fn push(
         &mut self,
         patch: WorldPatch,
         selection: Option<(SelectionSnapshot, SelectionSnapshot)>,
     ) {
-        self.flush_pending_rotation();
-        if patch.is_empty() {
-            match &selection {
-                Some((before, after)) if before != after => {}
-                _ => return,
-            }
-        }
-        self.push_command(EditCommand { patch, selection });
-    }
-
-    /// 旋转前准备：必要时冲刷其它格的待合并旋转
-    pub fn prepare_rotation(&mut self, world: &WorldBlocks, pos: IVec3) {
-        if self
-            .pending_rotation
-            .as_ref()
-            .is_some_and(|pending| pending.pos != pos)
-        {
-            self.flush_pending_rotation();
-        }
-        if self.pending_rotation.is_none() {
-            if let Some(original) = capture_cell(world, pos) {
-                let current_facing = original.block.facing;
-                self.pending_rotation = Some(PendingRotation {
-                    pos,
-                    original,
-                    current_facing,
-                });
-            }
-        }
-    }
-
-    /// 旋转完成后更新合并缓冲
-    pub fn finish_rotation(&mut self, pos: IVec3, facing: Facing) {
-        if let Some(pending) = &mut self.pending_rotation {
-            if pending.pos == pos {
-                pending.current_facing = facing;
-            }
-        }
-    }
-
-    /// 将连续旋转合并为一条命令
-    pub fn flush_pending_rotation(&mut self) {
-        let Some(pending) = self.pending_rotation.take() else {
+        if patch.is_empty() && selection.as_ref().is_none_or(|(a, b)| a == b) {
             return;
-        };
-        if let Some(patch) =
-            build_rotation_patch(pending.pos, pending.original, pending.current_facing)
-        {
-            self.push_command(EditCommand {
-                patch,
-                selection: None,
-            });
         }
-    }
-
-    pub fn undo(
-        &mut self,
-        world: &mut WorldBlocks,
-        selection: &mut SelectionState,
-    ) -> Option<&WorldPatch> {
-        self.flush_pending_rotation();
-        let command = self.undo.pop()?;
-        command.patch.apply_inverse(world);
-        if let Some((before, _)) = &command.selection {
-            before.apply_to(selection);
-        }
-        self.redo.push(command);
-        self.redo.last().map(|command| &command.patch)
-    }
-
-    pub fn redo(
-        &mut self,
-        world: &mut WorldBlocks,
-        selection: &mut SelectionState,
-    ) -> Option<&WorldPatch> {
-        self.flush_pending_rotation();
-        let command = self.redo.pop()?;
-        command.patch.apply_forward(world);
-        if let Some((_, after)) = &command.selection {
-            after.apply_to(selection);
-        }
-        self.undo.push(command);
-        self.undo.last().map(|command| &command.patch)
-    }
-
-    /// 追加已确认有变化的命令，限制历史长度并丢弃重做分支。
-    fn push_command(&mut self, command: EditCommand) {
-        self.undo.push(command);
-        if self.undo.len() > MAX_UNDO {
+        self.undo.push(EditCommand { patch, selection });
+        if self.undo.len() > 128 {
             self.undo.remove(0);
         }
         self.redo.clear();
     }
 }
 
-/// 应用单格设置变更并记入历史
+/// 处理撤销与重做快捷键，选区和世界沿同一方向回放。
+pub fn edit_history_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    config: Res<GameConfig>,
+    gate: GameplayPlayGate,
+    inline_edit: Res<InlineTextEditState>,
+    mut placement: ResMut<PlacementState>,
+    mut history: ResMut<EditHistory>,
+    mut edit: EditableWorldParams,
+    mut solution: ResMut<SolutionState>,
+) {
+    if !gate.allows_world_edit() || inline_edit.is_active() {
+        return;
+    }
+    let pressed = |action| config.chord(action).just_triggered(&keys);
+    let forward = pressed(ActionKeyName::Redo);
+    if !forward && !pressed(ActionKeyName::Undo) {
+        return;
+    }
+    history.finish_rotation_unless(None);
+    let EditHistory { undo, redo, .. } = &mut *history;
+    let (src, dst) = if forward { (redo, undo) } else { (undo, redo) };
+    let Some(command) = src.pop() else { return };
+    command
+        .patch
+        .apply(edit.world.bypass_change_detection(), forward);
+    if let Some((before, after)) = &command.selection {
+        (if forward { after } else { before }).apply_to(&mut placement.selection);
+    }
+    if command.patch.refresh(&mut edit, None) != 0 {
+        solution.dirty = true;
+    }
+    dst.push(command);
+}
+
+/// 决定本次编辑是立即提交、随选区提交，还是并入连续旋转。
+pub(crate) enum EditKind {
+    Cells,
+    Selection(SelectionSnapshot, SelectionSnapshot),
+    Rotation(IVec3),
+}
+
+/// 组合当前玩家的历史和 ECS 世界访问，所有编辑共享一次提交和刷新。
+pub(crate) struct EditTx<'a, 'w, 's> {
+    pub history: &'a mut EditHistory,
+    pub edit: &'a mut EditableWorldParams<'w, 's>,
+}
+
+impl EditTx<'_, '_, '_> {
+    /// 记录修改前后的格子及附件，并统一刷新标记、结构、静态与动画实体。
+    pub fn apply(
+        &mut self,
+        positions: impl IntoIterator<Item = IVec3>,
+        kind: EditKind,
+        change: impl FnOnce(&mut WorldBlocks, &mut HashMap<IVec3, BlockAnimation>),
+    ) -> usize {
+        let mut animations = HashMap::new();
+        let patch = WorldPatch::edit(
+            self.edit.world.bypass_change_detection(),
+            positions,
+            |world| change(world, &mut animations),
+        );
+        let count = patch.refresh(self.edit, Some(&animations));
+        self.history.record(patch, kind);
+        count
+    }
+
+    /// 面板和粘贴共用单格历史，只有配置改变才刷新模型。
+    pub fn settings(&mut self, pos: IVec3, apply: impl FnOnce(&mut WorldBlocks)) -> bool {
+        apply_block_settings_with_history(
+            self.history,
+            self.edit.world.bypass_change_detection(),
+            pos,
+            apply,
+        ) && refresh_settings(self.edit, HashSet::from([pos]))
+    }
+
+    /// 传送配对可能断开原有连接，所有变动端点共用一次撤销和刷新。
+    pub fn pair(&mut self, pos: IVec3, partner: Option<IVec3>, name: Option<String>) -> bool {
+        let world = self.edit.world.bypass_change_detection();
+        let mut next = world.teleport_settings(pos);
+        next.pair = partner;
+        if let Some(name) = name {
+            next.name = name;
+        }
+        let previous = world.edit_teleport(pos, next);
+        let patch = WorldPatch::settings(world, previous);
+        if patch.is_empty() {
+            return false;
+        }
+        let changed = patch.affected_positions();
+        self.history.record(patch, EditKind::Cells);
+        refresh_settings(self.edit, changed)
+    }
+}
+
+impl WorldPatch {
+    /// 提交和回放共用标记重建及刷新范围，回放还要清空过期的运动状态。
+    fn refresh(
+        &self,
+        edit: &mut EditableWorldParams,
+        animations: Option<&HashMap<IVec3, BlockAnimation>>,
+    ) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        let mut changed = self.affected_positions();
+        if let Some(moves) = animations {
+            changed.extend(moves.values().map(|a| a.from_pos));
+        }
+        if self.refresh_markers() {
+            refresh_edited_markers(&mut edit.world, changed.iter().copied());
+        }
+        let count = changed.len();
+        if let Some(moves) = animations {
+            edit.world.set_changed();
+            edit.refresh_animated_edit(&changed, moves);
+        } else {
+            refresh_settings(edit, changed);
+        }
+        count
+    }
+}
+
+/// 配置变化或历史回放后，清理不再适用的运动状态。
+fn refresh_settings(edit: &mut EditableWorldParams, changed: HashSet<IVec3>) -> bool {
+    if changed.is_empty() {
+        return false;
+    }
+    edit.world.set_changed();
+    edit.movement_history.clear();
+    edit.pusher_state.clear();
+    edit.refresh_edit_changes(&changed);
+    true
+}
+
+/// 应用单格设置变更并记入历史。
 pub fn apply_block_settings_with_history(
     history: &mut EditHistory,
     world: &mut WorldBlocks,
@@ -182,88 +220,10 @@ pub fn apply_block_settings_with_history(
 ) -> bool {
     let before = world.block_settings().get(&pos).cloned();
     apply(world);
-    let after = world.block_settings().get(&pos).cloned();
-    if before == after {
+    let patch = WorldPatch::settings(world, [(pos, before)]);
+    if patch.is_empty() {
         return false;
     }
-    history.record(WorldPatch {
-        settings: vec![SettingsDelta { pos, before, after }],
-        ..default()
-    });
+    history.record(patch, EditKind::Cells);
     true
-}
-
-/// 传送门配对可能改动多个格子的设置
-pub fn apply_teleport_pair_with_history(
-    history: &mut EditHistory,
-    world: &mut WorldBlocks,
-    pos: IVec3,
-    partner: Option<IVec3>,
-    name: Option<String>,
-) -> HashSet<IVec3> {
-    let mut next = world.teleport_settings(pos);
-    next.pair = partner;
-    if let Some(name) = name {
-        next.name = name;
-    }
-    let settings: Vec<_> = world
-        .edit_teleport(pos, next)
-        .into_iter()
-        .map(|(pos, before)| SettingsDelta {
-            pos,
-            before,
-            after: world.block_settings().get(&pos).cloned(),
-        })
-        .collect();
-    let changed = settings.iter().map(|delta| delta.pos).collect();
-    if settings.is_empty() {
-        return changed;
-    }
-    history.record(WorldPatch {
-        settings,
-        ..Default::default()
-    });
-    changed
-}
-
-/// 选区操作保留自己的撤销记录，传送门只报告实际改动的端点。
-#[test]
-fn selection_and_teleport_history_report_world_changes() {
-    use crate::game::blocks::{BlockData, BlockKind};
-    let mut history = EditHistory::default();
-    let mut world = WorldBlocks::default();
-    let mut selection = SelectionState {
-        first_corner: Some(IVec3::X),
-        ..default()
-    };
-    history.record_with_selection(
-        default(),
-        default(),
-        SelectionSnapshot::from_state(&selection),
-    );
-    assert!(history.undo(&mut world, &mut selection).unwrap().is_empty());
-    assert!(!selection.is_active());
-    assert!(history.redo(&mut world, &mut selection).unwrap().is_empty());
-    assert_eq!(selection.first_corner, Some(IVec3::X));
-    let [a, b, c, d] = [IVec3::ZERO, IVec3::X, IVec3::Y, IVec3::Z];
-    for pos in [a, b, c, d] {
-        world.insert(pos, BlockData::new(BlockKind::Teleport, Facing::North));
-    }
-    for (p, q) in [(a, b), (c, d)] {
-        apply_teleport_pair_with_history(&mut history, &mut world, p, Some(q), None);
-    }
-    assert_eq!(
-        apply_teleport_pair_with_history(&mut history, &mut world, a, Some(c), None),
-        HashSet::from([a, b, c, d])
-    );
-    assert!(
-        apply_teleport_pair_with_history(&mut history, &mut world, a, Some(c), None).is_empty()
-    );
-    history.undo(&mut world, &mut selection);
-    assert_eq!(world.teleport_partner(a), Some(b));
-    assert_eq!(world.teleport_partner(c), Some(d));
-    history.redo(&mut world, &mut selection);
-    assert_eq!(world.teleport_partner(a), Some(c));
-    assert_eq!(world.teleport_partner(b), None);
-    assert_eq!(world.teleport_partner(d), None);
 }

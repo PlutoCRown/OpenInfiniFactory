@@ -1,54 +1,39 @@
-//! 放置/删除手势、预览与传送
-
-use bevy::ecs::system::SystemParam;
-use bevy::prelude::*;
-
+//! 放置、删除、拖动预览与传送。
+use super::EditBatchTiming;
+use super::edit_ops::{
+    EditRules, can_manual_rotate, can_place_block_at, change_block, pick_target_block,
+    rotate_facing, wire_panel_target,
+};
+use super::selection::handle_selection_area_input;
 use crate::game::audio::{PlaySound, SoundId};
 use crate::game::blocks::{BlockData, BlockPresent};
-use crate::game::edit_history::build_cell_patch;
+use crate::game::edit_history::{EditKind, EditTx};
 use crate::game::local_player::PlacementPlayerMut;
 use crate::game::player::controller::{FlyCamera, teleport_player_preserve_offset};
+use crate::game::session::EditableWorldParams;
 use crate::game::simulation::markers::refresh_edited_markers;
-use crate::game::simulation::structure_state::StructureState;
 use crate::game::state::{
-    BuilderMode, EditGesture, EditGestureKind, PlacementState, SolutionState, WorldEntryMode,
+    BuilderMode, EditGesture, EditGestureKind, SelectionBounds, SolutionState,
 };
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::ui::features::GameplayToast;
 use crate::game::ui::features::block_panels::OpenBlockPanelRequest;
-use crate::game::ui::{AreaKind, InventoryItems};
+use crate::game::ui::{AreaKind, InventoryItem};
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::WorldBlocks;
-use crate::game::world::rendering::{
-    BlockEntityIndex, SceneRenderMut, WorldEditScene, refresh_edit_changes,
+use crate::game::world::grid::{TargetHit, WorldBlocks};
+use crate::game::world::rendering::{EditPreview, despawn_edit_previews, spawn_block_preview};
+use crate::shared::config::{
+    ActionKeyName, ConfigSelectionMode, GameConfig, shift_modifier_pressed,
 };
-use crate::game::world::rendering::{
-    EditPreview, SceneChunkMeshes, WorldRenderAssets, despawn_edit_previews, spawn_block_preview,
-};
-use crate::shared::config::{ConfigSelectionMode, GameConfig};
 use crate::shared::i18n::I18n;
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
 
-use super::edit_ops::{
-    alternate_block_at, pick_target_block, rotate_block_at, rotate_facing, set_wire_panel,
-    shift_pressed, wire_panel_target,
-};
-use super::edit_timing::EditBatchTiming;
-use super::rules::{
-    can_delete_at, can_manual_rotate, can_place_block_at, can_place_in_mode, delete_block_at,
-};
-use super::selection::{handle_selection_area_input, selection_positions};
-
-/// 放置输入所需的查询与资源集合
+/// 放置输入所需的查询和反馈资源。
 #[derive(SystemParam)]
 pub struct PlacementQueries<'w, 's> {
-    commands: Commands<'w, 's>,
-    meshes: ResMut<'w, Assets<Mesh>>,
     edit_previews: Query<'w, 's, Entity, With<EditPreview>>,
-    fly_camera: Query<'w, 's, &'static Transform, With<FlyCamera>>,
-    render_assets: Option<Res<'w, WorldRenderAssets>>,
-    structure_state: ResMut<'w, StructureState>,
-    block_index: ResMut<'w, BlockEntityIndex>,
-    scene_chunks: ResMut<'w, SceneChunkMeshes>,
+    fly_camera: Query<'w, 's, (&'static mut FlyCamera, &'static mut Transform)>,
     input: Res<'w, crate::game::input::GameplayInputState>,
     touch: Res<'w, crate::shared::touch_profile::TouchProfile>,
     locale: Res<'w, I18n>,
@@ -56,622 +41,348 @@ pub struct PlacementQueries<'w, 's> {
     edit_timing: ResMut<'w, EditBatchTiming>,
 }
 
-/// 处理放置/删除手势、取块、旋转与框选入口
+/// 处理放置和删除手势、取块、旋转与框选入口。
 pub fn placement_input(
     keys: Res<ButtonInput<KeyCode>>,
-    mut world: ResMut<WorldBlocks>,
-    mut solution_state: ResMut<SolutionState>,
+    mut edit: EditableWorldParams,
+    mut solution: ResMut<SolutionState>,
     config: Res<GameConfig>,
     gate: GameplayPlayGate,
     mut player: PlacementPlayerMut,
-    queries: PlacementQueries,
-    mut sound_writer: MessageWriter<PlaySound>,
-    mut panel_requests: MessageWriter<OpenBlockPanelRequest>,
-    mut teleport_requests: MessageWriter<PlayerTeleportRequest>,
+    mut queries: PlacementQueries,
+    mut sounds: MessageWriter<PlaySound>,
+    mut panels: MessageWriter<OpenBlockPanelRequest>,
 ) {
-    let PlacementQueries {
-        mut commands,
-        mut meshes,
-        edit_previews,
-        fly_camera,
-        render_assets,
-        mut structure_state,
-        mut block_index,
-        mut scene_chunks,
-        input,
-        touch,
-        locale,
-        mut toast,
-        mut edit_timing,
-    } = queries;
-
+    let input = &queries.input;
+    let locale = &queries.locale;
     let placement = &mut *player.placement;
-    let edit_history = &mut *player.edit_history;
-    let builder_mode = *player.builder_mode;
-
-    if !gate.allows_active_play() {
-        placement.edit_gesture = None;
-        placement.gesture_audio_cells = None;
-        despawn_edit_previews(&mut commands, &edit_previews);
+    let mode = *player.builder_mode;
+    let entry = solution.entry;
+    let target = placement.target.map(|t| t.pos);
+    if gate.allows_active_play() && edit.render_assets.is_none() {
         return;
     }
-    let Some(render_assets) = render_assets.as_ref() else {
-        return;
+    // 普通悬停由 update_hover 缓存，只有手势开始、拖动和结束时才接管预览。
+    if placement.edit_gesture.is_some() || input.place.just_pressed || input.delete.just_pressed {
+        despawn_edit_previews(&mut edit.commands, &queries.edit_previews);
+    }
+    // 模拟和建造共用传送入口；建造时仍优先处理面板、框选和取块。
+    let mut teleport = |world: &WorldBlocks| {
+        let pos = target.filter(|_| mode == BuilderMode::Play && input.delete.just_pressed)?;
+        let partner = world.teleport_partner(pos)?;
+        if let Ok((mut camera, mut transform)) = queries.fly_camera.single_mut() {
+            teleport_player_preserve_offset(pos, partner, &mut transform, &mut camera);
+        }
+        Some(())
     };
-    let mut edit = WorldEditScene {
-        scene: SceneRenderMut {
-            commands: &mut commands,
-            meshes: &mut meshes,
-            render_assets: &render_assets,
-            block_index: &mut block_index,
-            scene_chunks: &mut scene_chunks,
-        },
-        world: &mut world,
-        structure_state: &mut structure_state,
-        edit_history,
-    };
-    // 模拟期禁止编辑，但仍允许右键传送玩家
-    if gate.simulation.is_active() {
+    if !gate.allows_world_edit() {
         placement.edit_gesture = None;
         placement.gesture_audio_cells = None;
-        despawn_edit_previews(edit.scene.commands, &edit_previews);
-        if builder_mode == BuilderMode::Play && input.delete.just_pressed {
-            let current_target_pos = placement.target.map(|target| target.pos);
-            if let Some(pos) = current_target_pos {
-                teleport_requests.write(PlayerTeleportRequest(pos));
-            }
+        if gate.allows_active_play() {
+            let _ = teleport(&edit.world);
         }
         return;
     }
-
-    if input.cancel_edit_gesture {
-        if let Some(gesture) = placement.edit_gesture.as_mut() {
-            gesture.canceled = true;
+    let mut tx = EditTx {
+        history: &mut player.edit_history,
+        edit: &mut edit,
+    };
+    let mut notify = |sound| {
+        let tick = sound == SoundId::SelectionTick;
+        if !tick {
+            solution.dirty = true;
         }
-    }
-
-    let edit_selection_mode = placement
-        .edit_gesture
-        .as_ref()
-        .map(|gesture| match gesture.kind {
-            EditGestureKind::Place { .. } => config.place_selection_mode,
-            EditGestureKind::Delete => config.delete_selection_mode,
+        sounds.write(PlaySound {
+            sound,
+            position: None,
+            gain: if tick { 0.55 } else { 1.0 },
+            delay: 0.0,
+            speed: 1.0,
         });
-
-    let current_place_at = placement.target.map(|target| {
-        if edit_selection_mode.is_some_and(|mode| mode != ConfigSelectionMode::Point) {
-            target.pos
-        } else {
-            target.pos + target.normal
-        }
-    });
-    let current_delete_at = placement.target.map(|target| target.pos);
-    let current_target_pos = placement.target.map(|target| target.pos);
-    let force_place = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    // 专用动作与桌面放置键共用开面板和清理手势的入口。
-    let wants_panel =
-        input.open_block_config || (input.place.just_pressed && !force_place && !touch.enabled);
-    if wants_panel
-        && open_target_block_ui(
-            current_target_pos,
-            edit.world,
-            builder_mode,
-            solution_state.entry,
-            &mut panel_requests,
-        )
+    };
+    if input.cancel_edit_gesture
+        && let Some(g) = &mut placement.edit_gesture
     {
-        placement.edit_gesture = None;
-        placement.selection.clear();
-        despawn_edit_previews(edit.scene.commands, &edit_previews);
-        return;
+        g.canceled = true;
     }
-
-    if selected_area(&player.inventory, placement) == Some(AreaKind::Selection) {
-        let copy_chord = config.chord(crate::shared::config::ActionKeyName::Copy);
+    let force = shift_modifier_pressed(&keys);
+    let rules = EditRules { mode, entry, force };
+    let wants_panel =
+        input.open_block_config || (input.place.just_pressed && !force && !queries.touch.enabled);
+    if wants_panel && let Some(pos) = target {
+        let world = &tx.edit.world;
+        let system = world
+            .system_blocks()
+            .get(&pos)
+            .filter(|_| rules.unrestricted());
+        if let Some(panel) = system
+            .or_else(|| world.blocks().get(&pos))
+            .and_then(|b| b.kind.ui_panel())
+        {
+            panels.write(OpenBlockPanelRequest { pos, panel });
+            placement.edit_gesture = None;
+            placement.selection.clear();
+            return;
+        }
+    }
+    let item = player.inventory.hotbar[placement.selected];
+    if item == Some(InventoryItem::Area(AreaKind::Selection)) {
+        let copy = config.chord(ActionKeyName::Copy).just_triggered(&keys);
         if handle_selection_area_input(
-            &mut edit,
-            &input,
-            &keys,
-            placement.target,
-            copy_chord,
-            force_place,
-            builder_mode,
-            solution_state.entry,
+            &mut tx,
+            input,
+            copy,
+            rules,
             placement,
-            &locale,
-            &mut toast,
+            locale,
+            &mut queries.toast,
         ) {
-            solution_state.dirty = true;
-            sound_writer.write(PlaySound {
-                sound: SoundId::UiClick,
-                position: None,
-                gain: 1.0,
-                delay: 0.0,
-                speed: 1.0,
-            });
+            notify(SoundId::UiClick);
         }
-        despawn_edit_previews(edit.scene.commands, &edit_previews);
         return;
     }
-
-    if placement.selection.is_active() {
-        placement.selection.clear();
-    }
-
-    if input.pick.just_pressed {
-        if let Some(pos) = current_target_pos {
-            pick_target_block(pos, edit.world, placement, &mut player.inventory);
-        }
-        placement.edit_gesture = None;
-        despawn_edit_previews(edit.scene.commands, &edit_previews);
-        return;
-    }
-
-    if builder_mode == BuilderMode::Play && !gate.simulation.is_active() && input.alternate {
-        if let Some(pos) = current_target_pos {
-            edit.edit_history.flush_pending_rotation();
-            if alternate_block_at(&mut edit, pos) {
-                solution_state.dirty = true;
-                sound_writer.write(PlaySound {
-                    sound: SoundId::UiClick,
-                    position: None,
-                    gain: 1.0,
-                    delay: 0.0,
-                    speed: 1.0,
-                });
-                // C 切变体后：后续放置朝向跟这个方块对齐
-                if let Some(block) = edit.world.blocks().get(&pos) {
-                    placement.preview_facing = block.facing;
-                }
+    placement.selection.clear();
+    if input.pick.just_pressed || (mode == BuilderMode::Play && input.alternate) {
+        if let Some(pos) = target {
+            if input.pick.just_pressed {
+                pick_target_block(pos, &tx.edit.world, placement, &mut player.inventory);
+            } else if let Some(facing) = change_block(&mut tx, pos, true, false) {
+                placement.preview_facing = facing;
+                notify(SoundId::UiClick);
             }
         }
         placement.edit_gesture = None;
-        despawn_edit_previews(edit.scene.commands, &edit_previews);
         return;
     }
 
     if input.rotate {
-        let reverse_rotation = shift_pressed(&keys);
-        if let Some(gesture) = placement.edit_gesture.as_mut() {
-            if let EditGestureKind::Place { block } = &mut gesture.kind {
-                if can_manual_rotate(block.kind) {
-                    block.facing = rotate_facing(block.facing, reverse_rotation);
-                    placement.preview_facing = block.facing;
-                }
-            }
-        } else if let Some(pos) = current_target_pos {
-            edit.edit_history.prepare_rotation(edit.world, pos);
-            if rotate_block_at(&mut edit, pos, reverse_rotation) {
-                let facing = edit
-                    .world
-                    .blocks()
-                    .get(&pos)
-                    .or_else(|| edit.world.system_blocks().get(&pos))
-                    .map(|block| block.facing);
-                if let Some(facing) = facing {
-                    edit.edit_history.finish_rotation(pos, facing);
-                    // R 转世界上的方块后：放置朝向跟它对齐
-                    placement.preview_facing = facing;
-                }
-                solution_state.dirty = true;
-                sound_writer.write(PlaySound {
-                    sound: SoundId::UiClick,
-                    position: None,
-                    gain: 1.0,
-                    delay: 0.0,
-                    speed: 1.0,
-                });
-            } else if selected_place_block(
-                &player.inventory,
-                builder_mode,
-                solution_state.entry,
-                placement,
-            )
-            .is_some_and(|block| can_manual_rotate(block.kind))
+        if let Some(g) = &mut placement.edit_gesture {
+            if let EditGestureKind::Place { block } = &mut g.kind
+                && can_manual_rotate(block.kind)
             {
-                placement.preview_facing =
-                    rotate_facing(placement.preview_facing, reverse_rotation);
+                block.facing = rotate_facing(block.facing, force);
+                placement.preview_facing = block.facing;
             }
-        } else if selected_place_block(
-            &player.inventory,
-            builder_mode,
-            solution_state.entry,
-            placement,
-        )
-        .is_some_and(|block| can_manual_rotate(block.kind))
+        } else if let Some(facing) = target.and_then(|pos| change_block(&mut tx, pos, false, force))
         {
-            placement.preview_facing = rotate_facing(placement.preview_facing, reverse_rotation);
+            placement.preview_facing = facing;
+            notify(SoundId::UiClick);
+        } else if rules
+            .selected(item, placement.preview_facing)
+            .is_some_and(|b| can_manual_rotate(b.kind))
+        {
+            placement.preview_facing = rotate_facing(placement.preview_facing, force);
         }
     }
-
-    if input.delete.just_pressed {
-        if builder_mode == BuilderMode::Play {
-            if let Some(pos) = current_target_pos.filter(|pos| {
-                edit.world.system_blocks().get(pos).is_some_and(|block| {
-                    block
-                        .kind
-                        .material_processor()
-                        .is_some_and(|processor| processor.is_teleport())
-                }) && edit.world.teleport_partner(*pos).is_some()
-            }) {
-                teleport_requests.write(PlayerTeleportRequest(pos));
+    // 同帧按下两个键时先按删除逻辑处理，另一按键可取消已开始的手势。
+    for (placing, button) in [(false, input.delete), (true, input.place)] {
+        if !button.just_pressed {
+            continue;
+        }
+        if !placing && teleport(&tx.edit.world).is_some() {
+            placement.edit_gesture = None;
+            return;
+        }
+        if !placing || item == Some(InventoryItem::LightPanel) {
+            if let Some((pos, face)) = wire_panel_target(&tx.edit.world, placement.target) {
+                if tx.edit.world.wire_face_panels().contains(&face) != placing {
+                    tx.apply([pos], EditKind::Cells, |world, _| {
+                        world.set_wire_face_panel(face, placing);
+                    });
+                    notify(edit_sound(placing));
+                    placement.edit_gesture = None;
+                    return;
+                }
+            } else if placing {
+                queries
+                    .toast
+                    .show_cannot_place_on_surface(locale, locale.t("item.light_panel"));
+            }
+            if placing {
                 placement.edit_gesture = None;
-                despawn_edit_previews(edit.scene.commands, &edit_previews);
                 return;
             }
         }
-        if let Some((pos, face)) = wire_panel_target(edit.world, placement.target)
-            && edit.world.wire_face_panels().contains(&face)
-        {
-            set_wire_panel(&mut edit, pos, face, false);
-            solution_state.dirty = true;
-            sound_writer.write(PlaySound {
-                sound: SoundId::BlockBreak,
-                position: None,
-                gain: 1.0,
-                delay: 0.0,
-                speed: 1.0,
-            });
-            placement.edit_gesture = None;
-            despawn_edit_previews(edit.scene.commands, &edit_previews);
-            return;
-        }
-        match placement.edit_gesture.as_mut() {
-            Some(gesture) if matches!(gesture.kind, EditGestureKind::Place { .. }) => {
+        if let Some(gesture) = &mut placement.edit_gesture {
+            if placing != matches!(gesture.kind, EditGestureKind::Place { .. }) {
                 gesture.canceled = true;
             }
-            None => {
-                if let Some(start) = current_delete_at {
-                    let plane_normal = placement
-                        .target
-                        .and_then(|target| (target.normal != IVec3::ZERO).then_some(target.normal))
-                        .unwrap_or(IVec3::Y);
-                    placement.edit_gesture = Some(EditGesture {
-                        kind: EditGestureKind::Delete,
-                        start,
-                        canceled: false,
-                        plane_normal,
-                    });
-                }
-            }
-            Some(_) => {}
+            continue;
         }
-    }
-
-    if input.place.just_pressed {
-        // 灯面板：点在电线表面即时粘贴，不走占格手势
-        if player.inventory.hotbar[placement.selected].is_some_and(|item| item.is_light_panel()) {
-            if let Some((pos, face)) = wire_panel_target(edit.world, placement.target) {
-                if !edit.world.wire_face_panels().contains(&face) {
-                    set_wire_panel(&mut edit, pos, face, true);
-                    solution_state.dirty = true;
-                    sound_writer.write(PlaySound {
-                        sound: SoundId::BlockPlace,
-                        position: None,
-                        gain: 1.0,
-                        delay: 0.0,
-                        speed: 1.0,
-                    });
-                }
-            } else {
-                toast.show_cannot_place_on_surface(&locale, locale.t("item.light_panel"));
-            }
-            placement.edit_gesture = None;
-            despawn_edit_previews(edit.scene.commands, &edit_previews);
-            return;
-        }
-        match placement.edit_gesture.as_mut() {
-            Some(gesture) if matches!(gesture.kind, EditGestureKind::Delete) => {
-                gesture.canceled = true;
-            }
-            None => {
-                if let Some(start) = current_place_at {
-                    if let Some(block) = selected_place_block(
-                        &player.inventory,
-                        builder_mode,
-                        solution_state.entry,
-                        placement,
-                    ) {
-                        let plane_normal = placement
-                            .target
-                            .and_then(|target| {
-                                (target.normal != IVec3::ZERO).then_some(target.normal)
-                            })
-                            .unwrap_or(IVec3::Y);
-                        if block.kind.attaches_to_factory_face()
-                            && !edit
-                                .world
-                                .can_place_sign_on_face(start - plane_normal, plane_normal)
-                        {
-                            let item_name = locale.t(block.kind.name_key()).to_string();
-                            toast.show_cannot_place_on_surface(&locale, &item_name);
-                        }
-                        placement.edit_gesture = Some(EditGesture {
-                            kind: EditGestureKind::Place { block },
-                            start,
-                            canceled: false,
-                            plane_normal,
-                        });
-                    }
-                }
-            }
-            Some(_) => {}
-        }
-    }
-
-    let released_place = input.place.just_released;
-    let released_delete = input.delete.just_released;
-    let should_finish = placement.edit_gesture.as_ref().is_some_and(|gesture| {
-        matches!(gesture.kind, EditGestureKind::Place { .. }) && released_place
-            || matches!(gesture.kind, EditGestureKind::Delete) && released_delete
-    });
-
-    let player_pos = fly_camera
-        .single()
-        .ok()
-        .map(|transform| transform.translation);
-
-    if should_finish {
-        if let Some(gesture) = placement.edit_gesture.take() {
-            if !gesture.canceled {
-                let placing = matches!(&gesture.kind, EditGestureKind::Place { .. });
-                let surface_item = match &gesture.kind {
-                    EditGestureKind::Place { block } if block.kind.attaches_to_factory_face() => {
-                        Some(block.kind.name_key())
-                    }
-                    _ => None,
-                };
-                let committed = commit_edit_gesture(
-                    &mut edit,
-                    gesture,
-                    current_place_at,
-                    current_delete_at,
-                    &config,
-                    builder_mode,
-                    solution_state.entry,
-                    player_pos,
-                    &mut edit_timing,
-                );
-                if committed {
-                    solution_state.dirty = true;
-                    sound_writer.write(PlaySound {
-                        sound: if placing {
-                            SoundId::BlockPlace
-                        } else {
-                            SoundId::BlockBreak
-                        },
-                        position: None,
-                        gain: 1.0,
-                        delay: 0.0,
-                        speed: 1.0,
-                    });
-                } else if let Some(name_key) = surface_item {
-                    let item_name = locale.t(name_key).to_string();
-                    toast.show_cannot_place_on_surface(&locale, &item_name);
-                }
-            }
-        }
-    }
-
-    despawn_edit_previews(edit.scene.commands, &edit_previews);
-    if let Some(gesture) = &placement.edit_gesture {
-        if !gesture.canceled {
-            let end = match &gesture.kind {
-                EditGestureKind::Place { .. } => current_place_at.unwrap_or(gesture.start),
-                EditGestureKind::Delete => current_delete_at.unwrap_or(gesture.start),
-            };
-            let mode = match &gesture.kind {
-                EditGestureKind::Place { .. } => config.place_selection_mode,
-                EditGestureKind::Delete => config.delete_selection_mode,
-            };
-            let cells = selection_positions(mode, gesture.start, end).len();
-            if placement.gesture_audio_cells != Some(cells) {
-                let had_previous = placement.gesture_audio_cells.is_some();
-                placement.gesture_audio_cells = Some(cells);
-                if had_previous {
-                    sound_writer.write(PlaySound {
-                        sound: SoundId::SelectionTick,
-                        position: None,
-                        gain: 0.55,
-                        delay: 0.0,
-                        speed: 1.0,
-                    });
-                }
-            }
-            spawn_gesture_previews(
-                gesture,
-                current_place_at,
-                &config,
-                edit.world,
-                builder_mode,
-                solution_state.entry,
-                player_pos,
-                edit.scene.commands,
-                edit.scene.meshes,
-                edit.scene.render_assets,
-            );
+        let Some(hit) = placement.target else {
+            continue;
+        };
+        let start = if placing {
+            hit.pos + hit.normal
         } else {
-            placement.gesture_audio_cells = None;
-        }
-    } else {
+            hit.pos
+        };
+        let normal = plane_normal(hit);
+        let kind = if placing {
+            let Some(block) = rules.selected(item, placement.preview_facing) else {
+                continue;
+            };
+            if block.kind.attaches_to_factory_face()
+                && !tx.edit.world.can_place_sign_on_face(start - normal, normal)
+            {
+                queries
+                    .toast
+                    .show_cannot_place_on_surface(locale, locale.t(block.kind.name_key()));
+            }
+            EditGestureKind::Place { block }
+        } else {
+            EditGestureKind::Delete
+        };
+        placement.edit_gesture = Some(EditGesture {
+            kind,
+            start,
+            canceled: false,
+            plane_normal: normal,
+        });
+    }
+
+    let Some(gesture) = placement.edit_gesture.as_ref() else {
+        placement.gesture_audio_cells = None;
+        return;
+    };
+    let normal = gesture.plane_normal;
+    let (block, released) = match gesture.kind {
+        EditGestureKind::Place { block } => (
+            Some(attachment_place_block(block, normal)),
+            input.place.just_released,
+        ),
+        EditGestureKind::Delete => (None, input.delete.just_released),
+    };
+    if gesture.canceled || released {
         placement.gesture_audio_cells = None;
     }
-}
-
-/// 取当前快捷栏选中的可放置方块
-pub(super) fn selected_place_block(
-    inventory: &InventoryItems,
-    builder_mode: BuilderMode,
-    entry: WorldEntryMode,
-    placement: &PlacementState,
-) -> Option<BlockData> {
-    let kind = inventory.hotbar[placement.selected]?;
-    let kind = kind.block()?;
-    can_place_in_mode(kind, builder_mode, entry)
-        .then_some(BlockData::new(kind, placement.preview_facing))
-}
-
-/// 取当前快捷栏选中的区域工具种类
-fn selected_area(inventory: &InventoryItems, placement: &PlacementState) -> Option<AreaKind> {
-    inventory.hotbar[placement.selected].and_then(|item| item.area())
-}
-
-/// 右键传送入口/出口时传送玩家
-#[derive(Message)]
-pub struct PlayerTeleportRequest(IVec3);
-
-/// 消费方块交互发出的传送请求，并移动玩家到配对端
-pub(super) fn apply_player_teleport_request(
-    mut requests: MessageReader<PlayerTeleportRequest>,
-    world: Res<WorldBlocks>,
-    mut player: Query<(&mut FlyCamera, &mut Transform), With<FlyCamera>>,
-) {
-    let Some(pos) = requests.read().last().map(|request| request.0) else {
-        return;
-    };
-    let Some(block) = world.system_blocks().get(&pos) else {
-        return;
-    };
-    if !block
-        .kind
-        .material_processor()
-        .is_some_and(|processor| processor.is_teleport())
-    {
+    let canceled = gesture.canceled;
+    let started = bevy::platform::time::Instant::now();
+    let bounds = gesture.bounds(&config, placement.target);
+    if released {
+        placement.edit_gesture = None;
+    }
+    if canceled {
         return;
     }
-    let Some(partner) = world.teleport_partner(pos) else {
-        return;
-    };
-    let Ok((mut camera, mut transform)) = player.single_mut() else {
-        return;
-    };
-    teleport_player_preserve_offset(pos, partner, &mut transform, &mut camera);
-}
-
-/// 点击可配置方块时请求打开方块 UI（实际挂载延后到 UI 命令提交）
-fn open_target_block_ui(
-    target: Option<IVec3>,
-    world: &WorldBlocks,
-    builder_mode: BuilderMode,
-    entry: WorldEntryMode,
-    requests: &mut MessageWriter<OpenBlockPanelRequest>,
-) -> bool {
-    let Some(pos) = target else {
-        return false;
-    };
-    // Free / Edit：系统层优先；PlaySolution 的 Play：只看工厂层
-    let block = if entry == WorldEntryMode::Free || builder_mode == BuilderMode::Edit {
-        world
-            .system_blocks()
-            .get(&pos)
-            .or_else(|| world.blocks().get(&pos))
-    } else {
-        world.blocks().get(&pos)
-    };
-    let Some(block) = block else {
-        return false;
-    };
-
-    let Some(panel) = block.kind.ui_panel() else {
-        return false;
-    };
-
-    requests.write(OpenBlockPanelRequest { pos, panel });
-    true
-}
-
-/// 提交手势涉及的格子并记录可撤销的变更。
-fn commit_edit_gesture(
-    edit: &mut WorldEditScene,
-    gesture: EditGesture,
-    current_place_at: Option<IVec3>,
-    current_delete_at: Option<IVec3>,
-    config: &GameConfig,
-    builder_mode: BuilderMode,
-    entry: WorldEntryMode,
-    player_pos: Option<Vec3>,
-    edit_timing: &mut EditBatchTiming,
-) -> bool {
-    let started = std::time::Instant::now();
-    let is_place = matches!(gesture.kind, EditGestureKind::Place { .. });
-    let patch = match gesture.kind {
-        EditGestureKind::Place { block } => {
-            let positions = selection_positions(
-                config.place_selection_mode,
-                gesture.start,
-                current_place_at.unwrap_or(gesture.start),
-            );
-            let positions: Vec<IVec3> = positions
-                .into_iter()
-                .filter(|pos| {
-                    can_place_block_at(
-                        *pos,
-                        block,
-                        builder_mode,
-                        entry,
-                        edit.world,
-                        player_pos,
-                        Some(gesture.plane_normal),
-                    )
-                })
-                .collect();
-            if positions.is_empty() {
-                return false;
-            }
-            let placed = attachment_place_block(block, gesture.plane_normal);
-            build_cell_patch(edit.world, &positions, |world| {
-                for pos in &positions {
-                    world.insert(*pos, placed);
-                    if placed.kind.attaches_to_factory_face() {
-                        let host_pos = *pos - gesture.plane_normal;
-                        if let Some(host) = world.blocks().get(&host_pos).copied() {
-                            if let Some(sign) = world.blocks().get(pos).copied() {
-                                world.attach_factory_child(sign.id, host.id, gesture.plane_normal);
-                            }
-                        }
-                    }
-                }
-            })
+    if !released {
+        let size = (bounds.max - bounds.min + IVec3::ONE).as_uvec3();
+        let count = size.x as usize * size.y as usize * size.z as usize;
+        if placement
+            .gesture_audio_cells
+            .replace(count)
+            .is_some_and(|n| n != count)
+        {
+            notify(SoundId::SelectionTick);
         }
-        EditGestureKind::Delete => {
-            let positions = selection_positions(
-                config.delete_selection_mode,
-                gesture.start,
-                current_delete_at.unwrap_or(gesture.start),
-            );
-            let positions: Vec<IVec3> = positions
-                .into_iter()
-                .filter(|pos| can_delete_at(*pos, builder_mode, entry, edit.world))
-                .collect();
-            if positions.is_empty() {
-                return false;
-            }
-            build_cell_patch(edit.world, &positions, |world| {
-                for pos in &positions {
-                    delete_block_at(*pos, builder_mode, entry, world);
-                }
-            })
+        // 删除框由叠层系统绘制，松手前不再分配一份重复的坐标列表。
+        if block.is_none() {
+            return;
         }
+    }
+    let eye = queries.fly_camera.single().ok().map(|(_, t)| t.translation);
+    let positions: Vec<_> = match block {
+        Some(b) if rules.allows(b.kind) => bounds
+            .positions()
+            .filter(|&p| can_place_block_at(p, b, &tx.edit.world, eye, normal))
+            .collect(),
+        Some(_) => Vec::new(),
+        None => rules.delete_cells(&tx.edit.world, bounds).collect(),
     };
-    if patch.is_empty() {
-        return false;
+    if !released {
+        if let (Some(block), Some(assets)) = (block, tx.edit.render_assets.as_deref()) {
+            spawn_previews(
+                &tx.edit.world,
+                &positions,
+                block,
+                &mut tx.edit.commands,
+                &mut tx.edit.meshes,
+                assets,
+            );
+        }
+        return;
     }
-    let changed_positions = patch.affected_positions();
-    let cell_count = changed_positions.len();
-    edit.edit_history.record(patch);
-    refresh_edited_markers(edit.world, changed_positions.iter().copied());
-    edit.structure_state
-        .apply_factory_edit(edit.world, &changed_positions);
-    refresh_edit_changes(&mut edit.scene, edit.world, &changed_positions);
-    let ms = started.elapsed().as_secs_f64() * 1000.0;
-    if is_place {
-        edit_timing.last_place_ms = Some(ms);
-        bevy::log::info!("place batch {cell_count} cell(s) in {ms:.2}ms");
+    if positions.is_empty() {
+        if let Some(b) = block.filter(|b| b.kind.attaches_to_factory_face()) {
+            queries
+                .toast
+                .show_cannot_place_on_surface(locale, locale.t(b.kind.name_key()));
+        }
+        return;
+    }
+    let count = tx.apply(positions.iter().copied(), EditKind::Cells, |world, _| {
+        for &pos in &positions {
+            if let Some(b) = block {
+                world.insert(pos, b);
+                if b.kind.attaches_to_factory_face()
+                    && let Some(host) = world.blocks().get(&(pos - normal))
+                    && let Some(sign) = world.blocks().get(&pos)
+                {
+                    world.attach_factory_child(sign.id, host.id, normal);
+                }
+            } else if world.remove(&pos).is_none() && rules.unrestricted() {
+                world.remove_system(&pos);
+            }
+        }
+    });
+    let ms = started.elapsed().as_secs_f64() * 1000.;
+    let (action, elapsed) = if block.is_some() {
+        ("place", &mut queries.edit_timing.last_place_ms)
     } else {
-        edit_timing.last_delete_ms = Some(ms);
-        bevy::log::info!("delete batch {cell_count} cell(s) in {ms:.2}ms");
+        ("delete", &mut queries.edit_timing.last_delete_ms)
+    };
+    *elapsed = Some(ms);
+    info!("{action} batch {count} cell(s) in {ms:.2}ms");
+    notify(edit_sound(block.is_some()));
+}
+
+/// 空法线来自拖动求交，下一次手势默认使用水平面。
+pub(super) fn plane_normal(hit: TargetHit) -> IVec3 {
+    if hit.normal == IVec3::ZERO {
+        IVec3::Y
+    } else {
+        hit.normal
     }
-    true
+}
+
+impl EditGesture {
+    /// 按当前工具选择点、线或面模式。
+    pub(super) fn mode(&self, config: &GameConfig) -> ConfigSelectionMode {
+        match self.kind {
+            EditGestureKind::Place { .. } => config.place_selection_mode,
+            EditGestureKind::Delete => config.delete_selection_mode,
+        }
+    }
+
+    /// 拖动射线命中网格时法线为零，首次放置则指向命中面的相邻格。
+    pub(super) fn bounds(&self, config: &GameConfig, target: Option<TargetHit>) -> SelectionBounds {
+        let start = self.start;
+        let end = target.map_or(start, |hit| match self.kind {
+            EditGestureKind::Place { .. } => hit.pos + hit.normal,
+            EditGestureKind::Delete => hit.pos,
+        });
+        let corner = match self.mode(config) {
+            ConfigSelectionMode::Point => start,
+            ConfigSelectionMode::Line => {
+                // 最大差值并列时按 X、Y、Z 顺序选择。
+                let axis = (end - start).abs().max_position();
+                let mut point = start;
+                point[axis] = end[axis];
+                point
+            }
+            ConfigSelectionMode::Plane => IVec3::new(end.x, start.y, end.z),
+        };
+        SelectionBounds::from_corners(start, corner)
+    }
+}
+
+/// 放置和拆除分别使用对应反馈。
+fn edit_sound(placing: bool) -> SoundId {
+    if placing {
+        SoundId::BlockPlace
+    } else {
+        SoundId::BlockBreak
+    }
 }
 
 /// 有向附着物：朝向由贴面法线决定，不跟玩家放置朝向 / R 键
@@ -679,70 +390,34 @@ pub(super) fn attachment_place_block(block: BlockData, plane_normal: IVec3) -> B
     if !(block.kind.attaches_to_factory_face() && block.kind.is_directional()) {
         return block;
     }
-    let mut placed = block;
-    // Facing 只有水平四向：侧贴跟法线；顶/底无法映射，固定 North
-    placed.facing = match (plane_normal.x, plane_normal.y, plane_normal.z) {
-        (1, 0, 0) => Facing::East,
-        (-1, 0, 0) => Facing::West,
-        (0, 0, 1) => Facing::South,
-        (0, 0, -1) => Facing::North,
+    // Facing 只有水平四向：侧贴跟法线；顶/底无法映射，固定 North。
+    let facing = match plane_normal {
+        IVec3::X => Facing::East,
+        IVec3::NEG_X => Facing::West,
+        IVec3::Z => Facing::South,
         _ => Facing::North,
     };
-    placed
+    BlockData { facing, ..block }
 }
 
-/// 为进行中的放置手势生成方块预览（删除框由 sync_edit_bounds_overlays 更新）
-fn spawn_gesture_previews(
-    gesture: &EditGesture,
-    current_place_at: Option<IVec3>,
-    config: &GameConfig,
-    world: &WorldBlocks,
-    builder_mode: BuilderMode,
-    entry: WorldEntryMode,
-    player_pos: Option<Vec3>,
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    render_assets: &WorldRenderAssets,
-) {
-    let EditGestureKind::Place { block } = gesture.kind else {
-        return;
-    };
-    let block = attachment_place_block(block, gesture.plane_normal);
-    let positions = selection_positions(
-        config.place_selection_mode,
-        gesture.start,
-        current_place_at.unwrap_or(gesture.start),
-    );
-    let positions: Vec<IVec3> = positions
-        .into_iter()
-        .filter(|pos| {
-            can_place_block_at(
-                *pos,
-                block,
-                builder_mode,
-                entry,
-                world,
-                player_pos,
-                Some(gesture.plane_normal),
-            )
-        })
-        .collect();
-    let preview_world = preview_world(world, &positions, block);
-    for pos in positions {
-        spawn_block_preview(commands, meshes, render_assets, &preview_world, pos, block);
-    }
-}
-
-/// 克隆世界并插入预览方块，用于连通预览渲染
-pub(super) fn preview_world(
+/// 准星与手势共用同一份包含连接关系的预览世界。
+pub(super) fn spawn_previews(
     world: &WorldBlocks,
     positions: &[IVec3],
     block: BlockData,
-) -> WorldBlocks {
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    assets: &crate::game::world::rendering::WorldRenderAssets,
+) {
+    if positions.is_empty() {
+        return;
+    }
     let mut preview = world.clone();
-    for pos in positions {
-        preview.insert(*pos, block);
+    for &pos in positions {
+        preview.insert(pos, block);
     }
     refresh_edited_markers(&mut preview, positions.iter().copied());
-    preview
+    for &pos in positions {
+        spawn_block_preview(commands, meshes, assets, &preview, pos, block);
+    }
 }

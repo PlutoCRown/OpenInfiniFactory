@@ -1,295 +1,263 @@
-use crate::shared::config::GameConfig;
-use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::shared::config::{
-    ActionKeyName, ConfigGameplayRenderRate, ConfigSelectionMode, ConfigWindowMode,
+    ActionKeyName, ConfigGameplayRenderRate, ConfigSelectionMode, ConfigSsaoQuality,
+    ConfigWindowMode, GRAVITY_SCALE_MAX, GRAVITY_SCALE_MIN, GameConfig, MIN_RENDER_SCALE,
+    MOUSE_SENSITIVITY_MAX, MOUSE_SENSITIVITY_MIN, ShadowResolution, UI_SCALE_MAX, UI_SCALE_MIN,
 };
-use crate::shared::config::{
-    GRAVITY_SCALE_MAX, GRAVITY_SCALE_MIN, MIN_RENDER_SCALE, MOUSE_SENSITIVITY_MAX,
-    MOUSE_SENSITIVITY_MIN, ShadowResolution, UI_SCALE_MAX, UI_SCALE_MIN,
-};
-use crate::shared::i18n::Language;
-use crate::shared::touch_profile::TouchProfile;
+use crate::shared::i18n::{I18n, Language};
+use ShadowResolution::{High, Low, Medium};
 
-use crate::game::ui::core::action::UiActionLabel;
+use crate::game::ui::components::form::BoundField;
 
+/// 设置页文字只保存读取绑定，直接定位键位、滑条和下拉框。
 #[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsText(pub SettingsTextKind);
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum SettingsTextKind {
-    KeyBinding,
+pub enum SettingsText {
+    KeyBinding(ActionKeyName),
     DebugHttp,
+    Value(SettingsField),
+    Dropdown(SettingsDropdown),
 }
 
+/// 标识不受表单滚动区域裁切的下拉列表。
 #[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsValueText(pub SettingsField);
-
-#[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsSliderFill(pub SettingsField);
-
-#[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsSliderKnob(pub SettingsField);
-
-#[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsDropdownLabel(pub SettingsDropdown);
-
-#[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsDropdownList(pub SettingsDropdown);
-
-#[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub struct SettingsDropdownRow(pub SettingsDropdown);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettingsField {
-    Fov,
-    RenderScale,
-    UiScale,
-    Gravity,
-    MouseSensitivityX,
-    MouseSensitivityY,
-    VirtualControlsOpacity,
-    MasterVolume,
-    MusicVolume,
-    SfxVolume,
+pub struct SettingsDropdownList {
+    pub dropdown: SettingsDropdown,
+    pub trigger: Entity,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum SettingsSliderTrigger {
-    Live,
-    Commit,
+/// 从一份清单生成滑条组件标识和配置字段的双向绑定。
+macro_rules! slider_fields {
+    ($($id:ident => $key:ident, $min:expr, $max:expr, $step:expr;)+) => {
+        /// 滑条直接携带对应的配置字段。
+        #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum SettingsField { $($id),+ }
+
+        impl SettingsField {
+            /// 初值、预览和写入使用同一范围与步长。
+            pub fn slider(self) -> BoundField<GameConfig> {
+                match self {
+                    $(Self::$id => BoundField {
+                        get: |s| s.$key,
+                        set: |s, v| s.$key = v,
+                        min: $min,
+                        max: $max,
+                        step: $step,
+                    }),+
+                }
+            }
+        }
+    };
 }
 
-#[derive(Clone, Copy)]
-pub struct SettingsSliderConfig {
-    pub min: f32,
-    pub max: f32,
-    pub step: f32,
-    pub trigger: SettingsSliderTrigger,
+slider_fields! {
+    Fov => fov_degrees, 50., 110., 1.;
+    UiScale => ui_scale, UI_SCALE_MIN, UI_SCALE_MAX, 0.1;
+    Gravity => gravity_scale, GRAVITY_SCALE_MIN, GRAVITY_SCALE_MAX, 0.1;
+    MouseSensitivityX => mouse_sensitivity_x, MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX, 0.1;
+    MouseSensitivityY => mouse_sensitivity_y, MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX, 0.1;
+    RenderScale => render_scale, MIN_RENDER_SCALE, 1., 0.05;
+    VirtualControlsOpacity => virtual_controls_opacity, 0., 1., 0.05;
+    MasterVolume => master_volume, 0., 1., 0.05;
+    MusicVolume => music_volume, 0., 1., 0.05;
+    SfxVolume => sfx_volume, 0., 1., 0.05;
 }
 
+/// 单选和下拉的选项、读取、写入与选中态使用同一组类型化字段。
+macro_rules! choice_fields {
+    (
+        radio { $($radio:ident($rt:ty) => $rf:ident, $values:expr;)+ }
+        dropdown { $($drop:ident($dt:ty) => $df:ident;)+ }
+    ) => {
+        /// 行内单选组。
+        #[derive(Clone, Copy, Eq, PartialEq)]
+        pub enum RadioGroup { $($radio),+ }
+
+        /// 需要独立浮层的选项组。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum SettingsDropdown { Language, $($drop),+ }
+
+        /// 按钮携带实际配置值，避免由索引反查选项。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Choice { Language(Language), $($radio($rt),)+ $($drop($dt)),+ }
+
+        impl RadioGroup {
+            /// 按字段声明顺序逐项生成单选按钮，无需临时选项列表。
+            pub fn for_each(self, emit: impl FnMut(Choice)) {
+                match self {
+                    $(Self::$radio => ($values).into_iter().map(Choice::$radio).for_each(emit),)+
+                }
+            }
+        }
+
+        impl SettingsDropdown {
+            /// 下拉列表沿用配置声明的顺序。
+            pub fn for_each(self, emit: impl FnMut(Choice)) {
+                match self {
+                    Self::Language => Language::ALL.into_iter().map(Choice::Language).for_each(emit),
+                    $(Self::$drop => <$dt>::ALL.into_iter().map(Choice::$drop).for_each(emit),)+
+                }
+            }
+
+            /// 语言未显式设置时跟随本次启动实际使用的语言。
+            fn current(self, locale: &I18n, config: &GameConfig) -> Choice {
+                match self {
+                    Self::Language => Choice::Language(config.language.unwrap_or_else(|| locale.language())),
+                    $(Self::$drop => Choice::$drop(config.$df),)+
+                }
+            }
+        }
+
+        impl Choice {
+            /// 仅行内单选按钮需要选中外观。
+            pub fn selected(self, config: &GameConfig) -> bool {
+                match self {
+                    $(Self::$radio(v) => config.$rf == v,)+
+                    _ => false,
+                }
+            }
+
+            /// 将点击时携带的值写回对应字段。
+            pub fn apply(self, config: &mut GameConfig) {
+                match self {
+                    Self::Language(v) => config.language = Some(v),
+                    $(Self::$radio(v) => config.$rf = v,)+
+                    $(Self::$drop(v) => config.$df = v,)+
+                }
+            }
+        }
+    };
+}
+
+choice_fields! {
+    radio {
+        Place(ConfigSelectionMode) => place_selection_mode, ConfigSelectionMode::ALL;
+        Delete(ConfigSelectionMode) => delete_selection_mode, ConfigSelectionMode::ALL;
+        Shadows(bool) => shadows_enabled, [true, false];
+        Resolution(ShadowResolution) => shadow_resolution, [Low, Medium, High];
+        Reflections(bool) => screen_space_reflections, [true, false];
+        Vsync(bool) => vsync_enabled, [true, false];
+        Skybox(bool) => skybox_enabled, [true, false];
+    }
+    dropdown {
+        Ssao(ConfigSsaoQuality) => ssao_quality;
+        GameplayRenderRate(ConfigGameplayRenderRate) => gameplay_render_rate;
+        WindowMode(ConfigWindowMode) => window_mode;
+    }
+}
+
+impl Choice {
+    /// 按钮和当前值共用显示文案，语言名称始终使用原文。
+    pub fn label(self, locale: &I18n) -> String {
+        use Choice::*;
+        let key = match self {
+            Language(v) => return v.native_name().to_owned(),
+            Resolution(v) => return v.pixels().to_string(),
+            Place(v) | Delete(v) => v.label_key(),
+            Shadows(v) | Reflections(v) | Vsync(v) | Skybox(v) => {
+                if v {
+                    "settings.option_on"
+                } else {
+                    "settings.option_off"
+                }
+            }
+            Ssao(v) => v.label_key(),
+            GameplayRenderRate(v) => v.label_key(),
+            WindowMode(v) => v.label_key(),
+        };
+        locale.t(key).to_owned()
+    }
+}
+
+impl SettingsDropdown {
+    /// 仅在待生效语言与当前语言不同时显示重启提示。
+    pub fn trigger_label(self, locale: &I18n, config: &GameConfig) -> String {
+        let choice = self.current(locale, config);
+        if let Choice::Language(pending) = choice
+            && pending != locale.language()
+        {
+            return locale.fmt(
+                "settings.language_pending_restart",
+                &[("lang", pending.native_name())],
+            );
+        }
+        choice.label(locale)
+    }
+}
+
+/// 行内控件支持滑条、下拉和单选。
 #[derive(Clone, Copy)]
 pub enum SettingsControl {
-    Slider {
-        field: SettingsField,
-        config: SettingsSliderConfig,
-    },
+    Slider(SettingsField),
     Dropdown(SettingsDropdown),
-    /// 横向单选按钮组（选项与同名 Dropdown 一致）
-    Radio(SettingsDropdown),
+    Radio(RadioGroup),
 }
 
-#[derive(Clone, Copy)]
-pub struct SettingsItem {
-    pub label_key: &'static str,
-    pub control: SettingsControl,
-}
+/// 每个字段绑定一个文案键与控件，数值范围由字段自身定义。
+pub type SettingsItem = (&'static str, SettingsControl);
 
+use SettingsControl::*;
+use SettingsField::{
+    Fov, Gravity, MasterVolume, MouseSensitivityX, MouseSensitivityY, MusicVolume, RenderScale,
+    SfxVolume, VirtualControlsOpacity,
+};
+
+/// 游玩与输入相关的设置。
 pub const GAMEPLAY_SETTINGS: &[SettingsItem] = &[
-    SettingsItem {
-        label_key: "settings.fov",
-        control: SettingsControl::Slider {
-            field: SettingsField::Fov,
-            config: SettingsSliderConfig {
-                min: 50.0,
-                max: 110.0,
-                step: 1.0,
-                trigger: SettingsSliderTrigger::Live,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.ui_scale_label",
-        control: SettingsControl::Slider {
-            field: SettingsField::UiScale,
-            config: SettingsSliderConfig {
-                min: UI_SCALE_MIN,
-                max: UI_SCALE_MAX,
-                step: 0.1,
-                trigger: SettingsSliderTrigger::Commit,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.gravity",
-        control: SettingsControl::Slider {
-            field: SettingsField::Gravity,
-            config: SettingsSliderConfig {
-                min: GRAVITY_SCALE_MIN,
-                max: GRAVITY_SCALE_MAX,
-                step: 0.1,
-                trigger: SettingsSliderTrigger::Commit,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.mouse_sensitivity_x",
-        control: SettingsControl::Slider {
-            field: SettingsField::MouseSensitivityX,
-            config: SettingsSliderConfig {
-                min: MOUSE_SENSITIVITY_MIN,
-                max: MOUSE_SENSITIVITY_MAX,
-                step: 0.1,
-                trigger: SettingsSliderTrigger::Live,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.mouse_sensitivity_y",
-        control: SettingsControl::Slider {
-            field: SettingsField::MouseSensitivityY,
-            config: SettingsSliderConfig {
-                min: MOUSE_SENSITIVITY_MIN,
-                max: MOUSE_SENSITIVITY_MAX,
-                step: 0.1,
-                trigger: SettingsSliderTrigger::Live,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.language",
-        control: SettingsControl::Dropdown(SettingsDropdown::Language),
-    },
-    SettingsItem {
-        label_key: "settings.place_selection_mode",
-        control: SettingsControl::Radio(SettingsDropdown::PlaceSelectionMode),
-    },
-    SettingsItem {
-        label_key: "settings.delete_selection_mode",
-        control: SettingsControl::Radio(SettingsDropdown::DeleteSelectionMode),
-    },
+    ("settings.fov", Slider(Fov)),
+    ("settings.ui_scale_label", Slider(SettingsField::UiScale)),
+    ("settings.gravity", Slider(Gravity)),
+    ("settings.mouse_sensitivity_x", Slider(MouseSensitivityX)),
+    ("settings.mouse_sensitivity_y", Slider(MouseSensitivityY)),
+    ("settings.language", Dropdown(SettingsDropdown::Language)),
+    ("settings.place_selection_mode", Radio(RadioGroup::Place)),
+    ("settings.delete_selection_mode", Radio(RadioGroup::Delete)),
 ];
 
+/// 渲染与窗口相关的设置。
 pub const GRAPHICS_SETTINGS: &[SettingsItem] = &[
-    SettingsItem {
-        label_key: "settings.render_scale",
-        control: SettingsControl::Slider {
-            field: SettingsField::RenderScale,
-            config: SettingsSliderConfig {
-                min: MIN_RENDER_SCALE,
-                max: 1.0,
-                step: 0.05,
-                trigger: SettingsSliderTrigger::Commit,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.shadows",
-        control: SettingsControl::Radio(SettingsDropdown::Shadows),
-    },
-    SettingsItem {
-        label_key: "settings.shadow_resolution",
-        control: SettingsControl::Radio(SettingsDropdown::ShadowResolution),
-    },
-    SettingsItem {
-        label_key: "settings.reflections",
-        control: SettingsControl::Radio(SettingsDropdown::Reflections),
-    },
-    SettingsItem {
-        label_key: "settings.ssao",
-        control: SettingsControl::Dropdown(SettingsDropdown::Ssao),
-    },
-    SettingsItem {
-        label_key: "settings.render_rate",
-        control: SettingsControl::Dropdown(SettingsDropdown::GameplayRenderRate),
-    },
-    SettingsItem {
-        label_key: "settings.vsync",
-        control: SettingsControl::Radio(SettingsDropdown::Vsync),
-    },
-    SettingsItem {
-        label_key: "settings.skybox",
-        control: SettingsControl::Radio(SettingsDropdown::Skybox),
-    },
-    SettingsItem {
-        label_key: "settings.window_mode",
-        control: SettingsControl::Dropdown(SettingsDropdown::WindowMode),
-    },
+    ("settings.render_scale", Slider(RenderScale)),
+    ("settings.shadows", Radio(RadioGroup::Shadows)),
+    ("settings.shadow_resolution", Radio(RadioGroup::Resolution)),
+    ("settings.reflections", Radio(RadioGroup::Reflections)),
+    ("settings.ssao", Dropdown(SettingsDropdown::Ssao)),
+    (
+        "settings.render_rate",
+        Dropdown(SettingsDropdown::GameplayRenderRate),
+    ),
+    ("settings.vsync", Radio(RadioGroup::Vsync)),
+    ("settings.skybox", Radio(RadioGroup::Skybox)),
+    (
+        "settings.window_mode",
+        Dropdown(SettingsDropdown::WindowMode),
+    ),
 ];
 
+/// 三组音量共用同一套百分比控件。
 pub const AUDIO_SETTINGS: &[SettingsItem] = &[
-    SettingsItem {
-        label_key: "settings.master_volume",
-        control: SettingsControl::Slider {
-            field: SettingsField::MasterVolume,
-            config: SettingsSliderConfig {
-                min: 0.0,
-                max: 1.0,
-                step: 0.05,
-                trigger: SettingsSliderTrigger::Live,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.music_volume",
-        control: SettingsControl::Slider {
-            field: SettingsField::MusicVolume,
-            config: SettingsSliderConfig {
-                min: 0.0,
-                max: 1.0,
-                step: 0.05,
-                trigger: SettingsSliderTrigger::Live,
-            },
-        },
-    },
-    SettingsItem {
-        label_key: "settings.sfx_volume",
-        control: SettingsControl::Slider {
-            field: SettingsField::SfxVolume,
-            config: SettingsSliderConfig {
-                min: 0.0,
-                max: 1.0,
-                step: 0.05,
-                trigger: SettingsSliderTrigger::Live,
-            },
-        },
-    },
+    ("settings.master_volume", Slider(MasterVolume)),
+    ("settings.music_volume", Slider(MusicVolume)),
+    ("settings.sfx_volume", Slider(SfxVolume)),
 ];
 
-/// 仅在触控模式显示的设置项
-pub const TOUCH_SETTINGS: &[SettingsItem] = &[SettingsItem {
-    label_key: "settings.virtual_controls_opacity",
-    control: SettingsControl::Slider {
-        field: SettingsField::VirtualControlsOpacity,
-        config: SettingsSliderConfig {
-            min: 0.0,
-            max: 1.0,
-            step: 0.05,
-            trigger: SettingsSliderTrigger::Live,
-        },
-    },
-}];
+/// 仅触控设备显示透明度。
+pub const TOUCH_SETTINGS: &[SettingsItem] = &[(
+    "settings.virtual_controls_opacity",
+    Slider(VirtualControlsOpacity),
+)];
 
 impl SettingsField {
-    pub fn slider(self) -> Option<SettingsSliderConfig> {
-        GAMEPLAY_SETTINGS
-            .iter()
-            .chain(GRAPHICS_SETTINGS)
-            .chain(AUDIO_SETTINGS)
-            .chain(TOUCH_SETTINGS)
-            .find_map(|item| match item.control {
-                SettingsControl::Slider { field, config } if field == self => Some(config),
-                _ => None,
-            })
+    /// 影响布局、物理和渲染目标的字段在松手时提交。
+    pub fn live(self) -> bool {
+        !matches!(self, Self::UiScale | Self::Gravity | Self::RenderScale)
     }
 
-    pub fn percent(self, settings: &GameConfig) -> f32 {
-        let Some(slider) = self.slider() else {
-            return 0.0;
-        };
-        ((self.value(settings) - slider.min) / (slider.max - slider.min) * 100.0).clamp(0.0, 100.0)
-    }
-
+    /// 使用预览进度或已保存的配置计算字段文案。
     pub fn display(self, settings: &GameConfig, preview: Option<f32>) -> String {
+        let field = self.slider();
         let value = preview
-            .and_then(|percent| {
-                self.slider().map(|slider| {
-                    let raw = slider.min + percent.clamp(0.0, 1.0) * (slider.max - slider.min);
-                    ((raw / slider.step).round() * slider.step).clamp(slider.min, slider.max)
-                })
-            })
-            .unwrap_or_else(|| self.value(settings));
+            .map(|p| field.quantize(p))
+            .unwrap_or_else(|| (field.get)(settings));
         match self {
             Self::Fov => format!("{value:.0}°"),
             Self::UiScale | Self::Gravity | Self::MouseSensitivityX | Self::MouseSensitivityY => {
@@ -301,149 +269,13 @@ impl SettingsField {
             }
         }
     }
-
-    pub fn apply_percent(
-        self,
-        percent: f32,
-        ui_scale: &mut UiScale,
-        config: &mut crate::shared::config::GameConfig,
-        touch: TouchProfile,
-    ) {
-        let Some(slider) = self.slider() else {
-            return;
-        };
-        let raw = slider.min + percent.clamp(0.0, 1.0) * (slider.max - slider.min);
-        let value = (raw / slider.step).round() * slider.step;
-        let value = value.clamp(slider.min, slider.max);
-        match self {
-            Self::RenderScale => config.render_scale = value,
-            Self::Fov => config.fov_degrees = value,
-            Self::UiScale => {
-                config.ui_scale = value;
-                ui_scale.0 = touch.effective_ui_scale(value);
-            }
-            Self::Gravity => config.gravity_scale = value,
-            Self::MouseSensitivityX => config.mouse_sensitivity_x = value,
-            Self::MouseSensitivityY => config.mouse_sensitivity_y = value,
-            Self::VirtualControlsOpacity => config.virtual_controls_opacity = value,
-            Self::MasterVolume => config.master_volume = value,
-            Self::MusicVolume => config.music_volume = value,
-            Self::SfxVolume => config.sfx_volume = value,
-        }
-    }
-
-    fn value(self, settings: &GameConfig) -> f32 {
-        match self {
-            Self::RenderScale => settings.render_scale,
-            Self::Fov => settings.fov_degrees,
-            Self::UiScale => settings.ui_scale,
-            Self::Gravity => settings.gravity_scale,
-            Self::MouseSensitivityX => settings.mouse_sensitivity_x,
-            Self::MouseSensitivityY => settings.mouse_sensitivity_y,
-            Self::VirtualControlsOpacity => settings.virtual_controls_opacity,
-            Self::MasterVolume => settings.master_volume,
-            Self::MusicVolume => settings.music_volume,
-            Self::SfxVolume => settings.sfx_volume,
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettingsDropdown {
-    Language,
-    PlaceSelectionMode,
-    DeleteSelectionMode,
-    Shadows,
-    Reflections,
-    ShadowResolution,
-    Ssao,
-    GameplayRenderRate,
-    Vsync,
-    Skybox,
-    WindowMode,
-}
-
-impl SettingsDropdown {
-    pub fn trigger_label(
-        self,
-        locale: &I18n,
-        config: &crate::shared::config::GameConfig,
-    ) -> String {
-        match self {
-            Self::Language => {
-                let pending = config.language.unwrap_or_else(|| locale.language());
-                let active = locale.language();
-                if pending != active {
-                    locale.fmt(
-                        "settings.language_pending_restart",
-                        &[("lang", pending.native_name())],
-                    )
-                } else {
-                    pending.native_name().to_string()
-                }
-            }
-            Self::PlaceSelectionMode => {
-                locale.t(config.place_selection_mode.label_key()).to_owned()
-            }
-            Self::DeleteSelectionMode => locale
-                .t(config.delete_selection_mode.label_key())
-                .to_owned(),
-            Self::Shadows => locale
-                .t(if config.shadows_enabled {
-                    "settings.option_on"
-                } else {
-                    "settings.option_off"
-                })
-                .to_owned(),
-            Self::ShadowResolution => config.shadow_resolution.pixels().to_string(),
-            Self::Reflections => locale
-                .t(if config.screen_space_reflections {
-                    "settings.option_on"
-                } else {
-                    "settings.option_off"
-                })
-                .to_owned(),
-            Self::Ssao => locale.t(config.ssao_quality.label_key()).to_owned(),
-            Self::GameplayRenderRate => {
-                locale.t(config.gameplay_render_rate.label_key()).to_owned()
-            }
-            Self::Vsync => locale
-                .t(if config.vsync_enabled {
-                    "settings.option_on"
-                } else {
-                    "settings.option_off"
-                })
-                .to_owned(),
-            Self::Skybox => locale
-                .t(if config.skybox_enabled {
-                    "settings.option_on"
-                } else {
-                    "settings.option_off"
-                })
-                .to_owned(),
-            Self::WindowMode => locale.t(config.window_mode.label_key()).to_owned(),
-        }
-    }
-}
-
-#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+/// 设置控件直接发送类型化消息，页面状态决定写入时机。
+#[derive(Component, Message, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsAction {
-    TabGameplay,
-    TabGraphics,
-    TabKeyBindings,
-    TabAudio,
-    Field(SettingsField),
-    SetPlaceSelectionMode(ConfigSelectionMode),
-    SetDeleteSelectionMode(ConfigSelectionMode),
-    SetLanguage(Language),
-    SetShadowsEnabled(bool),
-    SetReflections(bool),
-    SetShadowResolution(ShadowResolution),
-    SetSsaoQuality(crate::shared::config::ConfigSsaoQuality),
-    SetGameplayRenderRate(ConfigGameplayRenderRate),
-    SetVsyncEnabled(bool),
-    SetSkyboxEnabled(bool),
-    SetWindowMode(ConfigWindowMode),
+    Tab(SettingsTab),
+    Choose(Choice),
     ToggleDropdown(SettingsDropdown),
     Bind(ActionKeyName),
     OpenVirtualLayout,
@@ -452,105 +284,55 @@ pub enum SettingsAction {
     StartDebugHttp,
 }
 
-impl UiActionLabel for SettingsAction {
-    fn label_key(self) -> &'static str {
+impl SettingsAction {
+    /// 为固定按钮和页签提供语言键。
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::TabGameplay => "button.gameplay",
-            Self::TabGraphics => "button.graphics",
-            Self::TabKeyBindings => "button.key_bindings",
-            Self::TabAudio => "button.audio",
+            Self::Tab(SettingsTab::Gameplay) => "button.gameplay",
+            Self::Tab(SettingsTab::Graphics) => "button.graphics",
+            Self::Tab(SettingsTab::KeyBindings) => "button.key_bindings",
+            Self::Tab(SettingsTab::Audio) => "button.audio",
             Self::Bind(action) => action.label_key(),
             Self::OpenVirtualLayout => "virtual.layout_open",
             Self::ResetDefaults => "button.reset_defaults",
             Self::OpenFolder => "button.open_config_folder",
             Self::StartDebugHttp => "button.start_debug_http",
-            Self::Field(_)
-            | Self::SetPlaceSelectionMode(_)
-            | Self::SetDeleteSelectionMode(_)
-            | Self::SetLanguage(_)
-            | Self::SetShadowResolution(_)
-            | Self::SetReflections(_)
-            | Self::SetShadowsEnabled(_)
-            | Self::SetSsaoQuality(_)
-            | Self::SetGameplayRenderRate(_)
-            | Self::SetVsyncEnabled(_)
-            | Self::SetSkyboxEnabled(_)
-            | Self::SetWindowMode(_)
-            | Self::ToggleDropdown(_) => "",
+            _ => "",
         }
-    }
-}
-
-impl SettingsAction {
-    pub fn tab_selected(self, tab: SettingsTab) -> bool {
-        matches!(
-            (self, tab),
-            (Self::TabGameplay, SettingsTab::Gameplay)
-                | (Self::TabGraphics, SettingsTab::Graphics)
-                | (Self::TabKeyBindings, SettingsTab::KeyBindings)
-                | (Self::TabAudio, SettingsTab::Audio)
-        )
-    }
-
-    /// 单选选项是否对应当前配置
-    pub fn radio_selected(self, config: &crate::shared::config::GameConfig) -> bool {
-        match self {
-            Self::SetPlaceSelectionMode(mode) => config.place_selection_mode == mode,
-            Self::SetDeleteSelectionMode(mode) => config.delete_selection_mode == mode,
-            Self::SetShadowResolution(resolution) => config.shadow_resolution == resolution,
-            Self::SetReflections(enabled) => config.screen_space_reflections == enabled,
-            Self::SetShadowsEnabled(enabled) => config.shadows_enabled == enabled,
-            Self::SetVsyncEnabled(enabled) => config.vsync_enabled == enabled,
-            Self::SetSkyboxEnabled(enabled) => config.skybox_enabled == enabled,
-            _ => false,
-        }
-    }
-
-    pub fn is_tab(self) -> bool {
-        matches!(
-            self,
-            Self::TabGameplay | Self::TabGraphics | Self::TabKeyBindings | Self::TabAudio
-        )
     }
 }
 
 /// 设置滑条正在交互的预览值；提交型滑条在松手前不修改游戏设置
-#[derive(Resource, Default)]
-pub struct ActiveSettingsSlider {
-    pub field: Option<SettingsField>,
-    pub percent: f32,
-}
+#[derive(Resource, Default, PartialEq)]
+pub struct ActiveSettingsSlider(pub Option<(SettingsField, f32)>);
 
 impl ActiveSettingsSlider {
+    /// 只有正在编辑的滑条使用预览值。
     pub fn preview(&self, field: SettingsField) -> Option<f32> {
-        (self.field == Some(field)).then_some(self.percent)
-    }
-
-    pub fn clear(&mut self) {
-        self.field = None;
+        self.0
+            .filter(|(current, _)| *current == field)
+            .map(|(_, value)| value)
     }
 }
 
-#[derive(Resource, Clone, Copy, Eq, PartialEq)]
+/// 每个内容节点携带自己的页签，独立于全局选中项。
+#[derive(Component, PartialEq)]
+pub struct SettingsPage(pub SettingsTab);
+
+/// 当前设置分页。
+#[derive(Resource, Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub enum SettingsTab {
+    #[default]
     Gameplay,
     Graphics,
     KeyBindings,
     Audio,
 }
 
-impl Default for SettingsTab {
-    fn default() -> Self {
-        Self::Gameplay
-    }
-}
-
-#[derive(Resource, Default)]
+/// 正在等待用户输入新按键的操作。
+#[derive(Resource, Default, PartialEq)]
 pub struct PendingKeyBind(pub Option<ActionKeyName>);
 
-#[derive(Resource, Default)]
+/// 当前展开的设置选项。
+#[derive(Resource, Default, PartialEq)]
 pub struct OpenSettingsDropdown(pub Option<SettingsDropdown>);
-
-/// 设置页自己的可见性标记，通用面板不理解设置标签。
-#[derive(Component)]
-pub struct SettingsTabPanel(pub SettingsTab);

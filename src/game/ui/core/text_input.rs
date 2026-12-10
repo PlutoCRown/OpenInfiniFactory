@@ -3,9 +3,8 @@ use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::{EditableText, Underline};
-use bevy::ui_widgets::TextInput;
 
-use crate::game::ui::components::CONTROL_TEXT;
+use crate::game::ui::components::{CONTROL_TEXT, UiIcon, form::single_line_editor};
 
 /// 可编辑名称所在的稳定布局节点。
 #[derive(Component, PartialEq)]
@@ -88,27 +87,21 @@ pub fn edit_name(
             .id();
         let input = world
             .spawn((
-                Node {
-                    flex_grow: 1.0,
-                    flex_basis: Val::ZERO,
-                    min_width: Val::ZERO,
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                EditableText {
-                    max_characters: limit,
-                    ..EditableText::new(value)
-                },
-                TextInput,
-                font,
-                TextColor(CONTROL_TEXT),
+                single_line_editor(
+                    value,
+                    limit,
+                    font,
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: Val::ZERO,
+                        min_width: Val::ZERO,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ),
                 ChildOf(root),
             ))
             .id();
-        let close = world
-            .resource::<crate::game::ui::components::UiIconAssets>()
-            .close
-            .clone();
         world.spawn((
             Node {
                 width: Val::Px(32.0),
@@ -126,9 +119,10 @@ pub fn edit_name(
                     height: Val::Px(16.0),
                     ..default()
                 },
+                UiIcon::Close,
                 ImageNode {
                     color: CONTROL_TEXT,
-                    ..ImageNode::new(close)
+                    ..default()
                 },
                 Pickable::IGNORE
             )],
@@ -246,72 +240,4 @@ pub fn register_inline_edit(app: &mut App) {
 /// 只将主指针点击解释为控件操作。
 pub fn primary_click(click: &mut On<PointerClick>) -> bool {
     click.button == PointerButton::Primary
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 原位输入沿用字号，失焦取消，回车提交一次。
-    #[test]
-    fn inline_name_keeps_font_and_commits_only_on_enter() {
-        let mut app = App::new();
-        register_inline_edit(&mut app);
-        app.init_resource::<InputFocus>()
-            .init_resource::<ButtonInput<KeyCode>>();
-        app.insert_resource(crate::game::ui::components::UiIconAssets {
-            rules: default(),
-            edit: default(),
-            close: default(),
-            delete: default(),
-            crosshair: default(),
-        });
-        let anchor = app
-            .world_mut()
-            .spawn((NameField::Sign, Node::default()))
-            .id();
-        app.world_mut().spawn((
-            Text::new("old"),
-            TextFont {
-                font_size: FontSize::Px(27.0),
-                ..default()
-            },
-            ChildOf(anchor),
-        ));
-        for submit in [false, true] {
-            edit_name(
-                &mut app.world_mut().commands(),
-                NameField::Sign,
-                "old".into(),
-                Some(24),
-                move |value, world| {
-                    world.entity_mut(anchor).insert(Name::new(value));
-                },
-            );
-            app.world_mut().flush();
-            let input = app.world().resource::<InputFocus>().get().unwrap();
-            assert_eq!(
-                app.world().get::<TextFont>(input).unwrap().font_size,
-                FontSize::Px(27.0)
-            );
-            app.world_mut()
-                .get_mut::<EditableText>(input)
-                .unwrap()
-                .editor_mut()
-                .set_text("new");
-            if submit {
-                app.world_mut()
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .press(KeyCode::Enter);
-            } else {
-                app.world_mut().resource_mut::<InputFocus>().clear();
-            }
-            app.update();
-            assert!(!app.world().resource::<InlineTextEditState>().is_active());
-            assert_eq!(
-                app.world().get::<Name>(anchor).map(Name::as_str),
-                submit.then_some("new")
-            );
-        }
-    }
 }

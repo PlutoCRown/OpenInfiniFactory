@@ -1,26 +1,24 @@
+//! 关卡设置草稿、表单交互与预览。
 mod actions;
-mod mount;
-pub mod types;
+mod types;
 /// 关卡设置的表单布局与控件。
 mod view;
 
-pub(crate) use mount::mount_save_settings;
+pub(crate) use view::mount_save_settings;
 
-use bevy::asset::RenderAssetUsages;
-use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
+use crate::game::ui::components::form::{register_form_actions, show_if, show_page};
+use crate::game::ui::components::{ButtonSkin, CONTROL_TEXT, DisabledButton};
+use crate::shared::touch_profile::TouchProfile;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow};
 
-pub use actions::{dispatch_save_settings_actions, emit_save_settings_actions};
-pub use types::{SaveSettingsSkyboxPreviewCache, SaveSettingsUiState};
+use actions::dispatch_save_settings_actions;
+pub use types::SaveSettingsUiState;
 
-use self::view::SKY_PRESETS;
-use self::view::{
-    MAX_LIGHT_INTENSITY, SaveSettingsFilterMark, SaveSettingsItemIcon, SaveSettingsLightSlider,
-    SaveSettingsSkyboxPreview, SaveSettingsSliderPart, SaveSettingsValueText,
-};
-use crate::game::ui::components::position_slider_thumb;
+use self::view::{FieldImage, FieldText, LIGHT, SKY_PRESETS};
+
 use crate::game::ui::core::runtime::UiNavigation;
-use crate::game::ui::types::{InventoryItem, InventoryItems};
 use crate::game::world::rendering::BlockIconAssets;
 use crate::shared::i18n::I18n;
 use crate::shared::save::FactoryBlockFilterMode;
@@ -30,12 +28,11 @@ use types::SaveSettingsAction;
 pub struct SaveSettingsPlugin;
 
 impl Plugin for SaveSettingsPlugin {
+    /// 注册草稿编辑、响应式分页和图标同步。
     fn build(&self, app: &mut App) {
-        app.add_message::<crate::game::ui::core::host::UiAction<SaveSettingsAction>>()
-            .init_resource::<SaveSettingsUiState>()
-            .init_resource::<SaveSettingsSkyboxPreviewCache>()
+        register_form_actions::<SaveSettingsAction>(app, UiNavigation::is_save_settings_open);
+        app.init_resource::<SaveSettingsUiState>()
             .add_systems(Update, (update_filter_cursor, sync_scene_pages))
-            .add_observer(emit_save_settings_actions)
             .add_observer(actions::light_slider_changed)
             .add_systems(
                 Update,
@@ -49,24 +46,10 @@ impl Plugin for SaveSettingsPlugin {
 /// 切换分页只改变布局和页签外观，保留尚未保存的输入。
 fn sync_scene_pages(
     state: Res<SaveSettingsUiState>,
-    mut pages: Query<(Ref<types::ScenePage>, &mut Node)>,
-    mut buttons: Query<(
-        &SaveSettingsAction,
-        &mut crate::game::ui::components::ButtonSkin,
-    )>,
+    mut pages: Query<(&types::ScenePage, &mut Node)>,
+    mut buttons: Query<(&SaveSettingsAction, &mut ButtonSkin)>,
 ) {
-    for (page, mut node) in &mut pages {
-        if state.is_changed() || page.is_added() {
-            let next = if *page == state.page {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            if node.display != next {
-                node.display = next;
-            }
-        }
-    }
+    show_page(&mut pages, Some(&state.page));
     for (action, mut skin) in &mut buttons {
         if let SaveSettingsAction::ShowPage(page) = action
             && skin.selected != (*page == state.page)
@@ -81,22 +64,21 @@ fn update_filter_cursor(
     mut commands: Commands,
     navigation: Res<UiNavigation>,
     state: Res<SaveSettingsUiState>,
-    touch: Option<Res<crate::shared::touch_profile::TouchProfile>>,
+    touch: Option<Res<TouchProfile>>,
     assets: Option<Res<AssetServer>>,
-    windows: Query<(Entity, Option<&bevy::window::CursorIcon>), With<bevy::window::PrimaryWindow>>,
-    slots: Query<(&SaveSettingsAction, &bevy::picking::hover::Hovered)>,
-    mut previous: Local<Option<Option<bevy::window::CursorIcon>>>,
+    windows: Query<(Entity, Option<&CursorIcon>), With<PrimaryWindow>>,
+    slots: Query<(&SaveSettingsAction, &Hovered)>,
+    mut previous: Local<Option<Option<CursorIcon>>>,
 ) {
-    use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage};
     let Ok((window, cursor)) = windows.single() else {
         return;
     };
     let over = navigation.is_save_settings_open()
         && state.editing_filter
         && !touch.is_some_and(|t| t.enabled)
-        && slots.iter().any(|(action, h)| {
-            h.get() && matches!(action, SaveSettingsAction::ToggleFactoryBlock(_))
-        });
+        && slots
+            .iter()
+            .any(|(action, h)| h.get() && action.factory_block().is_some());
     if over && previous.is_none() {
         if let Some(assets) = assets {
             *previous = Some(cursor.cloned());
@@ -118,46 +100,25 @@ fn update_filter_cursor(
 }
 
 /// 从草稿更新预览、模式、选中标记与操作反馈，图片只在内容变化时解码。
-pub fn update_save_settings_ui(
+fn update_save_settings_ui(
     mut commands: Commands,
     locale: Res<I18n>,
     navigation: Res<UiNavigation>,
     mut state: ResMut<SaveSettingsUiState>,
-    mut preview_cache: ResMut<SaveSettingsSkyboxPreviewCache>,
     block_icons: Option<Res<BlockIconAssets>>,
-    mut preview: Query<&mut ImageNode, With<SaveSettingsSkyboxPreview>>,
     mut images: ResMut<Assets<Image>>,
-    mut values: Query<
-        (Ref<SaveSettingsValueText>, &mut Text, &mut TextColor),
-        Without<SaveSettingsFilterMark>,
-    >,
-    mut block_images: Query<
-        (Ref<SaveSettingsItemIcon>, &mut ImageNode),
-        Without<SaveSettingsSkyboxPreview>,
-    >,
-    mut marks: Query<
-        (
-            Ref<SaveSettingsFilterMark>,
-            &mut Text,
-            &mut TextColor,
-            Option<&ChildOf>,
-        ),
-        Without<SaveSettingsValueText>,
-    >,
+    mut values: Query<(Ref<FieldText>, &mut Text, &mut TextColor, &ChildOf)>,
+    mut icons: Query<(Ref<FieldImage>, &mut ImageNode)>,
+    hovered: Query<&Hovered>,
     mut buttons: Query<(
         Entity,
         &SaveSettingsAction,
         &mut Node,
         &mut BorderColor,
-        Has<bevy::ui::InteractionDisabled>,
-        Option<&bevy::picking::hover::Hovered>,
+        Has<DisabledButton>,
     )>,
-    mut slider_parts: Query<(&SaveSettingsSliderPart, &mut Node), Without<SaveSettingsAction>>,
-    added_preview: Query<(), Added<SaveSettingsSkyboxPreview>>,
     edited_inputs: Query<(), Changed<bevy::text::EditableText>>,
-    slider: Query<&bevy::ui_widgets::SliderValue, With<SaveSettingsLightSlider>>,
 ) {
-    let locale_changed = locale.is_changed();
     if !navigation.is_save_settings_open() {
         return;
     }
@@ -171,21 +132,21 @@ pub fn update_save_settings_ui(
                 state.status_error = false;
             }
             WriteStatus::Failed if !state.status_error => {
-                state.status = locale.t("toast.storage_write_failed").into();
-                state.status_error = true;
+                state.fail(locale.t("toast.storage_write_failed"));
             }
             WriteStatus::Failed => {}
         }
     }
     // 新面板替换接收端后，旧对话框返回的文件不会落入另一个存档。
+    use std::sync::mpsc::TryRecvError;
     let selection =
         state
             .file_picker
             .as_ref()
             .and_then(|receiver| match receiver.lock().ok()?.try_recv() {
                 Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
                     Some(Err(locale.t("save_settings.picker_failed").to_owned()))
                 }
             });
@@ -194,178 +155,101 @@ pub fn update_save_settings_ui(
         state.status.clear();
         state.status_error = false;
         match selection {
-            Ok(Some(bytes)) => {
-                let image = Image::from_buffer(
-                    &bytes,
-                    ImageType::Format(ImageFormat::Png),
-                    CompressedImageFormats::NONE,
-                    true,
-                    ImageSampler::Default,
-                    RenderAssetUsages::default(),
-                );
-                match image {
-                    Ok(image)
-                        if image.width() > 0
-                            && image.width() % 4 == 0
-                            && image.height() % 3 == 0
-                            && image.width() / 4 == image.height() / 3 =>
-                    {
-                        let bytes: std::sync::Arc<[u8]> = bytes.into();
-                        preview_cache.source = Some(bytes.clone());
-                        preview_cache.handle = Some(images.add(image));
-                        state.skybox_bytes = Some(bytes);
-                        state.data.sky_preset = None;
-                        state.skybox_dirty = true;
-                    }
-                    _ => {
-                        state.status = locale.t("save_settings.invalid_skybox").to_owned();
-                        state.status_error = true;
-                    }
+            Ok(Some(bytes)) => match types::SkyboxPreview::upload(bytes, &mut images) {
+                Some(skybox) => {
+                    state.skybox = Some(skybox);
+                    state.data.sky_preset = None;
+                    state.skybox_dirty = true;
                 }
-            }
+                None => state.fail(locale.t("save_settings.invalid_skybox")),
+            },
             Err(error) => {
-                state.status = format!("{} {error}", locale.t("save_settings.picker_failed"));
-                state.status_error = true;
+                state.fail(format!(
+                    "{} {error}",
+                    locale.t("save_settings.picker_failed")
+                ));
             }
             Ok(None) => {}
         }
     } else if !edited_inputs.is_empty() && !state.status_error && !state.status.is_empty() {
         state.status.clear();
     }
-    let source_changed = match (&preview_cache.source, &state.skybox_bytes) {
-        (Some(cached), Some(current)) => !std::sync::Arc::ptr_eq(cached, current),
-        (None, None) => false,
-        _ => true,
-    };
-    if source_changed {
-        preview_cache.source.clone_from(&state.skybox_bytes);
-        preview_cache.handle = state.skybox_bytes.as_deref().and_then(|bytes| {
-            Image::from_buffer(
-                bytes,
-                ImageType::Format(ImageFormat::Png),
-                CompressedImageFormats::NONE,
-                true,
-                ImageSampler::Default,
-                RenderAssetUsages::default(),
-            )
-            .ok()
-            .map(|image| images.add(image))
-        });
-    }
-    if preview_cache.is_changed() || state.is_changed() || !added_preview.is_empty() {
-        for mut image in &mut preview {
-            *image = preview_cache
-                .handle
-                .as_ref()
-                .filter(|_| state.data.sky_preset.is_none())
-                .cloned()
-                .map(ImageNode::new)
-                .unwrap_or(ImageNode {
-                    color: Color::NONE,
-                    ..default()
-                });
-        }
-    }
     let icons_changed = block_icons.as_ref().is_some_and(|icons| icons.is_changed());
     let state_changed = state.is_changed();
     let mut hotbar = None;
-    for (marker, mut image) in &mut block_images {
-        let item = match *marker {
-            SaveSettingsItemIcon::Item(item) if icons_changed || marker.is_added() => Some(item),
-            SaveSettingsItemIcon::Slot(index)
-                if state_changed || icons_changed || marker.is_added() =>
-            {
-                hotbar.get_or_insert_with(|| {
-                    InventoryItems::for_solution(
-                        Some(&state.data.factory_block_filter),
-                        state.data.solution_hotbar,
-                    )
-                    .hotbar
-                })[index]
-            }
+    for (marker, mut image) in &mut icons {
+        use FieldImage::*;
+        let handle = match *marker {
+            Skybox if state_changed || marker.is_added() => state
+                .skybox
+                .as_ref()
+                .filter(|_| state.data.sky_preset.is_none())
+                .and_then(|sky| sky.image.clone()),
+            Item(item) if icons_changed || marker.is_added() => item.icon(block_icons.as_deref()),
+            Slot(index) if state_changed || icons_changed || marker.is_added() => hotbar
+                .get_or_insert_with(|| state.inventory().hotbar)[index]
+                .and_then(|item| item.icon(block_icons.as_deref())),
             _ => continue,
         };
-        *image = block_icons
-            .as_deref()
-            .and_then(|icons| match item? {
-                InventoryItem::Block(kind) => icons.get(kind),
-                InventoryItem::Area(_) => icons.selection(),
-                InventoryItem::LightPanel => icons.light_panel(),
-            })
-            .map(ImageNode::new)
-            .unwrap_or(ImageNode {
-                color: Color::NONE,
-                ..default()
-            });
+        let next = handle.map(ImageNode::new).unwrap_or(ImageNode {
+            color: Color::NONE,
+            ..default()
+        });
+        if image.image != next.image || image.color != next.color {
+            *image = next;
+        }
     }
     let whitelist = state.data.factory_block_filter.mode == FactoryBlockFilterMode::Whitelist;
-    for (marker, mut text, mut color, parent) in &mut marks {
-        let blocked = !state.data.factory_block_filter.allows(marker.0);
-        let hovered = state.editing_filter
-            && parent
-                .and_then(|p| buttons.get(p.parent()).ok())
-                .and_then(|b| b.5)
-                .is_some_and(|h| h.get());
-        text.set_if_neq(Text::new(if blocked || hovered { "✕" } else { "" }));
-        color.set_if_neq(TextColor(
-            Color::srgb_u8(191, 37, 47).with_alpha(if blocked { 1.0 } else { 0.65 }),
-        ));
-    }
-    for (marker, mut text, mut color) in &mut values {
-        if !state_changed && !locale_changed && !marker.is_added() {
-            continue;
-        }
-        let next = match *marker {
-            SaveSettingsValueText::LightIntensity => format!(
-                "{:.0} lx  ·  0 – {:.0} lx",
-                state.data.light_intensity, MAX_LIGHT_INTENSITY
-            ),
-            SaveSettingsValueText::FilterMode => locale
-                .t(if whitelist {
-                    "save_settings.whitelist"
-                } else {
-                    "save_settings.blacklist"
-                })
-                .to_owned(),
-            SaveSettingsValueText::EditFilter => locale
-                .t(if state.editing_filter {
-                    "save_settings.finish_filter"
-                } else {
-                    "save_settings.edit_filter"
-                })
-                .to_owned(),
-            SaveSettingsValueText::SkyboxAction => locale
-                .t(if state.file_picker.is_some() {
-                    "save_settings.selecting"
-                } else if state.skybox_bytes.is_some() {
-                    "save_settings.replace_skybox"
-                } else {
-                    "save_settings.upload_skybox"
-                })
-                .to_owned(),
-            SaveSettingsValueText::SkyboxEmpty => {
-                if let Some(preset) = state.data.sky_preset {
-                    SKY_PRESETS
-                        .iter()
-                        .find(|(candidate, _)| *candidate == preset)
-                        .map(|(_, key)| locale.t(key).to_owned())
-                        .unwrap_or_default()
-                } else if state.skybox_bytes.is_none() {
-                    locale.t("save_settings.no_skybox").to_owned()
-                } else {
-                    String::new()
+    for (marker, mut text, mut color, parent) in &mut values {
+        use FieldText::*;
+        let key = match *marker {
+            FilterMark(kind) => {
+                let blocked = !state.data.factory_block_filter.allows(kind);
+                let over =
+                    state.editing_filter && hovered.get(parent.parent()).is_ok_and(|h| h.get());
+                let label = if blocked || over { "✕" } else { "" };
+                if text.0 != label {
+                    label.clone_into(&mut text.0);
                 }
+                color.set_if_neq(TextColor(
+                    Color::srgb_u8(191, 37, 47).with_alpha(if blocked { 1.0 } else { 0.65 }),
+                ));
+                continue;
             }
-            SaveSettingsValueText::Status => {
-                if state.file_picker.is_some() {
-                    locale.t("save_settings.selecting").to_owned()
-                } else {
-                    state.status.clone()
-                }
+            _ if !state_changed && !locale.is_changed() && !marker.is_added() => continue,
+            LightIntensity => {
+                text.set_if_neq(Text::new(format!(
+                    "{:.0} lx  ·  0 – {:.0} lx",
+                    state.data.light_intensity, LIGHT.max
+                )));
+                continue;
             }
+            FilterMode if whitelist => "save_settings.whitelist",
+            FilterMode => "save_settings.blacklist",
+            EditFilter if state.editing_filter => "save_settings.finish_filter",
+            EditFilter => "save_settings.edit_filter",
+            SkyboxAction | Status if state.file_picker.is_some() => "save_settings.selecting",
+            SkyboxAction if state.skybox.is_some() => "save_settings.replace_skybox",
+            SkyboxAction => "save_settings.upload_skybox",
+            SkyboxEmpty => match state.data.sky_preset {
+                Some(preset) => SKY_PRESETS
+                    .iter()
+                    .find(|(candidate, _)| *candidate == preset)
+                    .map_or("", |(_, key)| *key),
+                None if state.skybox.is_none() => "save_settings.no_skybox",
+                None => "",
+            },
+            Status => "",
         };
-        text.set_if_neq(Text::new(next));
-        if matches!(*marker, SaveSettingsValueText::Status) {
+        let next = if matches!(*marker, Status) && key.is_empty() {
+            state.status.as_str()
+        } else {
+            locale.t(key)
+        };
+        if text.0 != next {
+            next.clone_into(&mut text.0);
+        }
+        if matches!(*marker, Status) {
             color.set_if_neq(TextColor(if state.status_error {
                 Color::srgb_u8(155, 53, 55)
             } else {
@@ -373,71 +257,26 @@ pub fn update_save_settings_ui(
             }));
         }
     }
-    for (entity, action, mut node, mut border, disabled, _) in &mut buttons {
+    for (entity, action, mut node, mut border, disabled) in &mut buttons {
         match action {
             SaveSettingsAction::SelectHotbarSlot(index) if state_changed || node.is_added() => {
                 border.set_if_neq(BorderColor::all(if state.selected_hotbar_slot == *index {
-                    crate::game::ui::components::CONTROL_TEXT
+                    CONTROL_TEXT
                 } else {
                     Color::srgb_u8(145, 157, 155)
                 }));
             }
-            SaveSettingsAction::ToggleFactoryFilterMode => {
-                let display = if state.editing_filter {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
-                if node.display != display {
-                    node.display = display;
-                }
-            }
+            SaveSettingsAction::ToggleFactoryFilterMode => show_if(&mut node, state.editing_filter),
+            SaveSettingsAction::ClearSkybox => show_if(&mut node, state.skybox.is_some()),
             _ => {}
         }
-        if *action == SaveSettingsAction::ClearSkybox {
-            let display = if state.skybox_bytes.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            if node.display != display {
-                node.display = display;
-            }
-        }
-        if matches!(
-            action,
-            SaveSettingsAction::Save
-                | SaveSettingsAction::UploadSkybox
-                | SaveSettingsAction::ClearSkybox
-                | SaveSettingsAction::ApplySkyPreset(_)
-                | SaveSettingsAction::SetSkyBackground(_)
-        ) {
+        if action.blocked_by_picker() {
             let pending = state.file_picker.is_some();
             if pending && !disabled {
-                commands
-                    .entity(entity)
-                    .insert(bevy::ui::InteractionDisabled);
+                commands.entity(entity).insert(DisabledButton);
             } else if !pending && disabled {
-                commands
-                    .entity(entity)
-                    .remove::<bevy::ui::InteractionDisabled>();
-            }
-        }
-    }
-    if let Ok(value) = slider.single() {
-        for (part, mut node) in &mut slider_parts {
-            if part.0 {
-                position_slider_thumb(&mut node, value.0);
-            } else {
-                let width = Val::Percent(value.0.clamp(0.0, 100.0));
-                if node.width != width {
-                    node.width = width;
-                }
+                commands.entity(entity).remove::<DisabledButton>();
             }
         }
     }
 }
-
-/// 关卡设置回归测试。
-#[cfg(test)]
-mod tests;

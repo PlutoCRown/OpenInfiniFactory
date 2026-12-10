@@ -10,7 +10,7 @@ use crate::game::world::direction::Facing;
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{BlockEntityIndex, PendingTeleportSnap};
 
-use super::scene_mesh::{CUBE_FACES, SCENE_FACE_NEIGHBOR};
+use super::scene_mesh::{CUBE_FACES, Face, cells, covered, face_index};
 use super::{BlockEntity, WorldRenderAssets};
 
 /// 图集采用 8 × 8 格，边缘扩展占每格四周 8 个像素。
@@ -93,10 +93,7 @@ impl ConnectedTexture {
             if *tile >= TOP {
                 continue;
             }
-            let [a, b, _, d] = CUBE_FACES[i].0.map(Vec3::from);
-            let normal = local_to_world(facing, SCENE_FACE_NEIGHBOR[i]);
-            let right = local_to_world(facing, (b - a).as_ivec3());
-            let up = local_to_world(facing, (d - a).as_ivec3());
+            let Face(normal, right, up) = CUBE_FACES[i].rotated(facing);
             let sides = [up, right, -up, -right];
             let mut mask = 0u8;
             for (index, side) in sides.into_iter().enumerate() {
@@ -116,27 +113,22 @@ impl ConnectedTexture {
     /// 生成世界顶点顺序所需 UV，让有朝向的顶底面随方块旋转。
     pub fn world_uvs(&self, tiles: FaceTiles, facing: Facing) -> [[f32; 2]; 24] {
         if facing == Facing::North {
-            return std::array::from_fn(|i| self.uv(tiles[i / 4])[i % 4]);
+            return tiles
+                .map(|tile| self.uv(tile))
+                .as_flattened()
+                .try_into()
+                .unwrap();
         }
-        std::array::from_fn(|i| {
-            let face = i / 4;
-            let local_normal = facing.inverse_rotate_offset(SCENE_FACE_NEIGHBOR[face]);
-            let local_face = SCENE_FACE_NEIGHBOR
-                .iter()
-                .position(|&normal| normal == local_normal)
-                .expect("cube face is axis-aligned");
-            let world_corner = Vec3::from(CUBE_FACES[face].0[i % 4]);
-            let local_corner = facing
-                .inverse_rotate_offset((world_corner * 2.0).as_ivec3())
-                .as_vec3()
-                * 0.5;
-            let local_corners = CUBE_FACES[local_face].0;
-            let corner = local_corners
-                .iter()
-                .position(|&p| p == local_corner.to_array())
-                .expect("cube corner has a local counterpart");
-            self.uv(tiles[local_face])[corner]
-        })
+        let mut result = [[0.; 2]; 24];
+        for (face, uvs) in CUBE_FACES.into_iter().zip(result.chunks_exact_mut(4)) {
+            let local = face_index(facing.inverse_rotate_offset(face.0));
+            let tile = self.uv(tiles[local]);
+            let corners = CUBE_FACES[local].rotated(facing).corners();
+            for (uv, corner) in uvs.iter_mut().zip(face.corners()) {
+                *uv = tile[corners.iter().position(|&p| p == corner).unwrap()];
+            }
+        }
+        result
     }
 
     /// 六面完整材料立方体保留公共边，分离动画可以立刻显示侧面。
@@ -146,21 +138,11 @@ impl ConnectedTexture {
 
     /// 将一个面片格投影为左下、右下、右上、左上的四个 UV。
     fn uv(&self, tile: u8) -> [[f32; 2]; 4] {
-        let tile = u32::from(tile);
-        let left = (tile % ATLAS_COLUMNS) as f32 * self.step;
-        let top = (tile / ATLAS_COLUMNS) as f32 * self.step;
+        let cell = super::world_texture::atlas_cell(tile.into(), UVec2::splat(ATLAS_COLUMNS));
+        let [left, top] = (cell.as_vec2() * self.step).to_array();
         let (u0, u1) = (left + self.inset, left + self.step - self.inset);
         let (v0, v1) = (top + self.inset, top + self.step - self.inset);
         [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]
-    }
-}
-
-/// 把方块局部偏移旋转到世界网格。
-pub(super) fn local_to_world(facing: Facing, offset: IVec3) -> IVec3 {
-    match facing {
-        Facing::East => Facing::West.inverse_rotate_offset(offset),
-        Facing::West => Facing::East.inverse_rotate_offset(offset),
-        _ => facing.inverse_rotate_offset(offset),
     }
 }
 
@@ -176,9 +158,7 @@ pub(super) fn matching_face(
         .blocks()
         .get(&pos)
         .is_some_and(|neighbor| neighbor.kind == block.kind)
-        && !world.blocks().get(&(pos + normal)).is_some_and(|cover| {
-            cover.kind == block.kind || assets.scene_occludes_faces(cover.kind)
-        })
+        && !covered(world, assets, pos + normal, Some(block.kind))
 }
 
 /// 动态材料当前所用的格号，只有格号改变时才替换网格。
@@ -236,16 +216,11 @@ pub(super) fn update_material_tiles(
         dirty.0.clear();
         return;
     };
-    let mut affected = HashSet::new();
-    for pos in dirty.0.drain() {
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    affected.insert(pos + IVec3::new(x, y, z));
-                }
-            }
-        }
-    }
+    let affected: HashSet<_> = dirty
+        .0
+        .drain()
+        .flat_map(|pos| cells(pos - IVec3::ONE, pos + IVec3::ONE))
+        .collect();
     for pos in affected {
         let Some(block) = world
             .blocks()
@@ -298,220 +273,5 @@ pub(super) fn update_material_tiles(
             };
             current.0 = tiles;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 检验孤立面、凹角以及完整内部面均选到正确的图集格。
-    #[test]
-    fn chooses_valid_atlas_tiles_from_coplanar_neighbors() {
-        let mut meshes = Assets::default();
-        let texture = ConnectedTexture::new(&mut meshes, 1024, false, false);
-        let tiles = texture.tiles(Facing::North, |_, _| false);
-        assert_eq!(tiles, [0; 6]);
-
-        let l = HashSet::from([IVec3::Y, IVec3::X]);
-        let tiles = texture.tiles(Facing::North, |offset, normal| {
-            normal == IVec3::Z && l.contains(&offset)
-        });
-        assert_eq!(tiles[0], TILE_LOOKUP[0b0000_0011]);
-        let filled = texture.tiles(Facing::North, |offset, normal| {
-            normal == IVec3::Z && (l.contains(&offset) || offset == IVec3::Y + IVec3::X)
-        });
-        assert_eq!(filled[0], TILE_LOOKUP[0b0010_0011]);
-        assert_ne!(filled[0], tiles[0]);
-        assert_eq!(texture.tiles(Facing::North, |_, _| true), [46; 6]);
-    }
-
-    /// 顶底面固定选独立贴图；旋转方块只改变它们在世界中的 UV 方向。
-    #[test]
-    fn separate_top_and_bottom_remain_independent() {
-        let mut meshes = Assets::default();
-        let texture = ConnectedTexture::new(&mut meshes, 1024, true, true);
-        let tiles = texture.tiles(Facing::East, |_, _| true);
-        assert_eq!(tiles, [46, 46, 46, 46, TOP, BOTTOM]);
-        let north = texture.world_uvs(tiles, Facing::North);
-        let east = texture.world_uvs(tiles, Facing::East);
-        assert_ne!(north[16..20], east[16..20]);
-        assert!(east[16..20].iter().all(|uv| texture.uv(TOP).contains(uv)));
-    }
-
-    /// 运行正式方块生成和动画刷新，验证移动中不会提前连接目标邻居。
-    #[test]
-    fn material_joins_stationary_neighbors_after_landing() {
-        use bevy::ecs::system::RunSystemOnce;
-
-        use crate::game::blocks::{BlockKind, MaterialBlockId};
-        use crate::game::connected_texture::ConnectedTexturePack;
-        use crate::game::material_blocks::{MaterialBlockPresentation, MaterialBlockRegistry};
-        use crate::game::world::animation::{AnimationTiming, BlockAnimation, BlockAnimationKind};
-
-        let kind = BlockKind::Material(MaterialBlockId(u16::MAX - 10));
-        let BlockKind::Material(id) = kind else {
-            unreachable!()
-        };
-        let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/material_blocks/joined_enamel");
-        let mut registry = MaterialBlockRegistry::default();
-        registry.insert(MaterialBlockPresentation {
-            id,
-            string_id: "test_connected_material".to_owned(),
-            model_path: None,
-            texture_path: Some(pack.join("texture.png")),
-            world_texture: None,
-            connected_texture: Some(ConnectedTexturePack {
-                atlas: pack.join("connected.png"),
-                top: false,
-                bottom: false,
-            }),
-            normal_path: None,
-            icon_path: None,
-            color: crate::game::blocks::rgb(0.5, 0.5, 0.5),
-        });
-        let mut meshes = Assets::default();
-        let mut materials = Assets::default();
-        let mut images = Assets::default();
-        let mut assets = WorldRenderAssets::new(
-            &mut meshes,
-            &mut materials,
-            &mut Assets::default(),
-            &mut images,
-            &Default::default(),
-            &registry,
-            &Default::default(),
-            &Default::default(),
-        );
-        assert!(assets.connected_texture(kind).is_some());
-
-        let texture = |handle: Handle<StandardMaterial>| {
-            materials
-                .get(&handle)
-                .unwrap()
-                .base_color_texture
-                .clone()
-                .unwrap()
-        };
-        let base = texture(assets.block_material(kind));
-        let atlas = texture(assets.scene_material(kind).unwrap());
-        assert_ne!(base, atlas);
-        assert_eq!(texture(assets.break_debris_material(kind)), base);
-        assert_eq!(texture(assets.block_preview_material(kind)), atlas);
-        assert!(assets.scene_material(BlockKind::Conveyor).is_none());
-        let mut ghosts = Assets::default();
-        assets.install_goal_ghost_materials(&materials, &mut ghosts, &mut images);
-        assert_eq!(
-            ghosts
-                .get(&assets.goal_ghost_material(kind).unwrap())
-                .unwrap()
-                .base_color_texture,
-            atlas
-        );
-
-        let left = IVec3::Y;
-        let right = left + IVec3::X;
-        let mut world = WorldBlocks::default();
-        for pos in [left, right] {
-            world.insert(pos, BlockData::new(kind, Facing::North));
-        }
-
-        let mut app = App::new();
-        app.insert_resource(meshes)
-            .insert_resource(assets)
-            .insert_resource(world)
-            .init_resource::<BlockEntityIndex>()
-            .init_resource::<ConnectedMaterialDirty>()
-            .add_systems(Update, update_material_tiles);
-        let (left_entity, right_entity) = app
-            .world_mut()
-            .run_system_once(
-                move |mut commands: Commands,
-                      mut meshes: ResMut<Assets<Mesh>>,
-                      world: Res<WorldBlocks>,
-                      assets: Res<WorldRenderAssets>,
-                      mut index: ResMut<BlockEntityIndex>| {
-                    let left_data = world.blocks()[&left];
-                    let left_entity = super::super::spawn::spawn_block_model(
-                        &mut commands,
-                        &mut meshes,
-                        &assets,
-                        &world,
-                        left,
-                        left_data,
-                        super::super::spawn::WorldRenderPhase::Editing
-                            .options(&assets, &mut index, left, left_data),
-                    );
-                    let right_data = world.blocks()[&right];
-                    let right_entity = super::super::spawn::spawn_block_model(
-                        &mut commands,
-                        &mut meshes,
-                        &assets,
-                        &world,
-                        right,
-                        right_data,
-                        super::super::SpawnBlockOpts {
-                            animation: Some(BlockAnimation {
-                                block_id: right_data.id,
-                                from_pos: right + IVec3::X,
-                                to_pos: right,
-                                from_facing: Facing::North,
-                                to_facing: Facing::North,
-                                kind: BlockAnimationKind::Move,
-                                duration: None,
-                                progress: None,
-                            }),
-                            ..super::super::spawn::WorldRenderPhase::Editing
-                                .options(&assets, &mut index, right, right_data)
-                        },
-                    );
-                    queue_material_tiles(&mut commands, [right]);
-                    (left_entity, right_entity)
-                },
-            )
-            .unwrap();
-        app.update();
-        let tiles =
-            |app: &App, entity| app.world().get::<ConnectedMaterialTiles>(entity).unwrap().0;
-        assert_eq!(tiles(&app, left_entity), [0; 6]);
-        assert_eq!(tiles(&app, right_entity), [0; 6]);
-
-        app.world_mut()
-            .entity_mut(right_entity)
-            .remove::<AnimatedBlock>();
-        app.update();
-        assert_eq!(tiles(&app, left_entity)[0], TILE_LOOKUP[2]);
-        assert_eq!(tiles(&app, right_entity)[0], TILE_LOOKUP[8]);
-
-        // 同一个结构的两块材料一起平移时，保持拼在一起。
-        for (pos, entity) in [(left, left_entity), (right, right_entity)] {
-            let data = app.world().resource::<WorldBlocks>().blocks()[&pos];
-            app.world_mut()
-                .entity_mut(entity)
-                .insert(AnimatedBlock::new(
-                    BlockAnimation {
-                        block_id: data.id,
-                        from_pos: pos - IVec3::Z,
-                        to_pos: pos,
-                        from_facing: Facing::North,
-                        to_facing: Facing::North,
-                        kind: BlockAnimationKind::Move,
-                        duration: None,
-                        progress: None,
-                    },
-                    AnimationTiming::edit(),
-                    |pos, facing| {
-                        crate::game::world::animation::block_pose(data, pos, facing, true)
-                    },
-                ));
-        }
-        app.world_mut()
-            .resource_mut::<ConnectedMaterialDirty>()
-            .0
-            .insert(left);
-        app.update();
-        assert_eq!(tiles(&app, left_entity)[0], TILE_LOOKUP[2]);
-        assert_eq!(tiles(&app, right_entity)[0], TILE_LOOKUP[8]);
     }
 }

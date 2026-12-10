@@ -2,6 +2,8 @@
 
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use crate::blocks::{
     MaterialBlockId, PaintMaterialId, StampMaterialId, fallback_material_id, paint_id_by_string,
@@ -23,21 +25,6 @@ pub enum BlockSettings {
     Sign(SignSettings),
 }
 
-impl BlockSettings {
-    fn matches_kind(&self, other: &Self) -> bool {
-        matches!(
-            (self, other),
-            (Self::Generator(_), Self::Generator(_))
-                | (Self::Goal(_), Self::Goal(_))
-                | (Self::Stamper(_), Self::Stamper(_))
-                | (Self::Roller(_), Self::Roller(_))
-                | (Self::Converter(_), Self::Converter(_))
-                | (Self::Teleport(_), Self::Teleport(_))
-                | (Self::Sign(_), Self::Sign(_))
-        )
-    }
-}
-
 /// 生成器触发模式：周期或连接验收结构（Link 存代表 Goal 坐标，加载时由连通性解析）
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum GeneratorMode {
@@ -57,15 +44,10 @@ pub struct GeneratorSettings {
 impl GeneratorSettings {
     /// 同参相连判定键（忽略材料种类）
     pub fn trigger_key(self) -> GeneratorMode {
-        match self.mode {
-            GeneratorMode::Period { period, offset } => GeneratorMode::Period {
-                period: period.max(1),
-                offset: offset % period.max(1),
-            },
-            link => link,
-        }
+        self.clamps_offset().mode
     }
 
+    /// 保证周期至少一拍，偏移不超过周期。
     pub fn clamps_offset(mut self) -> Self {
         if let GeneratorMode::Period { period, offset } = &mut self.mode {
             let p = (*period).max(1);
@@ -232,14 +214,29 @@ fn pos_hash(pos: IVec3) -> i32 {
     pos.x.abs() * 31 + pos.y.abs() * 17 + pos.z.abs() * 13
 }
 
-impl WorldBlocks {
-    pub fn generator_settings(&self, pos: IVec3) -> GeneratorSettings {
-        match self.block_settings.get(&pos) {
-            Some(BlockSettings::Generator(settings)) => *settings,
-            _ => GeneratorSettings::default(),
-        }
-    }
+/// 为具有默认值的设置统一生成成对的读写入口。
+macro_rules! settings_access {
+    ($($kind:ident $(=> $normalize:ident)?),+ $(,)?) => {
+        paste::paste! { $(
+            /// 读取匹配的方块设置，不匹配时使用当前目录的默认值。
+            pub fn [<$kind:snake _settings>](&self, pos: IVec3) -> [<$kind Settings>] {
+                match self.block_settings.get(&pos) {
+                    Some(BlockSettings::$kind(value)) => value.clone(),
+                    _ => Default::default(),
+                }
+            }
+            /// 写入对应类型的设置并更新拓扑版本。
+            pub fn [<set_ $kind:snake _settings>](&mut self, pos: IVec3, value: [<$kind Settings>]) {
+                self.set_block_settings(pos, BlockSettings::$kind(value$(.$normalize())?));
+            }
+        )+ }
+    };
+}
 
+impl WorldBlocks {
+    settings_access!(Generator => clamps_offset, Goal, Stamper, Roller, Converter, Sign);
+
+    /// 按实际方块类型验证并写入设置。
     pub fn set_block_settings(&mut self, pos: IVec3, settings: BlockSettings) {
         let block = self
             .system_blocks
@@ -252,7 +249,7 @@ impl WorldBlocks {
         let Some(default_settings) = block.kind.default_settings(pos) else {
             return;
         };
-        if !settings.matches_kind(&default_settings) {
+        if std::mem::discriminant(&settings) != std::mem::discriminant(&default_settings) {
             return;
         }
         let settings = settings.normalized();
@@ -261,63 +258,122 @@ impl WorldBlocks {
             self.topology_revision = self.topology_revision.wrapping_add(1);
         }
     }
+}
+/// Culture 文明舰名（Iain M. Banks），用作传送口默认名
+static CULTURE_SHIP_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../culture_ship_names.json"))
+        .expect("culture_ship_names.json must be a JSON string array")
+});
 
-    pub fn sign_settings(&self, pos: IVec3) -> SignSettings {
+/// 维护传送口名称与双向配对。
+impl WorldBlocks {
+    /// 读取传送口设置，缺失时按坐标命名。
+    pub fn teleport_settings(&self, pos: IVec3) -> TeleportSettings {
         match self.block_settings.get(&pos) {
-            Some(BlockSettings::Sign(settings)) => settings.clone(),
-            _ => SignSettings::default(),
+            Some(BlockSettings::Teleport(settings)) => settings.clone(),
+            _ => TeleportSettings::unnamed(pos),
         }
     }
 
-    pub fn set_sign_settings(&mut self, pos: IVec3, settings: SignSettings) {
-        self.set_block_settings(pos, BlockSettings::Sign(settings));
-    }
-
-    pub fn set_generator_settings(&mut self, pos: IVec3, settings: GeneratorSettings) {
-        self.set_block_settings(pos, BlockSettings::Generator(settings.clamps_offset()));
-    }
-
-    pub fn goal_settings(&self, pos: IVec3) -> GoalSettings {
-        match self.block_settings.get(&pos) {
-            Some(BlockSettings::Goal(settings)) => *settings,
-            _ => GoalSettings::default(),
+    /// 先查询显式目标，再寻找指向本格的有效传送口。
+    pub fn teleport_partner(&self, pos: IVec3) -> Option<IVec3> {
+        if !self.is_teleport_at(pos) {
+            return None;
         }
+        self.teleport_settings(pos)
+            .pair
+            .filter(|&p| p != pos && self.is_teleport_at(p))
+            .or_else(|| {
+                self.block_settings.iter().find_map(|(&p, settings)| {
+                    (p != pos
+                        && matches!(settings, BlockSettings::Teleport(t) if t.pair == Some(pos))
+                        && self.is_teleport_at(p))
+                    .then_some(p)
+                })
+            })
     }
 
-    pub fn set_goal_settings(&mut self, pos: IVec3, settings: GoalSettings) {
-        self.set_block_settings(pos, BlockSettings::Goal(settings));
-    }
-
-    pub fn stamper_settings(&self, pos: IVec3) -> StamperSettings {
-        match self.block_settings.get(&pos) {
-            Some(BlockSettings::Stamper(settings)) => *settings,
-            _ => StamperSettings::default(),
+    /// 一起更新传送口名称与双向配对，返回实际改动格的原设置以便撤销。
+    pub fn edit_teleport(
+        &mut self,
+        pos: IVec3,
+        settings: TeleportSettings,
+    ) -> Vec<(IVec3, Option<BlockSettings>)> {
+        let mut previous = Vec::new();
+        if !self.is_teleport_at(pos)
+            || settings
+                .pair
+                .is_some_and(|p| p == pos || !self.is_teleport_at(p))
+        {
+            return previous;
         }
-    }
-
-    pub fn set_stamper_settings(&mut self, pos: IVec3, settings: StamperSettings) {
-        self.set_block_settings(pos, BlockSettings::Stamper(settings));
-    }
-
-    pub fn roller_settings(&self, pos: IVec3) -> RollerSettings {
-        match self.block_settings.get(&pos) {
-            Some(BlockSettings::Roller(settings)) => *settings,
-            _ => RollerSettings::default(),
+        let old_partner = self.teleport_settings(pos).pair;
+        let new_partner = settings.pair;
+        let displaced = new_partner.and_then(|p| self.teleport_settings(p).pair);
+        let mut write = |world: &mut Self, p, next: TeleportSettings| {
+            if world.teleport_settings(p) != next {
+                previous.push((p, world.block_settings.get(&p).cloned()));
+                world.set_teleport_settings(p, next);
+            }
+        };
+        for (other, expected) in [
+            (old_partner.filter(|p| Some(*p) != new_partner), Some(pos)),
+            (displaced.filter(|p| *p != pos), new_partner),
+        ] {
+            if let Some(p) = other {
+                let mut detached = self.teleport_settings(p);
+                if detached.pair == expected {
+                    detached.pair = None;
+                    write(self, p, detached);
+                }
+            }
         }
-    }
-
-    pub fn set_roller_settings(&mut self, pos: IVec3, settings: RollerSettings) {
-        self.set_block_settings(pos, BlockSettings::Roller(settings));
-    }
-
-    pub fn converter_settings(&self, pos: IVec3) -> ConverterSettings {
-        match self.block_settings.get(&pos) {
-            Some(BlockSettings::Converter(settings)) => *settings,
-            _ => ConverterSettings::default(),
+        if let Some(p) = new_partner {
+            let mut linked = self.teleport_settings(p);
+            linked.pair = Some(pos);
+            write(self, p, linked);
         }
+        write(self, pos, settings);
+        previous
     }
 
-    pub fn set_converter_settings(&mut self, pos: IVec3, settings: ConverterSettings) {
-        self.set_block_settings(pos, BlockSettings::Converter(settings));
+    /// 写入单个传送口设置。
+    pub fn set_teleport_settings(&mut self, pos: IVec3, settings: TeleportSettings) {
+        self.set_block_settings(pos, BlockSettings::Teleport(settings));
+    }
+
+    /// 分配尚未使用的传送口名称。
+    pub(super) fn next_teleport_name(&self) -> String {
+        let names = CULTURE_SHIP_NAMES.as_slice();
+        // 传送口共用一名单，已占用名全局唯一
+        let used: HashSet<&str> = self
+            .block_settings
+            .iter()
+            .filter_map(|(pos, settings)| {
+                if !self.is_teleport_at(*pos) {
+                    return None;
+                }
+                match settings {
+                    BlockSettings::Teleport(settings) => Some(settings.name.as_str()),
+                    _ => None,
+                }
+            })
+            .collect();
+
+        for name in names {
+            if !used.contains(name.as_str()) {
+                return name.clone();
+            }
+        }
+
+        for index in 2.. {
+            for name in names {
+                let candidate = format!("{name} {index}");
+                if !used.contains(candidate.as_str()) {
+                    return candidate;
+                }
+            }
+        }
+        unreachable!()
     }
 }

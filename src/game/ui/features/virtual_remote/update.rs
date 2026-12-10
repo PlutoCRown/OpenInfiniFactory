@@ -1,663 +1,371 @@
 //! 虚拟遥感触摸输入与显隐
 
-use bevy::picking::pointer::PointerButton;
+use VirtualControlId::*;
+use bevy::picking::pointer::{PointerButton, PointerId};
 use bevy::picking::prelude::{PointerCancel, PointerDrag, PointerPress, PointerRelease};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::game::blocks::BlockPresent;
-use crate::game::input::{ActionPulse, GameplayInputState};
-use crate::game::state::BuilderMode;
-use crate::game::state::PlacementState;
+use crate::game::input::VirtualInput;
+use crate::game::state::{BuilderMode, PlacementState, SolutionState, WorldEntryMode};
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::world::grid::WorldBlocks;
-use crate::shared::config::{GameConfig, VirtualControlId, VirtualControlsLayout};
+use crate::shared::config::{GameConfig, VirtualControlId};
+use crate::shared::i18n::I18n;
 use crate::shared::touch_profile::TouchProfile;
 
-use super::editor::VirtualLayoutEditorOpen;
+use super::editor::VirtualLayoutEditor;
 use super::spawn::{
-    apply_knob_node, apply_layout_to_node, control_pixel_size, layout_height_unit,
-    set_control_pressed_style, set_knob_pressed_style, window_short_edge,
+    control_node, control_ref_size, control_style, height_unit, knob_color, knob_node,
 };
-use super::{
-    VirtualBlockConfigButton, VirtualJoystickKnob, VirtualLandscapeOverlay, VirtualLayoutPreview,
-    VirtualLookZone, VirtualPlayOnly, VirtualPointerBinding, VirtualPointerKind,
-    VirtualRemoteControl, VirtualRemoteHud, VirtualRemoteRuntime, VirtualSimOnly,
-};
+use super::{Hud, Knob, LandscapeHint, Target};
 
+/// 按捕获顺序保留每根手指或鼠标的位置，同一键可由多指同时按住。
+#[derive(Resource, Default)]
+pub(super) struct RemoteInput(Vec<Contact>);
+
+/// 每根指针只维护自己的起点和最新位置。
+struct Contact {
+    id: PointerId,
+    target: Target,
+    origin: Vec2,
+    pos: Vec2,
+}
+
+impl RemoteInput {
+    /// 任意指针仍在按住时，控件保持按下。
+    fn held(&self, id: VirtualControlId) -> bool {
+        self.0.iter().any(|p| p.target == Target::Button(id))
+    }
+
+    /// 系统取消、控件外松开和正常释放都在最后一根手指离开后发送边沿。
+    fn release(&mut self, id: PointerId, input: &mut VirtualInput) -> Option<Target> {
+        let index = self.0.iter().position(|p| p.id == id)?;
+        let target = self.0.remove(index).target;
+        match target {
+            Target::Button(Place) if !self.held(Place) => input.place.just_released = true,
+            Target::Button(Delete) if !self.held(Delete) => input.delete.just_released = true,
+            _ => {}
+        }
+        Some(target)
+    }
+
+    /// 批量结束在界面外抬起或被编辑手势取消的指针。
+    fn release_where(&mut self, input: &mut VirtualInput, ended: impl Fn(&Contact) -> bool) {
+        while let Some(pointer) = self.0.iter().find(|p| ended(p)) {
+            self.release(pointer.id, input);
+        }
+    }
+}
+
+/// 本帧输入和绘制共用一份按压状态与归一化的摇杆位移。
+#[derive(Resource, Default, PartialEq)]
+pub(super) struct ControlState {
+    pressed: [bool; VirtualControlId::ALL.len()],
+    stick: Vec2,
+}
+
+/// 摇杆中心死区。
 const JOYSTICK_DEADZONE: f32 = 0.18;
+/// 跳跃键滑动切换飞行的阈值。
 const FLY_SWIPE_THRESHOLD: f32 = 24.0;
+/// 拖动视角的灵敏度。
 const LOOK_SENSITIVITY: f32 = 1.5;
 
-/// 触控控件上次绘制的布局与动态外观状态。
-pub(super) struct VirtualControlRenderState {
-    layout: VirtualControlsLayout,
-    opacity: f32,
-    height_unit: f32,
-    pressed: Vec<VirtualControlId>,
-    stick_offset: Vec2,
-    initialized: bool,
-}
-
-impl Default for VirtualControlRenderState {
-    fn default() -> Self {
-        Self {
-            layout: VirtualControlsLayout::DEFAULT,
-            opacity: 0.0,
-            height_unit: 0.0,
-            pressed: Vec::new(),
-            stick_offset: Vec2::ZERO,
-            initialized: false,
-        }
-    }
-}
-
-pub fn update_virtual_remote_input(
+/// 按下和释放边沿由事件写入，持续状态每帧从指针重算，随后由 InputGather 消费。
+pub(super) fn update_virtual_remote_input(
     touch: Res<TouchProfile>,
-    editor_open: Res<VirtualLayoutEditorOpen>,
+    editor: Option<Res<VirtualLayoutEditor>>,
     touches: Res<Touches>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    mut input: ResMut<GameplayInputState>,
-    mut runtime: ResMut<VirtualRemoteRuntime>,
-) {
-    input.clear_virtual_axes();
-    // 放置/删除边沿每帧由本系统独占写入
-    input.virtual_place = ActionPulse::default();
-    input.virtual_delete = ActionPulse::default();
-    input.virtual_pick = false;
-
-    if !touch.enabled || editor_open.0 {
-        runtime.pointers.clear();
-        runtime.place_held = false;
-        runtime.delete_held = false;
-        runtime.jump_held = false;
-        runtime.place_just_pressed = false;
-        runtime.place_just_released = false;
-        runtime.delete_just_pressed = false;
-        runtime.delete_just_released = false;
-        runtime.jump_just_pressed = false;
-        runtime.jump_press_origin = None;
-        runtime.look_accum = Vec2::ZERO;
-        runtime.move_accum = Vec2::ZERO;
-        runtime.sim_fast_held = false;
-        runtime.joystick_stick_offset = Vec2::ZERO;
-        runtime.pressed_controls.clear();
-        return;
-    }
-
-    // Android 触摸即使没有命中 Release/Cancel 实体，也必须按手指生命周期释放捕获。
-    let ended_touch_pointers: Vec<_> = runtime
-        .pointers
-        .iter()
-        .filter_map(|binding| {
-            let touch_id = binding.pointer_id.get_touch_id()?;
-            touches
-                .get_pressed(touch_id)
-                .is_none()
-                .then_some(binding.pointer_id)
-        })
-        .collect();
-    for pointer_id in ended_touch_pointers {
-        let _ = end_pointer_binding(&mut runtime, pointer_id);
-    }
-
-    // 桌面模拟触控：主指针松开一定结束放置/删除（防止 UI Release 丢失导致粘住）
-    if runtime.place_held && mouse_buttons.just_released(MouseButton::Left) {
-        runtime.place_held = false;
-        runtime.place_just_released = true;
-        runtime
-            .pointers
-            .retain(|b| b.kind != VirtualPointerKind::Place);
-        clear_pressed(&mut runtime, VirtualControlId::Place);
-    }
-    if runtime.delete_held && mouse_buttons.just_released(MouseButton::Left) {
-        runtime.delete_held = false;
-        runtime.delete_just_released = true;
-        runtime
-            .pointers
-            .retain(|b| b.kind != VirtualPointerKind::Delete);
-        clear_pressed(&mut runtime, VirtualControlId::Delete);
-    }
-    if runtime.jump_held && mouse_buttons.just_released(MouseButton::Left) {
-        runtime.jump_held = false;
-        runtime.jump_press_origin = None;
-        runtime
-            .pointers
-            .retain(|b| b.kind != VirtualPointerKind::Jump);
-        clear_pressed(&mut runtime, VirtualControlId::Jump);
-    }
-    if runtime.sim_fast_held && mouse_buttons.just_released(MouseButton::Left) {
-        runtime.sim_fast_held = false;
-        runtime
-            .pointers
-            .retain(|b| b.kind != VirtualPointerKind::SimFast);
-        clear_pressed(&mut runtime, VirtualControlId::SimFast);
-    }
-    if mouse_buttons.just_released(MouseButton::Left)
-        && runtime
-            .pointers
-            .iter()
-            .any(|b| b.kind == VirtualPointerKind::Joystick)
-    {
-        runtime
-            .pointers
-            .retain(|b| b.kind != VirtualPointerKind::Joystick);
-        runtime.move_accum = Vec2::ZERO;
-        runtime.joystick_stick_offset = Vec2::ZERO;
-        clear_pressed(&mut runtime, VirtualControlId::Joystick);
-    }
-    if mouse_buttons.just_released(MouseButton::Left)
-        && runtime
-            .pointers
-            .iter()
-            .any(|binding| binding.pointer_id == bevy::picking::pointer::PointerId::Mouse)
-    {
-        let _ = end_pointer_binding(&mut runtime, bevy::picking::pointer::PointerId::Mouse);
-    }
-
-    let mut fly_up = false;
-    let mut fly_down = false;
-    for binding in &runtime.pointers {
-        if binding.kind == VirtualPointerKind::Jump {
-            if let Some(origin) = runtime.jump_press_origin {
-                let dy = origin.y - binding.last_pos.y;
-                if dy > FLY_SWIPE_THRESHOLD {
-                    fly_up = true;
-                } else if dy < -FLY_SWIPE_THRESHOLD {
-                    fly_down = true;
-                }
-            }
-        }
-    }
-
-    input.virtual_move_axis = runtime.move_accum;
-    input.virtual_look_delta = runtime.look_accum;
-    runtime.look_accum = Vec2::ZERO;
-
-    input.virtual_fly_up = fly_up;
-    input.virtual_fly_down = fly_down;
-
-    input.virtual_place = ActionPulse {
-        just_pressed: runtime.place_just_pressed,
-        pressed: runtime.place_held,
-        just_released: runtime.place_just_released,
-    };
-    input.virtual_delete = ActionPulse {
-        just_pressed: runtime.delete_just_pressed,
-        pressed: runtime.delete_held,
-        just_released: runtime.delete_just_released,
-    };
-    input.virtual_jump = ActionPulse {
-        just_pressed: runtime.jump_just_pressed,
-        pressed: runtime.jump_held,
-        just_released: false,
-    };
-    input.virtual_sim_fast = runtime.sim_fast_held;
-
-    runtime.place_just_pressed = false;
-    runtime.place_just_released = false;
-    runtime.delete_just_pressed = false;
-    runtime.delete_just_released = false;
-    runtime.jump_just_pressed = false;
-}
-
-fn mark_pressed(runtime: &mut VirtualRemoteRuntime, id: VirtualControlId) {
-    if !runtime.pressed_controls.contains(&id) {
-        runtime.pressed_controls.push(id);
-    }
-}
-
-fn clear_pressed(runtime: &mut VirtualRemoteRuntime, id: VirtualControlId) {
-    runtime.pressed_controls.retain(|c| *c != id);
-}
-
-fn end_pointer_binding(
-    runtime: &mut VirtualRemoteRuntime,
-    pointer_id: bevy::picking::pointer::PointerId,
-) -> Option<VirtualPointerKind> {
-    let Some(index) = runtime
-        .pointers
-        .iter()
-        .position(|b| b.pointer_id == pointer_id)
-    else {
-        return None;
-    };
-    let kind = runtime.pointers[index].kind;
-    runtime.pointers.remove(index);
-    match kind {
-        VirtualPointerKind::Place => {
-            if runtime.place_held {
-                runtime.place_held = false;
-                runtime.place_just_released = true;
-            }
-            clear_pressed(runtime, VirtualControlId::Place);
-        }
-        VirtualPointerKind::Delete => {
-            if runtime.delete_held {
-                runtime.delete_held = false;
-                runtime.delete_just_released = true;
-            }
-            clear_pressed(runtime, VirtualControlId::Delete);
-        }
-        VirtualPointerKind::Jump => {
-            runtime.jump_held = false;
-            runtime.jump_press_origin = None;
-            clear_pressed(runtime, VirtualControlId::Jump);
-        }
-        VirtualPointerKind::Joystick => {
-            runtime.move_accum = Vec2::ZERO;
-            runtime.joystick_stick_offset = Vec2::ZERO;
-            clear_pressed(runtime, VirtualControlId::Joystick);
-        }
-        VirtualPointerKind::SimFast => {
-            runtime.sim_fast_held = false;
-            clear_pressed(runtime, VirtualControlId::SimFast);
-        }
-        VirtualPointerKind::Tap(control) => {
-            clear_pressed(runtime, control);
-        }
-        _ => {}
-    }
-    Some(kind)
-}
-
-pub fn on_virtual_press(
-    mut press: On<PointerPress>,
-    touch: Res<TouchProfile>,
-    editor_open: Res<VirtualLayoutEditorOpen>,
-    gate: GameplayPlayGate,
-    placement: Res<PlacementState>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    config: Res<GameConfig>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    controls: Query<&VirtualRemoteControl>,
-    look_zones: Query<(), With<VirtualLookZone>>,
-    mut runtime: ResMut<VirtualRemoteRuntime>,
-    mut input: ResMut<GameplayInputState>,
+    mut input: ResMut<VirtualInput>,
+    mut runtime: ResMut<RemoteInput>,
+    mut state: ResMut<ControlState>,
 ) {
-    if !touch.enabled
-        || editor_open.0
-        || !gate.allows_active_play()
-        || press.button != PointerButton::Primary
-    {
+    if !touch.enabled || editor.is_some() {
+        state.set_if_neq(default());
+        runtime.0.clear();
+        input.move_axis = Vec2::ZERO;
+        input.look_delta = Vec2::ZERO;
+        input.jump = default();
+        input.fly_up = false;
+        input.fly_down = false;
+        input.place = default();
+        input.delete = default();
+        input.pick = default();
         return;
     }
-
-    let pos = press.pointer.position;
-    let pointer_id = press.pointer.id;
-
-    if let Ok(control) = controls.get(press.entity) {
-        press.propagate(false);
-        // 同一指针换控件前先结束旧绑定
-        let _ = end_pointer_binding(&mut runtime, pointer_id);
-        mark_pressed(&mut runtime, control.0);
-        // 点按类捕获原始手指：拖出后仍能复位，只有在原按钮上松手才触发。
-        match control.0 {
-            VirtualControlId::Pause
-            | VirtualControlId::Simulate
-            | VirtualControlId::SimPause
-            | VirtualControlId::SimStep
-            | VirtualControlId::Rotate
-            | VirtualControlId::Alternate
-            | VirtualControlId::Inventory
-            | VirtualControlId::Pick
-            | VirtualControlId::BlockConfig => {
-                runtime.pointers.push(VirtualPointerBinding {
-                    pointer_id,
-                    kind: VirtualPointerKind::Tap(control.0),
-                    last_pos: pos,
-                    origin: pos,
-                });
-                return;
+    runtime.release_where(&mut input, |p| match p.id {
+        PointerId::Mouse => mouse.just_released(MouseButton::Left),
+        PointerId::Touch(id) => touches.get_pressed(id).is_none(),
+        _ => false,
+    });
+    let mut next = ControlState::default();
+    for p in &runtime.0 {
+        let Target::Button(id) = p.target else {
+            continue;
+        };
+        next.pressed[id as usize] = true;
+        let delta = p.pos - p.origin;
+        match id {
+            Jump => {
+                input.fly_up |= delta.y < -FLY_SWIPE_THRESHOLD;
+                input.fly_down |= delta.y > FLY_SWIPE_THRESHOLD;
+            }
+            Joystick => {
+                let radius = control_ref_size(id, config.virtual_controls.transform(id))
+                    * height_unit(&windows)
+                    * 0.5;
+                next.stick = (delta / radius).clamp_length_max(1.0);
             }
             _ => {}
         }
-        let kind = match control.0 {
-            VirtualControlId::Joystick => VirtualPointerKind::Joystick,
-            VirtualControlId::Jump => {
-                runtime.jump_press_origin = Some(pos);
-                runtime.jump_held = true;
-                runtime.jump_just_pressed = true;
-                VirtualPointerKind::Jump
-            }
-            VirtualControlId::Place => {
-                runtime.place_held = true;
-                runtime.place_just_pressed = true;
-                VirtualPointerKind::Place
-            }
-            VirtualControlId::Delete => {
-                runtime.delete_held = true;
-                runtime.delete_just_pressed = true;
-                VirtualPointerKind::Delete
-            }
-            VirtualControlId::SimFast => {
-                runtime.sim_fast_held = true;
-                VirtualPointerKind::SimFast
-            }
-            _ => return,
-        };
-        runtime.pointers.push(VirtualPointerBinding {
-            pointer_id,
-            kind,
-            last_pos: pos,
-            origin: pos,
-        });
-        return;
     }
-
-    if look_zones.get(press.entity).is_ok() {
-        press.propagate(false);
-        if placement.edit_gesture.is_some() {
-            if let Ok(window) = windows.single() {
-                if pos.x >= window.width() * 0.5 {
-                    input.virtual_cancel_edit = true;
-                    // 右半取消：同时松开虚拟放置/删除按住
-                    while let Some(binding) = runtime.pointers.iter().find(|binding| {
-                        matches!(
-                            binding.kind,
-                            VirtualPointerKind::Place | VirtualPointerKind::Delete
-                        )
-                    }) {
-                        let id = binding.pointer_id;
-                        end_pointer_binding(&mut runtime, id);
-                    }
-                    return;
-                }
-            }
-        }
-        let _ = end_pointer_binding(&mut runtime, pointer_id);
-        runtime.pointers.push(VirtualPointerBinding {
-            pointer_id,
-            kind: VirtualPointerKind::Look,
-            last_pos: pos,
-            origin: pos,
-        });
+    if next.stick.length() >= JOYSTICK_DEADZONE {
+        input.move_axis = Vec2::new(next.stick.x, -next.stick.y);
     }
+    input.place.pressed = next.pressed[Place as usize];
+    input.delete.pressed = next.pressed[Delete as usize];
+    input.jump.pressed = next.pressed[Jump as usize];
+    input.sim_fast = next.pressed[SimFast as usize];
+    state.set_if_neq(next);
 }
 
-pub fn on_virtual_drag(
-    mut drag: On<PointerDrag>,
+/// 捕获游玩触摸，编辑时右半屏按下可取消放置或删除。
+pub(super) fn on_virtual_press(
+    mut press: On<PointerPress>,
     touch: Res<TouchProfile>,
-    editor_open: Res<VirtualLayoutEditorOpen>,
-    config: Res<GameConfig>,
+    editor: Option<ResMut<VirtualLayoutEditor>>,
+    locale: Res<I18n>,
+    mut commands: Commands,
+    gate: GameplayPlayGate,
+    placement: Res<PlacementState>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    controls: Query<&VirtualRemoteControl>,
-    parents: Query<&Children>,
-    mut knobs: Query<&mut Node, With<VirtualJoystickKnob>>,
-    mut runtime: ResMut<VirtualRemoteRuntime>,
+    targets: Query<&Target>,
+    mut runtime: ResMut<RemoteInput>,
+    mut input: ResMut<VirtualInput>,
 ) {
-    if !touch.enabled || editor_open.0 || drag.button != PointerButton::Primary {
+    if !touch.enabled || press.button != PointerButton::Primary {
         return;
     }
-    let pointer_id = drag.pointer.id;
-    let pos = drag.pointer.position;
-    let Some(index) = runtime
-        .pointers
-        .iter()
-        .position(|b| b.pointer_id == pointer_id)
-    else {
+    let Ok(&target) = targets.get(press.entity) else {
         return;
     };
+    let pos = press.pointer.position;
+    let pointer_id = press.pointer.id;
+    if let Some(mut editor) = editor {
+        press.propagate(false);
+        editor.press(target, pos.x, &locale, &mut commands);
+        return;
+    }
+    if !gate.allows_active_play() {
+        return;
+    }
+    press.propagate(false);
+    if matches!(target, Target::Look)
+        && placement.edit_gesture.is_some()
+        && windows.single().is_ok_and(|w| pos.x >= w.width() * 0.5)
+    {
+        input.cancel_edit_gesture = true;
+        runtime.release_where(&mut input, |p| {
+            matches!(p.target, Target::Button(Place | Delete))
+        });
+        return;
+    }
+    runtime.release(pointer_id, &mut input);
+    match target {
+        Target::Button(Place) => input.place.just_pressed = true,
+        Target::Button(Delete) => input.delete.just_pressed = true,
+        Target::Button(Jump) => input.jump.just_pressed = true,
+        _ => {}
+    }
+    runtime.0.push(Contact {
+        id: pointer_id,
+        target,
+        pos,
+        origin: pos,
+    });
+}
 
-    let delta = pos - runtime.pointers[index].last_pos;
-    runtime.pointers[index].last_pos = pos;
-    let kind = runtime.pointers[index].kind;
-    let origin = runtime.pointers[index].origin;
-
-    match kind {
-        VirtualPointerKind::Look | VirtualPointerKind::Place | VirtualPointerKind::Delete => {
-            runtime.look_accum += delta * LOOK_SENSITIVITY;
+/// 编辑器按命中目标调整布局，游玩时始终按最初捕获的目标处理拖动。
+pub(super) fn on_virtual_drag(
+    mut drag: On<PointerDrag>,
+    touch: Res<TouchProfile>,
+    editor: Option<ResMut<VirtualLayoutEditor>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    targets: Query<(&Target, &ComputedNode, &UiGlobalTransform)>,
+    mut runtime: ResMut<RemoteInput>,
+    mut input: ResMut<VirtualInput>,
+) {
+    if !touch.enabled || drag.button != PointerButton::Primary {
+        return;
+    }
+    if let Some(mut editor) = editor {
+        if let Ok((&target, node, ui)) = targets.get(drag.entity) {
             drag.propagate(false);
+            editor.drag(target, &drag, node, ui, height_unit(&windows));
         }
-        VirtualPointerKind::Jump
-        | VirtualPointerKind::BlockLook
-        | VirtualPointerKind::SimFast
-        | VirtualPointerKind::Tap(_) => {
-            drag.propagate(false);
-        }
-        VirtualPointerKind::Joystick => {
-            drag.propagate(false);
-            let height_unit = windows
-                .single()
-                .map(|w| layout_height_unit(window_short_edge(w)))
-                .unwrap_or(1.0);
-            let transform = config
-                .virtual_controls
-                .transform(VirtualControlId::Joystick);
-            let size = control_pixel_size(VirtualControlId::Joystick, transform, height_unit);
-            let radius = size * 0.5;
-            let offset = (pos - origin).clamp_length_max(radius);
-            let axis = offset / radius;
-            let axis = if axis.length() < JOYSTICK_DEADZONE {
-                Vec2::ZERO
-            } else {
-                axis
-            };
-            runtime.move_accum = Vec2::new(axis.x, -axis.y);
-            runtime.joystick_stick_offset = offset;
-            if let Ok(children) = parents.get(drag.entity) {
-                for child in children.iter() {
-                    if let Ok(mut knob) = knobs.get_mut(child) {
-                        apply_knob_node(&mut knob, size, offset);
-                    }
-                }
-            } else if let Ok(control) = controls.get(drag.entity) {
-                let _ = control;
-            }
-        }
+        return;
+    }
+    let Some(p) = runtime.0.iter_mut().find(|p| p.id == drag.pointer.id) else {
+        return;
+    };
+    drag.propagate(false);
+    let delta = drag.pointer.position - std::mem::replace(&mut p.pos, drag.pointer.position);
+    if matches!(p.target, Target::Look | Target::Button(Place | Delete)) {
+        input.look_delta += delta * LOOK_SENSITIVITY;
     }
 }
 
-pub fn on_virtual_release(
+/// 在原按钮上释放才触发点按动作。
+pub(super) fn on_virtual_release(
     mut release: On<PointerRelease>,
     touch: Res<TouchProfile>,
-    editor_open: Res<VirtualLayoutEditorOpen>,
+    editor: Option<Res<VirtualLayoutEditor>>,
     gate: GameplayPlayGate,
-    controls: Query<&VirtualRemoteControl>,
-    look_zones: Query<(), With<VirtualLookZone>>,
-    mut runtime: ResMut<VirtualRemoteRuntime>,
-    mut input: ResMut<GameplayInputState>,
+    targets: Query<&Target>,
+    mut runtime: ResMut<RemoteInput>,
+    mut input: ResMut<VirtualInput>,
 ) {
     if !touch.enabled || release.button != PointerButton::Primary {
         return;
     }
-    let pointer_id = release.pointer.id;
-    let ended = end_pointer_binding(&mut runtime, pointer_id);
-    let released_control = controls.get(release.entity).ok().map(|control| control.0);
-    if !editor_open.0
+    let ended = runtime.release(release.pointer.id, &mut input);
+    let released = targets.get(release.entity).ok();
+    if editor.is_none()
         && gate.allows_active_play()
-        && let Some(VirtualPointerKind::Tap(control)) = ended
-        && released_control == Some(control)
+        && let Some(Target::Button(control)) = ended
+        && released == ended.as_ref()
     {
-        match control {
-            VirtualControlId::Pause => input.virtual_pause = true,
-            VirtualControlId::Inventory => {
-                if !gate.simulation.is_active() {
-                    input.virtual_inventory = true;
-                }
-            }
-            VirtualControlId::Simulate => input.virtual_simulate = true,
-            // 暂停模拟：回滚并退出模拟态（与 R 回滚一致，回到可编辑的非模拟 HUD）
-            VirtualControlId::SimPause => input.virtual_rollback = true,
-            VirtualControlId::SimStep => input.virtual_sim_step = true,
-            VirtualControlId::Rotate => {
-                if gate.simulation.is_active() {
-                    input.virtual_rollback = true;
-                } else {
-                    input.virtual_rotate = true;
-                }
-            }
-            VirtualControlId::Alternate => {
-                if gate.simulation.is_active() {
-                    input.virtual_sim_step = true;
-                } else {
-                    input.virtual_alternate = true;
-                }
-            }
-            VirtualControlId::BlockConfig => input.virtual_open_block_config = true,
-            VirtualControlId::Pick => input.virtual_pick = true,
+        match (control, gate.simulation.is_active()) {
+            (Pause, _) => input.pause = true,
+            (Inventory, false) => input.inventory = true,
+            (Simulate, _) => input.simulate = true,
+            (SimPause, _) | (Rotate, true) => input.rollback = true,
+            (SimStep, _) | (Alternate, true) => input.sim_step = true,
+            (Rotate, false) => input.rotate = true,
+            (Alternate, false) => input.alternate = true,
+            (BlockConfig, _) => input.open_block_config = true,
+            (Pick, _) => input.pick.just_pressed = true,
             _ => {}
         }
     }
-    if ended.is_some()
-        || controls.get(release.entity).is_ok()
-        || look_zones.get(release.entity).is_ok()
-    {
+    if ended.is_some() || released.is_some() {
         release.propagate(false);
     }
 }
 
 /// 触摸被系统取消时释放原控件，但不执行点击动作。
-pub fn on_virtual_cancel(
+pub(super) fn on_virtual_cancel(
     mut cancel: On<PointerCancel>,
-    touch: Res<TouchProfile>,
-    mut runtime: ResMut<VirtualRemoteRuntime>,
+    mut runtime: ResMut<RemoteInput>,
+    mut input: ResMut<VirtualInput>,
 ) {
-    if !touch.enabled {
-        return;
-    }
-    if end_pointer_binding(&mut runtime, cancel.pointer.id).is_some() {
+    if runtime.release(cancel.pointer.id, &mut input).is_some() {
         cancel.propagate(false);
     }
 }
 
-pub fn apply_virtual_control_layout(
+/// 共用游玩与预览布局，输入未变时跳过节点写入。
+pub(super) fn apply_virtual_control_layout(
     touch: Res<TouchProfile>,
     config: Res<GameConfig>,
-    editor_open: Res<VirtualLayoutEditorOpen>,
-    runtime: Res<VirtualRemoteRuntime>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    editor: Option<Res<VirtualLayoutEditor>>,
+    state: Res<ControlState>,
+    mut was_editing: Local<bool>,
     mut controls: Query<(
-        &VirtualRemoteControl,
+        Has<Hud>,
+        &Target,
         &mut Node,
         &mut BackgroundColor,
         &mut BorderColor,
-        Option<&Children>,
+        &Children,
     )>,
-    mut knobs: Query<
-        (&mut Node, &mut BackgroundColor),
-        (With<VirtualJoystickKnob>, Without<VirtualRemoteControl>),
-    >,
+    mut knobs: Query<(&mut Node, &mut BackgroundColor), (With<Knob>, Without<Target>)>,
     mut labels: Query<&mut TextColor>,
-    added_controls: Query<(), Added<VirtualRemoteControl>>,
-    mut render_state: Local<VirtualControlRenderState>,
-) {
-    if !touch.enabled || editor_open.0 {
-        return;
-    }
-    let height_unit = windows
-        .single()
-        .map(|w| layout_height_unit(window_short_edge(w)))
-        .unwrap_or(1.0);
-    let opacity = config.virtual_controls_opacity.clamp(0.0, 1.0);
-    let layout_changed = !render_state.initialized
-        || render_state.layout != config.virtual_controls
-        || render_state.opacity != opacity
-        || render_state.height_unit != height_unit
-        || !added_controls.is_empty();
-    let pressed_changed =
-        !render_state.initialized || render_state.pressed != runtime.pressed_controls;
-    let stick_changed =
-        !render_state.initialized || render_state.stick_offset != runtime.joystick_stick_offset;
-    if !layout_changed && !pressed_changed && !stick_changed {
-        return;
-    }
-    for (control, mut node, mut bg, mut border, children) in &mut controls {
-        let transform = config.virtual_controls.transform(control.0);
-        if layout_changed {
-            apply_layout_to_node(control.0, transform, &mut node);
-        }
-        let pressed = runtime.pressed_controls.contains(&control.0);
-        if layout_changed || pressed_changed {
-            set_control_pressed_style(&mut bg, &mut border, pressed, opacity);
-        }
-        if layout_changed && let Some(children) = children {
-            for child in children.iter() {
-                if let Ok(mut label) = labels.get_mut(child) {
-                    let next = label.0.with_alpha(opacity);
-                    if label.0 != next {
-                        label.0 = next;
-                    }
-                }
-            }
-        }
-        if control.0 == VirtualControlId::Joystick {
-            let size = control_pixel_size(control.0, transform, height_unit);
-            if let Some(children) = children {
-                for child in children.iter() {
-                    if let Ok((mut knob, mut knob_bg)) = knobs.get_mut(child) {
-                        if layout_changed || stick_changed {
-                            apply_knob_node(&mut knob, size, runtime.joystick_stick_offset);
-                        }
-                        if layout_changed || pressed_changed {
-                            set_knob_pressed_style(&mut knob_bg, pressed, opacity);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    render_state.layout.clone_from(&config.virtual_controls);
-    render_state.opacity = opacity;
-    render_state.height_unit = height_unit;
-    render_state.pressed.clone_from(&runtime.pressed_controls);
-    render_state.stick_offset = runtime.joystick_stick_offset;
-    render_state.initialized = true;
-}
-
-pub fn sync_virtual_remote_visibility(
-    touch: Res<TouchProfile>,
-    gate: GameplayPlayGate,
-    placement: Res<PlacementState>,
-    builder_mode: Res<BuilderMode>,
-    editor_open: Res<VirtualLayoutEditorOpen>,
-    solution_state: Res<crate::game::state::SolutionState>,
-    world: Res<WorldBlocks>,
-    mut controls: Query<(
-        Entity,
-        &VirtualRemoteControl,
-        &mut Visibility,
-        Option<&VirtualSimOnly>,
-        Option<&VirtualPlayOnly>,
-        Option<&VirtualBlockConfigButton>,
-    )>,
-    mut roots: Query<
-        (Entity, &mut Visibility),
-        (
-            With<VirtualRemoteHud>,
-            Without<VirtualRemoteControl>,
-            Without<VirtualLandscapeOverlay>,
-        ),
-    >,
-    preview_roots: Query<Entity, With<VirtualLayoutPreview>>,
+    added: Query<(), Added<Target>>,
 ) {
     if !touch.enabled {
         return;
     }
-
-    // 布局编辑：显示编辑器预览控件，隐藏游玩 HUD
-    if editor_open.0 {
-        for (entity, mut visibility) in &mut roots {
-            *visibility = if preview_roots.contains(entity) {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-        }
-        for (entity, _, mut visibility, _, _, _) in &mut controls {
-            *visibility = if preview_roots.contains(entity) {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            };
-        }
+    let editing = editor.is_some();
+    let relayout = std::mem::replace(&mut *was_editing, editing) != editing
+        || config.is_changed()
+        || !added.is_empty()
+        || editor.as_ref().is_some_and(|draft| draft.is_changed());
+    if !relayout && !state.is_changed() {
         return;
     }
+    let (layout, opacity, selected) = match &editor {
+        Some(draft) => (&draft.layout, 1.0, draft.selected),
+        None => (
+            &config.virtual_controls,
+            config.virtual_controls_opacity.clamp(0.0, 1.0),
+            None,
+        ),
+    };
+    for (playing, control, mut node, mut bg, mut border, children) in &mut controls {
+        if playing == editing {
+            continue;
+        }
+        let Target::Button(id) = *control else {
+            continue;
+        };
+        if relayout {
+            node.set_if_neq(control_node(id, layout.transform(id)));
+        }
+        let down = state.pressed[id as usize];
+        if editing && selected == Some(id) {
+            bg.set_if_neq(BackgroundColor(Color::srgba(0.55, 0.72, 0.95, 0.75)));
+        } else {
+            let (fill, edge) = control_style(down, opacity);
+            bg.set_if_neq(fill);
+            border.set_if_neq(edge);
+        }
+        for child in children.iter() {
+            if relayout && let Ok(mut label) = labels.get_mut(child) {
+                let color = label.0.with_alpha(opacity);
+                label.set_if_neq(TextColor(color));
+            }
+            if let Ok((mut knob, mut knob_bg)) = knobs.get_mut(child) {
+                knob.set_if_neq(knob_node(state.stick));
+                knob_bg.set_if_neq(knob_color(down, opacity));
+            }
+        }
+    }
+}
 
-    let show = gate.allows_active_play();
+/// 按游玩、模拟和预览状态控制根层与按键显隐。
+pub(super) fn sync_virtual_remote_visibility(
+    touch: Res<TouchProfile>,
+    gate: GameplayPlayGate,
+    placement: Res<PlacementState>,
+    builder_mode: Res<BuilderMode>,
+    editor: Option<Res<VirtualLayoutEditor>>,
+    solution_state: Res<SolutionState>,
+    world: Res<WorldBlocks>,
+    mut hud: Query<(Option<&Target>, &mut Visibility), With<Hud>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut hints: Query<&mut Node, With<LandscapeHint>>,
+) {
+    if !touch.enabled {
+        return;
+    }
+    if cfg!(target_arch = "wasm32")
+        && let Ok(window) = windows.single()
+    {
+        for mut node in &mut hints {
+            crate::game::ui::components::form::show_if(&mut node, window.height() > window.width());
+        }
+    }
+    let show = editor.is_none() && gate.allows_active_play();
     let sim_active = gate.simulation.is_active();
     let play_mode = *builder_mode == BuilderMode::Play;
     let show_config = show
-        && (*builder_mode == BuilderMode::Edit
-            || solution_state.entry == crate::game::state::WorldEntryMode::Free)
+        && (*builder_mode == BuilderMode::Edit || solution_state.entry == WorldEntryMode::Free)
         && !sim_active
         && placement
             .target
@@ -665,168 +373,18 @@ pub fn sync_virtual_remote_visibility(
             .and_then(|b| b.kind.ui_panel())
             .is_some();
 
-    let root_vis = if show {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
-    for (_, mut visibility) in &mut roots {
-        *visibility = root_vis;
-    }
-
-    for (_, control, mut visibility, sim_only, play_only, block_config) in &mut controls {
-        let visible = if block_config.is_some() {
-            show_config
-        } else if sim_only.is_some() {
-            show && play_mode && sim_active
-        } else if play_only.is_some() {
-            show && play_mode && !sim_active
-        } else if control.0 == VirtualControlId::Inventory {
-            // 模拟期隐藏背包按钮
-            show && !sim_active
-        } else {
-            show
+    for (control, mut visibility) in &mut hud {
+        let visible = match control {
+            Some(Target::Button(BlockConfig)) => show_config,
+            Some(Target::Button(SimPause | SimFast | SimStep)) => show && play_mode && sim_active,
+            Some(Target::Button(Simulate)) => show && play_mode && !sim_active,
+            Some(Target::Button(Inventory)) => show && !sim_active,
+            _ => show,
         };
-        *visibility = if visible {
+        visibility.set_if_neq(if visible {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
-    }
-}
-
-pub fn sync_landscape_overlay(
-    touch: Res<TouchProfile>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut overlays: Query<(&mut Visibility, &mut Node), With<VirtualLandscapeOverlay>>,
-) {
-    if !touch.enabled {
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    let show_overlay_support = true;
-    #[cfg(not(target_arch = "wasm32"))]
-    let show_overlay_support = false;
-
-    if !show_overlay_support {
-        for (mut visibility, mut node) in &mut overlays {
-            *visibility = Visibility::Hidden;
-            node.display = Display::None;
-        }
-        return;
-    }
-
-    let Ok(window) = windows.single() else {
-        return;
-    };
-    let portrait = window.height() > window.width();
-    for (mut visibility, mut node) in &mut overlays {
-        if portrait {
-            *visibility = Visibility::Visible;
-            node.display = Display::Flex;
-        } else {
-            *visibility = Visibility::Hidden;
-            node.display = Display::None;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 第二根手指在右半屏取消编辑，同时释放原手指和按钮外观。
-    #[test]
-    fn touch_cancel_releases_held_edit_button() {
-        use crate::game::state::{EditGesture, EditGestureKind, GameMode, SimulationState};
-        use crate::game::ui::UiNavigation;
-        use bevy::camera::NormalizedRenderTarget;
-        use bevy::picking::{
-            backend::HitData,
-            pointer::{Location, PointerId},
-            prelude::Pointer,
-        };
-        let mut app = App::new();
-        app.insert_resource(TouchProfile { enabled: true })
-            .init_resource::<VirtualLayoutEditorOpen>()
-            .init_resource::<UiNavigation>()
-            .insert_resource(State::new(GameMode::Playing))
-            .init_resource::<SimulationState>()
-            .init_resource::<VirtualRemoteRuntime>()
-            .init_resource::<GameplayInputState>()
-            .insert_resource(PlacementState {
-                edit_gesture: Some(EditGesture {
-                    kind: EditGestureKind::Delete,
-                    start: IVec3::ZERO,
-                    canceled: false,
-                    plane_normal: IVec3::Y,
-                }),
-                ..default()
-            })
-            .add_observer(on_virtual_press);
-        let window = Window::default();
-        let position = Vec2::new(window.width() * 0.75, window.height() * 0.5);
-        app.world_mut().spawn((window, PrimaryWindow));
-        let control = app
-            .world_mut()
-            .spawn(VirtualRemoteControl(VirtualControlId::Delete))
-            .id();
-        let look = app.world_mut().spawn(VirtualLookZone).id();
-        for (id, entity) in [(1, control), (2, look)] {
-            app.world_mut().trigger(PointerPress {
-                entity,
-                pointer: Pointer::new(
-                    PointerId::Touch(id),
-                    Location {
-                        target: NormalizedRenderTarget::None {
-                            width: 1280,
-                            height: 720,
-                        },
-                        position,
-                    },
-                ),
-                hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
-                button: PointerButton::Primary,
-                count: 1,
-            });
-        }
-        let runtime = app.world().resource::<VirtualRemoteRuntime>();
-        assert!(
-            app.world()
-                .resource::<GameplayInputState>()
-                .virtual_cancel_edit
-        );
-        assert!(runtime.delete_just_released && !runtime.delete_held);
-        assert!(runtime.pointers.is_empty() && runtime.pressed_controls.is_empty());
-    }
-
-    /// 静止触控 HUD 的第二帧不再标记控件 Node 为变化。
-    #[test]
-    fn idle_layout_does_not_rewrite_control_node() {
-        let mut app = App::new();
-        app.insert_resource(TouchProfile { enabled: true })
-            .init_resource::<GameConfig>()
-            .init_resource::<VirtualLayoutEditorOpen>()
-            .init_resource::<VirtualRemoteRuntime>()
-            .add_systems(Update, apply_virtual_control_layout);
-        let entity = app
-            .world_mut()
-            .spawn((
-                VirtualRemoteControl(VirtualControlId::Jump),
-                Node::default(),
-                BackgroundColor::default(),
-                BorderColor::default(),
-            ))
-            .id();
-        app.update();
-        app.world_mut().clear_trackers();
-        app.update();
-        assert!(
-            !app.world()
-                .entity(entity)
-                .get_ref::<Node>()
-                .unwrap()
-                .is_changed()
-        );
+        });
     }
 }

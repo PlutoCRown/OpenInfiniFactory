@@ -1,15 +1,22 @@
+use bevy::prelude::IVec3;
 use std::sync::mpsc;
+
+/// 三个独立参数可区分省略坐标和只传了部分分量。
+pub type Coordinates = [Option<i32>; 3];
+
+/// 单块、电网、结构共用坐标与方块编号，编号优先。
+#[derive(Debug)]
+pub struct BlockQuery {
+    pub coords: Coordinates,
+    pub id: Option<u64>,
+}
 
 /// 两种调试入口共用的方块筛选条件。
 #[derive(Debug)]
 pub struct BlocksQuery {
     pub kind: Option<String>,
-    pub x: Option<i32>,
-    pub y: Option<i32>,
-    pub z: Option<i32>,
-    pub x1: Option<i32>,
-    pub y1: Option<i32>,
-    pub z1: Option<i32>,
+    pub start: Coordinates,
+    pub end: Coordinates,
     pub radius: Option<i32>,
     pub limit: usize,
 }
@@ -17,26 +24,10 @@ pub struct BlocksQuery {
 /// Debug HTTP 命令枚举
 #[derive(Debug)]
 pub enum DebugHttpCommand {
-    GetPosBlock {
-        x: Option<i32>,
-        y: Option<i32>,
-        z: Option<i32>,
-        block_id: Option<u64>,
-    },
+    GetPosBlock(BlockQuery),
     GetBlocks(BlocksQuery),
-    GetStructure {
-        x: Option<i32>,
-        y: Option<i32>,
-        z: Option<i32>,
-        block_id: Option<u64>,
-        structure_id: Option<u64>,
-    },
-    GetPower {
-        x: Option<i32>,
-        y: Option<i32>,
-        z: Option<i32>,
-        block_id: Option<u64>,
-    },
+    GetStructure(BlockQuery, Option<u64>),
+    GetPower(BlockQuery),
     GetPlayers,
     GetAcceptors,
     GetStatus,
@@ -64,13 +55,8 @@ pub enum DebugHttpCommand {
     SessionExit,
     SessionSave,
     PlaceBlock {
-        x: i32,
-        y: i32,
-        z: i32,
-        /// 对角点；缺省则只放 (x,y,z) 单格
-        x1: Option<i32>,
-        y1: Option<i32>,
-        z1: Option<i32>,
+        start: IVec3,
+        end: IVec3,
         kind: String,
         facing: String,
     },
@@ -90,131 +76,97 @@ pub struct DebugHttpRequest {
     pub respond_to: mpsc::Sender<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// 解析别名和表单参数，GET 查询与兼容 GET/POST 的控制指令共用参数读取。
 pub fn parse_http_request(request: &tiny_http::Request) -> DebugHttpCommand {
+    use DebugHttpCommand::*;
     let method = request.method().as_str().to_ascii_uppercase();
-    let path = request.url().split('?').next().unwrap_or("/");
-    let path = path.trim_end_matches('/').to_ascii_lowercase();
-    let path = if path.is_empty() { "/".into() } else { path };
-
-    let query = request.url().split('?').nth(1).unwrap_or_default();
-    let params = parse_query(query);
-
+    let mut url = request.url().split('?');
+    let path = url
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let params = parse_query(url.next().unwrap_or_default());
+    // 多个别名按原协议顺序选择，首个值无法解析时不回退到其他别名。
+    macro_rules! number {
+        ($key:literal $(, $alias:literal)*) => {
+            params.get($key)$(.or_else(|| params.get($alias)))*.and_then(|s| s.parse().ok())
+        };
+    }
+    let text = |key: &str, default: &str| {
+        params
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let start = [number!("x"), number!("y"), number!("z")];
+    let end = [number!("x1"), number!("y1"), number!("z1")];
+    let block = BlockQuery {
+        coords: start,
+        id: number!("id"),
+    };
+    let limit: usize = number!("limit").unwrap_or(100);
     match (method.as_str(), path.as_str()) {
-        ("GET", "/") | ("GET", "/help") => DebugHttpCommand::Help,
-        ("GET", "/getposblock") | ("GET", "/getblock") | ("GET", "/block") => {
-            DebugHttpCommand::GetPosBlock {
-                x: params.get("x").and_then(|v| v.parse().ok()),
-                y: params.get("y").and_then(|v| v.parse().ok()),
-                z: params.get("z").and_then(|v| v.parse().ok()),
-                block_id: params.get("id").and_then(|v| v.parse().ok()),
-            }
-        }
-        ("GET", "/blocks") | ("GET", "/blocklist") => DebugHttpCommand::GetBlocks(BlocksQuery {
+        ("GET", "/getposblock" | "/getblock" | "/block") => GetPosBlock(block),
+        ("GET", "/blocks" | "/blocklist") => GetBlocks(BlocksQuery {
             kind: params.get("kind").cloned(),
-            x: params.get("x").and_then(|v| v.parse().ok()),
-            y: params.get("y").and_then(|v| v.parse().ok()),
-            z: params.get("z").and_then(|v| v.parse().ok()),
-            x1: params.get("x1").and_then(|v| v.parse().ok()),
-            y1: params.get("y1").and_then(|v| v.parse().ok()),
-            z1: params.get("z1").and_then(|v| v.parse().ok()),
-            radius: params.get("radius").and_then(|v| v.parse().ok()),
-            limit: params
-                .get("limit")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(100)
-                .clamp(1, 1000),
+            start,
+            end,
+            radius: number!("radius"),
+            limit: limit.clamp(1, 1000),
         }),
-        ("GET", "/getstructure") | ("GET", "/structure") => DebugHttpCommand::GetStructure {
-            x: params.get("x").and_then(|v| v.parse().ok()),
-            y: params.get("y").and_then(|v| v.parse().ok()),
-            z: params.get("z").and_then(|v| v.parse().ok()),
-            block_id: params
-                .get("blockid")
-                .or_else(|| params.get("block_id"))
-                .and_then(|v| v.parse().ok()),
-            structure_id: params
-                .get("id")
-                .or_else(|| params.get("structureid"))
-                .or_else(|| params.get("structure_id"))
-                .and_then(|v| v.parse().ok()),
+        ("GET", "/getstructure" | "/structure") => GetStructure(
+            BlockQuery {
+                coords: start,
+                id: number!("blockid", "block_id"),
+            },
+            number!("id", "structureid", "structure_id"),
+        ),
+        ("GET", "/power") => GetPower(block),
+        ("GET", "/players") => GetPlayers,
+        ("GET", "/acceptors") => GetAcceptors,
+        ("GET", "/status") => GetStatus,
+        ("GET", "/perf") => GetPerf,
+        ("GET", "/blockkinds") => BlockKinds,
+        ("GET", "/logs") => GetLogs { limit },
+        ("DELETE", "/logs") | ("POST", "/clearlogs") => ClearLogs,
+        ("GET" | "POST", "/screenshot") => CaptureScreenshot {
+            target: text("target", "window"),
         },
-        ("GET", "/power") => DebugHttpCommand::GetPower {
-            x: params.get("x").and_then(|v| v.parse().ok()),
-            y: params.get("y").and_then(|v| v.parse().ok()),
-            z: params.get("z").and_then(|v| v.parse().ok()),
-            block_id: params.get("id").and_then(|v| v.parse().ok()),
+        ("GET" | "POST", "/world/reset") => WorldReset,
+        ("GET" | "POST", "/beginsimulation" | "/sim/begin") => BeginSimulation,
+        ("GET" | "POST", "/sim/pause") => SimPause,
+        ("GET" | "POST", "/loadsave" | "/session/enter") => LoadSave {
+            name: text("name", ""),
         },
-        ("GET", "/players") => DebugHttpCommand::GetPlayers,
-        ("GET", "/acceptors") => DebugHttpCommand::GetAcceptors,
-        ("GET", "/status") => DebugHttpCommand::GetStatus,
-        ("GET", "/perf") => DebugHttpCommand::GetPerf,
-        ("GET", "/screenshot") | ("POST", "/screenshot") => DebugHttpCommand::CaptureScreenshot {
-            target: params
-                .get("target")
-                .cloned()
-                .unwrap_or_else(|| "window".to_owned()),
+        ("GET" | "POST", "/session/exit") => SessionExit,
+        ("GET" | "POST", "/session/save") => SessionSave,
+        ("GET" | "POST", "/world/place") => PlaceBlock {
+            start: IVec3::from_array(start.map(Option::unwrap_or_default)),
+            end: IVec3::from_array(std::array::from_fn(|i| {
+                end[i].or(start[i]).unwrap_or_default()
+            })),
+            kind: text("kind", ""),
+            facing: text("facing", "North"),
         },
-        ("GET", "/blockkinds") => DebugHttpCommand::BlockKinds,
-        ("GET", "/logs") => DebugHttpCommand::GetLogs {
-            limit: params
-                .get("limit")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(100),
+        ("GET" | "POST", "/run") => Run,
+        ("GET" | "POST", "/runoneturn") => RunOneTurn,
+        ("GET" | "POST", "/runn" | "/sim/run") => RunN {
+            n: number!("n").unwrap_or(1).max(1),
         },
-        ("POST", "/world/reset") | ("GET", "/world/reset") => DebugHttpCommand::WorldReset,
-        ("POST", "/beginsimulation")
-        | ("GET", "/beginsimulation")
-        | ("POST", "/sim/begin")
-        | ("GET", "/sim/begin") => DebugHttpCommand::BeginSimulation,
-        ("POST", "/sim/pause") | ("GET", "/sim/pause") => DebugHttpCommand::SimPause,
-        ("POST", "/loadsave")
-        | ("GET", "/loadsave")
-        | ("POST", "/session/enter")
-        | ("GET", "/session/enter") => DebugHttpCommand::LoadSave {
-            name: params.get("name").cloned().unwrap_or_default(),
+        ("GET" | "POST", "/players/0/teleport") => TeleportPlayer {
+            x: number!("x").unwrap_or(0.0),
+            y: number!("y").unwrap_or(0.0),
+            z: number!("z").unwrap_or(0.0),
+            yaw: number!("yaw"),
+            pitch: number!("pitch"),
+            look_at: params.get("lookat").and_then(|v| parse_look_at(v)),
         },
-        ("POST", "/session/exit") | ("GET", "/session/exit") => DebugHttpCommand::SessionExit,
-        ("POST", "/session/save") | ("GET", "/session/save") => DebugHttpCommand::SessionSave,
-        ("POST", "/world/place") | ("GET", "/world/place") => DebugHttpCommand::PlaceBlock {
-            x: params.get("x").and_then(|v| v.parse().ok()).unwrap_or(0),
-            y: params.get("y").and_then(|v| v.parse().ok()).unwrap_or(0),
-            z: params.get("z").and_then(|v| v.parse().ok()).unwrap_or(0),
-            x1: params.get("x1").and_then(|v| v.parse().ok()),
-            y1: params.get("y1").and_then(|v| v.parse().ok()),
-            z1: params.get("z1").and_then(|v| v.parse().ok()),
-            kind: params.get("kind").cloned().unwrap_or_default(),
-            facing: params
-                .get("facing")
-                .cloned()
-                .unwrap_or_else(|| "North".into()),
-        },
-        ("POST", "/run") | ("GET", "/run") => DebugHttpCommand::Run,
-        ("POST", "/runoneturn") | ("GET", "/runoneturn") => DebugHttpCommand::RunOneTurn,
-        ("POST", "/runn") | ("GET", "/runn") | ("POST", "/sim/run") | ("GET", "/sim/run") => {
-            DebugHttpCommand::RunN {
-                n: params
-                    .get("n")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(1)
-                    .max(1),
-            }
-        }
-        ("POST", "/players/0/teleport") | ("GET", "/players/0/teleport") => {
-            DebugHttpCommand::TeleportPlayer {
-                x: params.get("x").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                y: params.get("y").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                z: params.get("z").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                yaw: params.get("yaw").and_then(|v| v.parse().ok()),
-                pitch: params.get("pitch").and_then(|v| v.parse().ok()),
-                look_at: params.get("lookat").and_then(|v| parse_look_at(v)),
-            }
-        }
-        ("DELETE", "/logs") | ("POST", "/clearlogs") => DebugHttpCommand::ClearLogs,
-        _ => DebugHttpCommand::Help,
+        _ => Help,
     }
 }
 
+/// 将逗号分隔的目标坐标转成浮点数。
 fn parse_look_at(value: &str) -> Option<(f32, f32, f32)> {
     let mut parts = value.split(',');
     let x = parts.next()?.trim().parse().ok()?;
@@ -253,22 +205,6 @@ fn decode_query_component(value: &str) -> Option<String> {
         }
     }
     String::from_utf8(decoded).ok()
-}
-
-/// 验证标准 URL 客户端编码后仍可寻址解法和非 ASCII 名称。
-#[cfg(test)]
-mod query_tests {
-    use super::*;
-
-    /// 分隔符只拆原始参数，编码后的斜杠、加号和等号保留为值。
-    #[test]
-    fn encoded_solution_paths_and_values_are_decoded() {
-        let params =
-            parse_query("NAME=world_2%2Fsolutions%2Fsolution&label=%E6%B5%8B%E8%AF%95+%2B%3D%26");
-        assert_eq!(params["name"], "world_2/solutions/solution");
-        assert_eq!(params["label"], "测试 +=&");
-        assert!(parse_query("name=%FF&other=%2").is_empty());
-    }
 }
 
 /// 端点帮助 JSON

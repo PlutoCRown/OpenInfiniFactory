@@ -2,111 +2,70 @@ use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::game::session;
-use crate::game::ui::access::ui;
-use crate::game::ui::core::text_prompt::{TextPromptProps, TextPromptResult};
+use crate::game::ui::core::text_prompt::request_name;
 use crate::shared::save::{SaveSlot, SaveState, rename_save_to};
 
-pub fn text_prompt_spec(
-    locale: &I18n,
-    title_key: &'static str,
-    default_value: &str,
-) -> TextPromptProps {
-    TextPromptProps {
-        title: locale.t(title_key).to_owned(),
-        default_value: default_value.to_string(),
-        save_text: locale.t("button.confirm").to_owned(),
-        cancel_text: locale.t("button.cancel").to_owned(),
-        max_characters: Some(24),
-    }
-}
+use crate::game::ui::core::text_input::{NameField, edit_name};
 
+/// 新建谜题使用独立的编辑会话。
 pub fn open_new_puzzle_prompt(locale: &I18n, commands: &mut Commands) {
-    let spec = text_prompt_spec(locale, "save.prompt.new_puzzle", "puzzle");
-    ui.open_text_prompt_then(commands, spec, |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let name = requested.trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        session::create_new_puzzle_in_world(world, name);
-    });
-}
-
-pub fn open_new_free_prompt(locale: &I18n, commands: &mut Commands) {
-    let spec = text_prompt_spec(locale, "save.prompt.new_free", "free");
-    ui.open_text_prompt_then(commands, spec, |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let name = requested.trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        session::create_new_free_in_world(world, name);
-    });
-}
-
-/// 重命名选中谜题（改显示名，必要时跟着改文件夹）
-pub fn open_rename_puzzle_prompt(commands: &mut Commands, slot: SaveSlot, current_name: String) {
-    crate::game::ui::core::text_input::edit_name(
+    request_name(
+        locale,
         commands,
-        crate::game::ui::core::text_input::NameField::Puzzle,
-        current_name.clone(),
-        Some(24),
-        move |requested, world| {
-            let name = requested.trim().to_string();
-            if name.is_empty() || name == current_name {
-                return;
-            }
-            let Some(new_slot) = rename_save_to(&slot, &name) else {
-                return;
-            };
-            let mut save_state = world.resource_mut::<SaveState>();
-            if save_state.current.as_ref() == Some(&slot) {
-                save_state.current = Some(new_slot.clone());
-            } else if let Some(current) = save_state.current.as_mut() {
-                if current.puzzle == slot.puzzle {
-                    current.puzzle = new_slot.puzzle.clone();
-                }
-            }
-            if save_state.selected_puzzle.as_deref() == Some(slot.puzzle.as_str()) {
-                save_state.selected_puzzle = Some(new_slot.puzzle);
-            }
-            save_state.refresh();
-        },
+        "save.prompt.new_puzzle",
+        "puzzle",
+        session::create_new_puzzle_in_world,
     );
 }
 
-/// 重命名选中方案
-pub fn open_rename_solution_prompt(commands: &mut Commands, slot: SaveSlot, current_name: String) {
-    let Some(solution) = slot.solution.clone() else {
-        return;
-    };
-    crate::game::ui::core::text_input::edit_name(
+/// 新建自由世界。
+pub fn open_new_free_prompt(locale: &I18n, commands: &mut Commands) {
+    request_name(
+        locale,
         commands,
-        crate::game::ui::core::text_input::NameField::Solution(solution),
+        "save.prompt.new_free",
+        "free",
+        session::create_new_free_in_world,
+    );
+}
+
+/// 统一重命名入口，谜题改名还需同步正在游玩的子方案路径。
+pub fn open_rename_prompt(commands: &mut Commands, slot: SaveSlot, current_name: String) {
+    let field = slot
+        .solution
+        .clone()
+        .map(NameField::Solution)
+        .unwrap_or(NameField::Puzzle);
+    edit_name(
+        commands,
+        field,
         current_name.clone(),
         Some(24),
         move |requested, world| {
-            let name = requested.trim().to_string();
+            let name = requested.trim();
             if name.is_empty() || name == current_name {
                 return;
             }
-            let Some(new_slot) = rename_save_to(&slot, &name) else {
+            let Some(new_slot) = rename_save_to(&slot, name) else {
                 return;
             };
-            let mut save_state = world.resource_mut::<SaveState>();
-            if save_state.current.as_ref() == Some(&slot) {
-                save_state.current = Some(new_slot.clone());
-            }
-            if save_state.selected_puzzle.as_deref() == Some(slot.puzzle.as_str())
-                && save_state.selected_solution.as_deref() == slot.solution.as_deref()
+            let mut state = world.resource_mut::<SaveState>();
+            if state.current.as_ref() == Some(&slot) {
+                state.current = Some(new_slot.clone());
+            } else if slot.solution.is_none()
+                && let Some(current) = state.current.as_mut()
+                && current.puzzle == slot.puzzle
             {
-                save_state.selected_solution = new_slot.solution;
+                current.puzzle.clone_from(&new_slot.puzzle);
             }
-            save_state.refresh();
+            if state.selected_puzzle.as_ref() == Some(&slot.puzzle) {
+                if slot.solution.is_none() {
+                    state.selected_puzzle = Some(new_slot.puzzle);
+                } else if state.selected_solution == slot.solution {
+                    state.selected_solution = new_slot.solution;
+                }
+            }
+            state.refresh();
         },
     );
 }
@@ -117,30 +76,22 @@ pub fn open_save_as_new_puzzle_prompt(
     commands: &mut Commands,
     return_to_list: bool,
 ) {
-    let spec = text_prompt_spec(locale, "save.prompt.save_as_new_puzzle", "puzzle");
-    ui.open_text_prompt_then(commands, spec, move |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let name = requested.trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        session::save_world_as_new_puzzle_in_world(world, name, return_to_list);
-    });
+    request_name(
+        locale,
+        commands,
+        "save.prompt.save_as_new_puzzle",
+        "puzzle",
+        move |world, name| session::save_world_as_new_puzzle_in_world(world, name, return_to_list),
+    );
 }
 
-/// Free：导出为新谜题（不离开当前 Free 会话）
+/// 在当前自由世界内导出新谜题。
 pub fn open_export_as_puzzle_prompt(locale: &I18n, commands: &mut Commands) {
-    let spec = text_prompt_spec(locale, "save.prompt.export_as_puzzle", "puzzle");
-    ui.open_text_prompt_then(commands, spec, |result, world| {
-        let TextPromptResult::Saved(requested) = result else {
-            return;
-        };
-        let name = requested.trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        session::export_as_puzzle_in_world(world, name);
-    });
+    request_name(
+        locale,
+        commands,
+        "save.prompt.export_as_puzzle",
+        "puzzle",
+        session::export_as_puzzle_in_world,
+    );
 }

@@ -1,27 +1,20 @@
 use bevy::prelude::*;
 
 use crate::game::ui::core::StartMenuPage;
-use crate::game::ui::features::pause_menu::spawn_pause_menu_buttons;
-use crate::game::ui::features::start_menu::spawn_start_menu_buttons;
+use crate::game::ui::features::menu::{spawn_pause_menu_buttons, spawn_start_menu_buttons};
 
-use super::super::components::{PanelOptions, spawn_panel};
+use super::super::components::{PanelOptions, centered_node, spawn_panel, transparent_node};
 use super::super::types::PanelVisibility;
 
 /// 主菜单在宽屏占左侧区域，窄屏自动退回全宽布局。
 pub fn spawn_main_menu(root: &mut ChildSpawnerCommands) {
     root.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            max_width: Val::Px(640.0),
-            height: Val::Percent(100.0),
+        transparent_node(Node {
+            max_width: px(640),
             // 使用固定逻辑像素留白，避免百分比按整个窗口宽度计算而挤窄菜单。
-            padding: UiRect::horizontal(Val::Px(24.0)),
-            display: Display::Flex,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        BackgroundColor(Color::NONE),
+            padding: UiRect::horizontal(px(24)),
+            ..centered_node(percent(100))
+        }),
         Pickable::IGNORE,
     ))
     .with_children(|column| {
@@ -29,12 +22,8 @@ pub fn spawn_main_menu(root: &mut ChildSpawnerCommands) {
         column
             .spawn((
                 Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    min_width: Val::Px(0.0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
+                    min_width: Val::ZERO,
+                    ..centered_node(percent(100))
                 },
                 Pickable::IGNORE,
             ))
@@ -52,6 +41,7 @@ pub fn spawn_main_menu(root: &mut ChildSpawnerCommands) {
     });
 }
 
+/// 暂停菜单保留与主菜单相同的宽度。
 pub fn spawn_pause_panel(root: &mut ChildSpawnerCommands) {
     spawn_panel(
         root,

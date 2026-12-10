@@ -1,13 +1,14 @@
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use oif_sim::SimSession;
 
-use super::headless::handle_headless_command;
 use super::protocol::{DebugHttpRequest, parse_http_request};
+use super::router::Target;
 
 /// 无头调试状态：自有 SimSession + 当前存档与加载耗时
+#[derive(Default)]
 pub struct HeadlessDebugState {
     pub session: SimSession,
     /// 最近一次 loadSave / session enter 的存档名
@@ -19,53 +20,41 @@ pub struct HeadlessDebugState {
 }
 
 impl HeadlessDebugState {
-    /// 新建无头会话
-    pub fn new() -> Self {
-        Self {
-            session: SimSession::new(),
-            current_save: None,
-            last_load_ms: None,
-            dirty: false,
-        }
-    }
-
-    /// 在会话上执行操作
-    pub fn with_core<R>(&mut self, f: impl FnOnce(&mut SimSession) -> R) -> R {
-        f(&mut self.session)
+    /// 启动读档和运行中切换共用同一提交点，解码失败不修改当前会话。
+    pub fn load(&mut self, name: String) -> Result<f64, String> {
+        let elapsed = super::world_ops::load_save_into_session(&mut self.session, &name)?;
+        self.current_save = Some(name);
+        self.last_load_ms = Some(elapsed);
+        self.dirty = false;
+        Ok(elapsed)
     }
 }
 
-/// 启动无头 HTTP 调试服务（阻塞）
-pub fn run_headless_server(state: Arc<Mutex<HeadlessDebugState>>, port: u16) {
-    let (request_tx, request_rx) = mpsc::channel();
-    let listen_addr = format!("127.0.0.1:{port}");
-    let thread_tx = request_tx.clone();
-
-    let listener = thread::spawn(move || run_http_thread(&listen_addr, thread_tx));
-
-    eprintln!("OpenInfiniFactory headless debug HTTP: http://127.0.0.1:{port}");
-
-    for request in request_rx {
-        let body = {
-            let mut state = state.lock().expect("headless debug state lock");
-            handle_headless_command(&mut state, request.command)
-        };
+/// 只有串行消费请求的线程拥有无头世界。
+pub fn run_headless_server(mut state: HeadlessDebugState, port: u16) {
+    let Some(requests) = listen(port) else { return };
+    for request in requests {
+        let body = Target::Headless(&mut state).route(request.command);
         let _ = request.respond_to.send(body);
     }
-
-    let _ = listener.join();
 }
 
-/// HTTP 监听线程
-pub fn run_http_thread(listen_addr: &str, request_tx: mpsc::Sender<DebugHttpRequest>) {
-    let server = match tiny_http::Server::http(listen_addr) {
-        Ok(server) => server,
-        Err(error) => {
-            eprintln!("debug HTTP failed to bind {listen_addr}: {error}");
-            return;
-        }
-    };
+/// 先绑定回环地址，端口被占用时不向游戏界面登记无效的服务。
+pub(super) fn listen(port: u16) -> Option<mpsc::Receiver<DebugHttpRequest>> {
+    let server = tiny_http::Server::http(("127.0.0.1", port))
+        .map_err(|e| eprintln!("debug HTTP failed to bind 127.0.0.1:{port}: {e}"))
+        .ok()?;
+    let (tx, rx) = mpsc::channel();
+    eprintln!(
+        "OpenInfiniFactory debug HTTP: http://{}",
+        server.server_addr()
+    );
+    thread::spawn(move || run_http_thread(server, tx));
+    Some(rx)
+}
 
+/// 两种宿主共用请求解析、响应超时和跨域头。
+fn run_http_thread(server: tiny_http::Server, request_tx: mpsc::Sender<DebugHttpRequest>) {
     for request in server.incoming_requests() {
         let (response_tx, response_rx) = mpsc::channel();
         let command = parse_http_request(&request);

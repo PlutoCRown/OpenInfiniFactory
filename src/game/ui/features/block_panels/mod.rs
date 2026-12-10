@@ -1,16 +1,12 @@
 use bevy::prelude::*;
 
 use crate::game::block_editing::OpenBlockPanelDropdown;
-use crate::game::block_editing::color_slot_ui::update_color_select_dropdowns;
 use crate::game::block_editing::widgets::update_material_slot_hover;
-use crate::game::blocks::panels::register_all_panels;
 use crate::game::state::UiPanelId;
-use crate::game::ui::access::ui;
 use crate::game::ui::core::host::PlayingUiRootEntity;
 use crate::game::ui::core::runtime::UiNavigation;
-use crate::game::ui::core::text_input::InlineTextEditState;
 
-/// 方块属性面板刷新阶段；各系统自行声明 UiContext。
+/// 方块属性面板刷新阶段；各系统自行声明所需资源。
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BlockPanelSystems;
 
@@ -32,13 +28,22 @@ fn block_panel_systems_active(ui_navigation: Res<UiNavigation>) -> bool {
 fn process_pending_block_panel_open(
     mut commands: Commands,
     mut requests: MessageReader<OpenBlockPanelRequest>,
+    mut nav: ResMut<UiNavigation>,
     playing_ui_root: Option<Res<PlayingUiRootEntity>>,
 ) {
     let Some(request) = requests.read().last() else {
         return;
     };
     let root = playing_ui_root.as_ref().map(|root| root.0);
-    ui.mount_block_panel(&mut commands, root, request.panel, request.pos);
+    if let Some(spec) = crate::game::block_editing::spec::find(request.panel) {
+        nav.mount_panel(
+            &mut commands,
+            root,
+            request.panel,
+            Some(request.pos),
+            |parent| spec.spawn(parent),
+        );
+    }
 }
 
 pub struct BlockPanelsPlugin;
@@ -52,16 +57,12 @@ impl Plugin for BlockPanelsPlugin {
                 .run_if(block_panel_systems_active),
         )
         .insert_resource(OpenBlockPanelDropdown::default())
-        .insert_resource(InlineTextEditState::default())
         .add_message::<OpenBlockPanelRequest>()
         .add_systems(
             Update,
             process_pending_block_panel_open.in_set(crate::game::schedule::GameSet::Menus),
         )
-        .add_systems(
-            Update,
-            (update_material_slot_hover, update_color_select_dropdowns).in_set(BlockPanelSystems),
-        );
-        register_all_panels(app);
+        .add_systems(Update, update_material_slot_hover.in_set(BlockPanelSystems));
+        crate::game::block_editing::spec::register(app);
     }
 }

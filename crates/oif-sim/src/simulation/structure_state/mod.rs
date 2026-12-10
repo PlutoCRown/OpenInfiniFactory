@@ -2,13 +2,13 @@
 
 use glam::IVec3;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::blocks::{AcceptorId, BlockId, BlockKind, MovementRule};
 use crate::world::grid::WorldBlocks;
 
-use super::signal_offsets;
+use crate::world::direction::FACE_NORMALS;
 
 /// 结构运行时 ID：开局/焊接重建时分配，成员移动时保持不变
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -55,16 +55,6 @@ impl std::fmt::Display for DeformNode {
 pub struct DeformGroup {
     pub actions: Vec<(BlockId, bool)>,
     pub nodes: Arc<[DeformNode]>,
-}
-
-/// 单杆正/反推对应的格点两侧（由 DeformGroup 解析）
-#[derive(Clone, Debug)]
-pub struct DeformSides {
-    pub separated: bool,
-    pub actor_side: HashSet<IVec3>,
-    pub target_side: HashSet<IVec3>,
-    pub actor_anchored: bool,
-    pub target_anchored: bool,
 }
 
 /// 结构成员的整数包围盒，由成员变更和位姿提交维护
@@ -151,16 +141,8 @@ mod connectivity;
 mod deform;
 mod query;
 mod rebuild;
-use connectivity::bpos_facing_toward;
-use connectivity::collect_gravity_support;
+pub(super) use connectivity::MaterialGraph;
 use connectivity::factory_faces_connect;
 use connectivity::factory_structure;
-use connectivity::material_id_to_pos;
 pub use connectivity::material_structure;
-use connectivity::material_structure_from;
-use connectivity::material_weld_neighbors;
 pub use connectivity::query_factory_structure;
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;

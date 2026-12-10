@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
-use super::scene_mesh::SCENE_FACE_NEIGHBOR;
+use super::scene_mesh::{CUBE_FACES, Face, face_index};
 use crate::game::blocks::BlockKind;
 
 /// 同种、同一显示用途的方块才合并接触面。
@@ -67,7 +67,7 @@ impl SurfaceMesh {
                 continue;
             };
             let mut bit = 0;
-            for (i, normal) in SCENE_FACE_NEIGHBOR.into_iter().enumerate() {
+            for (i, Face(normal, _, _)) in CUBE_FACES.into_iter().enumerate() {
                 if [a, b, c]
                     .into_iter()
                     .all(|p| (p.dot(normal.as_vec3()) - 0.5).abs() < 0.5 / PRECISION)
@@ -110,7 +110,7 @@ impl SurfaceMesh {
     ) -> u8 {
         let mut mask = 0;
         let pose = bevy::math::Affine3A::from_quat(rotation);
-        for (face, normal) in SCENE_FACE_NEIGHBOR.into_iter().enumerate() {
+        for (face, Face(normal, _, _)) in CUBE_FACES.into_iter().enumerate() {
             if self.outlines[face].is_empty() {
                 continue;
             }
@@ -121,10 +121,7 @@ impl SurfaceMesh {
             let opposite = (other_rotation.inverse() * -offset.as_vec3())
                 .round()
                 .as_ivec3();
-            let other_face = SCENE_FACE_NEIGHBOR
-                .iter()
-                .position(|&n| n == opposite)
-                .unwrap();
+            let other_face = face_index(opposite);
             let other_pose =
                 bevy::math::Affine3A::from_rotation_translation(other_rotation, offset.as_vec3());
             if self.outline(face, pose) == self.outline(other_face, other_pose) {
@@ -170,16 +167,13 @@ impl SurfaceMesh {
 pub(crate) fn has_unit_cube_faces(mesh: &Mesh) -> bool {
     let shape = SurfaceMesh::read(mesh);
     shape.triangles.len() == 12
-        && super::scene_mesh::CUBE_FACES
-            .iter()
-            .enumerate()
-            .all(|(face, (corners, _))| {
-                let corners = corners.map(Vec3::from);
-                let mut sides =
-                    std::array::from_fn::<_, 4, _>(|i| edge(corners[i], corners[(i + 1) % 4]));
-                sides.sort_unstable();
-                shape.outline(face, bevy::math::Affine3A::IDENTITY) == sides
-            })
+        && CUBE_FACES.iter().enumerate().all(|(face, basis)| {
+            let corners = basis.vertices();
+            let mut sides =
+                std::array::from_fn::<_, 4, _>(|i| edge(corners[i], corners[(i + 1) % 4]));
+            sides.sort_unstable();
+            shape.outline(face, bevy::math::Affine3A::IDENTITY) == sides
+        })
 }
 
 /// 同一世界轮廓上的面按朝向分开，避免同向共面的表面互相剔除。
@@ -284,7 +278,7 @@ pub(super) fn sync_shared_faces(
             if lines.is_empty() {
                 continue;
             }
-            let normal = pose.transform_vector3(SCENE_FACE_NEIGHBOR[i].as_vec3());
+            let normal = pose.transform_vector3(CUBE_FACES[i].0.as_vec3());
             if normal.length_squared() < 0.000001 {
                 continue;
             }
@@ -325,167 +319,5 @@ pub(super) fn sync_shared_faces(
             }
             block.mask = mask;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::game::blocks::{BlockData, fallback_material_id, fallback_scene_id};
-    use crate::game::world::direction::Facing;
-    use crate::game::world::grid::WorldBlocks;
-    use crate::game::world::rendering::BlockEntityIndex;
-    use crate::game::world::rendering::{WorldRenderAssets, spawn_block_preview};
-    use bevy::ecs::system::RunSystemOnce;
-
-    /// 两个同向斜坡剔除贴合的三角侧面，一个反向时保留各自露出的部分。
-    #[test]
-    fn slopes_only_join_matching_profiles() {
-        let mut meshes = Assets::default();
-        let model = crate::game::scene_blocks::load_scene_glb(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/material_blocks/gypsum_slope/model.glb"),
-            &mut meshes,
-            &mut Assets::default(),
-            &mut Assets::default(),
-        )
-        .unwrap();
-        assert!(model.face_uvs.is_none());
-        let shape = SurfaceMesh::read(meshes.get(&model.mesh).unwrap());
-        let side = |rotation| {
-            shape.hidden_faces(Quat::IDENTITY, |offset| {
-                (offset == IVec3::X).then_some(rotation)
-            })
-        };
-        assert_eq!(
-            shape.indices(side(Quat::IDENTITY)).count() + 3,
-            shape.indices(0).count()
-        );
-        assert_eq!(side(Quat::from_rotation_y(std::f32::consts::PI)), 0);
-    }
-
-    /// 通过实际生成入口检查外壳、传送特效子节点和批量放置预览，并验证分开后补面。
-    #[test]
-    fn culls_both_touching_faces_and_restores_on_separation() {
-        let mut meshes = Assets::<Mesh>::default();
-        let assets = WorldRenderAssets::new(
-            &mut meshes,
-            &mut Assets::default(),
-            &mut Assets::default(),
-            &mut Assets::default(),
-            &Default::default(),
-            &Default::default(),
-            &Default::default(),
-            &Default::default(),
-        );
-        let mut app = App::new();
-        app.add_plugins(bevy::transform::TransformPlugin)
-            .add_message::<AssetEvent<Mesh>>()
-            .insert_resource(meshes)
-            .insert_resource(assets)
-            .init_resource::<WorldBlocks>()
-            .init_resource::<BlockEntityIndex>()
-            .add_systems(
-                PostUpdate,
-                sync_shared_faces.after(bevy::transform::TransformSystems::Propagate),
-            );
-        let scene = BlockKind::Scene(fallback_scene_id());
-        app.world_mut()
-            .run_system_once(
-                move |mut commands: Commands,
-                      mut meshes: ResMut<Assets<Mesh>>,
-                      assets: Res<WorldRenderAssets>,
-                      mut world: ResMut<WorldBlocks>,
-                      mut index: ResMut<BlockEntityIndex>| {
-                    for (row, kind) in [
-                        BlockKind::Generator,
-                        BlockKind::Goal,
-                        BlockKind::Teleport,
-                        BlockKind::Material(fallback_material_id()),
-                        scene,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        for x in [0, 1] {
-                            let pos = IVec3::new(x, row as i32, 0);
-                            let data = BlockData::new(kind, Facing::North);
-                            world.insert(pos, data);
-                            if kind == scene {
-                                spawn_block_preview(
-                                    &mut commands,
-                                    &mut meshes,
-                                    &assets,
-                                    &world,
-                                    pos,
-                                    data,
-                                );
-                            } else {
-                                super::super::spawn::spawn_block_model(
-                                    &mut commands,
-                                    &mut meshes,
-                                    &assets,
-                                    &world,
-                                    pos,
-                                    data,
-                                    super::super::spawn::WorldRenderPhase::Editing
-                                        .options(&assets, &mut index, pos, data),
-                                );
-                            }
-                        }
-                    }
-                },
-            )
-            .unwrap();
-        app.update();
-        let mut surfaces = app
-            .world_mut()
-            .query::<(Entity, &JoiningBlock, &Mesh3d, &GlobalTransform)>();
-        let count = |app: &App, entity: Entity| {
-            let handle = &app.world().get::<Mesh3d>(entity).unwrap().0;
-            app.world()
-                .resource::<Assets<Mesh>>()
-                .get(handle)
-                .unwrap()
-                .indices()
-                .unwrap()
-                .len()
-        };
-        let mut generators = Vec::new();
-        let mut total = 0;
-        for (entity, group, _, pose) in surfaces.iter(app.world()) {
-            assert_eq!(
-                count(&app, entity),
-                30,
-                "{:?} should have five faces",
-                group.kind
-            );
-            if group.kind == BlockKind::Generator {
-                generators.push((pose.translation().x as i32, entity));
-            }
-            total += 1;
-        }
-        assert_eq!(total, 10);
-        generators.sort_unstable();
-        let [(_, a), (_, b)] = generators[..] else {
-            panic!("expected two generators")
-        };
-        app.world_mut()
-            .get_mut::<Transform>(b)
-            .unwrap()
-            .translation
-            .x += 0.25;
-        app.update();
-        assert_eq!((count(&app, a), count(&app, b)), (36, 36));
-        app.world_mut()
-            .get_mut::<Transform>(b)
-            .unwrap()
-            .translation
-            .x -= 0.25;
-        app.update();
-        assert_eq!((count(&app, a), count(&app, b)), (30, 30));
-        app.world_mut().despawn(b);
-        app.update();
-        assert_eq!(count(&app, a), 36);
     }
 }

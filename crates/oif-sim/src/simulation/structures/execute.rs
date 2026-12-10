@@ -1,13 +1,14 @@
 use super::{
-    BlockId, BlockKind, BlockMotion, BlockMotionKind, ExecutedMovement, HashMap, HashSet, IVec3,
-    MovementHistory, MovementMark, PusherActor, PusherAnimationKind, PusherMotion, StructureId,
-    StructureMove, StructureState, SuctionLinks, WorldBlocks, can_move_pusher_heads,
-    can_rotate_structure, expanded_move_structure, hard_pusher_head_blocked_below,
-    movement_expansion_mode, own_extended_heads, rotate_facing, rotate_pos_y, rotate_structure,
-    stamp_collisions, stamp_collisions_for_rotation, with_factory_attachment_children,
+    BlockId, BlockKind, BlockMotion, BlockMotionKind, HashMap, HashSet, IVec3,
+    MovementExpansionMode, MovementHistory, PusherActor, PusherAnimationKind, PusherMotion,
+    StructureFootprint, StructureId, StructureMove, StructureState, SuctionLinks, WorldBlocks,
+    can_rotate_structure, expanded_move_structure, movement_expansion_mode, own_extended_heads,
+    rotate_facing, rotate_pos_y, rotate_structure, stamp_collisions,
+    with_factory_attachment_children,
 };
 use std::borrow::Cow;
 
+/// 在提交位姿前按平移计划收集并一次移除脆弱材料和印花。
 pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
     world: &mut WorldBlocks,
     moves: &mut [StructureMove],
@@ -16,67 +17,50 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
     let mut shatter = HashSet::new();
     let mut shatter_stamps = HashMap::new();
     for movement in moves.iter() {
-        match movement {
-            StructureMove::Translate {
-                structure,
-                offset,
-                actors,
-                ..
-            } => {
-                for actor in actors {
-                    if matches!(actor.animation, PusherAnimationKind::Extend) {
-                        if let Some(block) = world.blocks.get(&actor.pos) {
-                            let head = actor.pos + block.facing.forward_ivec3();
-                            if world.is_fragile_material_at(head) {
-                                shatter.insert(head);
-                            }
-                        }
-                    }
-                }
-                if *offset == IVec3::ZERO {
-                    continue;
-                }
-                for collision in stamp_collisions(world, structure, *offset, None) {
-                    if let Some(stamp) = world.material_stamps.get(&collision.face).copied() {
-                        if crate::blocks::stamp_def(stamp).fragile {
-                            shatter_stamps.insert(
-                                collision.face,
-                                (collision.target, crate::blocks::BlockKind::Stamp(stamp)),
-                            );
-                        }
-                    }
-                }
-                for pos in structure {
-                    let target = *pos + *offset;
-                    if !structure.contains(&target) && world.is_fragile_material_at(target) {
-                        shatter.insert(target);
-                    }
-                    if world.is_fragile_material_at(*pos)
-                        && target.y >= 0
-                        && !structure.contains(&target)
-                        && !world.can_move_into_yielding_fragile(target)
-                    {
-                        shatter.insert(*pos);
-                    }
+        // 旋转时附着面始终包含在旋转体积中，只有平移可能造成脆弱碎裂。
+        let StructureMove::Translate {
+            structure,
+            offset,
+            actors,
+            ..
+        } = movement
+        else {
+            continue;
+        };
+        for actor in actors {
+            if matches!(actor.animation, PusherAnimationKind::Extend)
+                && let Some(block) = world.blocks.get(&actor.pos)
+            {
+                let head = actor.pos + block.facing.forward_ivec3();
+                if world.is_fragile_material_at(head) {
+                    shatter.insert(head);
                 }
             }
-            StructureMove::Rotate {
-                structure,
-                pivot,
-                clockwise,
-                ..
-            } => {
-                for collision in stamp_collisions_for_rotation(world, structure, *pivot, *clockwise)
-                {
-                    if let Some(stamp) = world.material_stamps.get(&collision.face).copied() {
-                        if crate::blocks::stamp_def(stamp).fragile {
-                            shatter_stamps.insert(
-                                collision.face,
-                                (collision.target, crate::blocks::BlockKind::Stamp(stamp)),
-                            );
-                        }
-                    }
-                }
+        }
+        if *offset == IVec3::ZERO {
+            continue;
+        }
+        for &pos in structure {
+            let target = pos + *offset;
+            if structure.contains(&target) {
+                continue;
+            }
+            if world.is_fragile_material_at(target) {
+                shatter.insert(target);
+            }
+            if world.is_fragile_material_at(pos)
+                && target.y >= 0
+                && !world.can_move_into_yielding_fragile(target)
+            {
+                shatter.insert(pos);
+            }
+        }
+        let collisions = stamp_collisions(world, structure, *offset, None);
+        for collision in collisions {
+            if let Some(&stamp) = world.material_stamps.get(&collision.face)
+                && crate::blocks::stamp_def(stamp).fragile
+            {
+                shatter_stamps.insert(collision.face, (collision.target, BlockKind::Stamp(stamp)));
             }
         }
     }
@@ -125,338 +109,261 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
     debris
 }
 
-/// 按序执行运动标签：失败则试下一个；种子判占用，成功后标记展开后的格子。
-/// `hard_pusher_head_occupancy` 为本回合开始时已伸出的头；执行中随 Push 伸出/收回更新。
-/// `moved`：本回合真实平移过的格子。
-/// `gravity_held`：已有推杆动画的整坨，只抑重力。
-/// `push_held`：本回合已平移或已开推动画的格子，后续非零 Push 不可再吃。
-/// 抬升与重力的互斥在 merge 阶段完成（有抬升标签则丢掉重叠重力）。
+/// 已提交运动的起终格、方块动画和推杆身份位置。
+#[derive(Default)]
+struct AppliedMotion {
+    moved: HashSet<IVec3>,
+    animations: HashMap<IVec3, BlockMotion>,
+    actor_positions: HashMap<BlockId, IVec3>,
+}
+
+impl AppliedMotion {
+    /// 按本体最新位置解析本次要释放的头格。
+    fn retracting_heads(
+        &self,
+        world: &WorldBlocks,
+        actors: &[PusherActor],
+    ) -> impl Iterator<Item = IVec3> {
+        actors.iter().filter_map(move |actor| {
+            if !matches!(actor.animation, PusherAnimationKind::Retract) {
+                return None;
+            }
+            let pos = self
+                .actor_positions
+                .get(&actor.id)
+                .copied()
+                .unwrap_or(actor.pos);
+            Some(pos + world.blocks.get(&pos)?.facing.forward_ivec3())
+        })
+    }
+
+    /// 移动前一次遍历同步占位、演员坐标与动画；平移头格仅占位，不单独播放动画。
+    fn record(
+        &mut self,
+        world: &WorldBlocks,
+        cells: &HashSet<IVec3>,
+        kind: BlockMotionKind,
+        target: impl Fn(IVec3) -> IVec3,
+    ) {
+        for &from_pos in cells {
+            let to_pos = target(from_pos);
+            self.moved.insert(from_pos);
+            self.moved.insert(to_pos);
+            let Some(block) = world.blocks.get(&from_pos) else {
+                continue;
+            };
+            if let Some(pos) = self.actor_positions.get_mut(&block.id) {
+                *pos = to_pos;
+            }
+            let to_facing = match kind {
+                BlockMotionKind::Rotate { clockwise, .. } => rotate_facing(block.facing, clockwise),
+                BlockMotionKind::Move if block.kind == BlockKind::PusherHead => continue,
+                _ => block.facing,
+            };
+            self.animations.insert(
+                to_pos,
+                BlockMotion {
+                    block_id: block.id,
+                    from_pos,
+                    to_pos,
+                    from_facing: block.facing,
+                    to_facing,
+                    kind,
+                },
+            );
+        }
+    }
+}
+
+/// 按优先级依次提交可执行的动作，真实位移同时锁定起终格，伸缩动画额外抑制整组重力。
 pub(in crate::simulation) fn execute_structure_moves_with_pushers(
     world: &mut WorldBlocks,
     moves: Vec<StructureMove>,
     structures: &mut StructureState,
     history: &mut MovementHistory,
-    hard_pusher_head_occupancy: &HashSet<IVec3>,
+    mut heads: HashSet<IVec3>,
     suction: &SuctionLinks,
 ) -> (
     HashMap<IVec3, BlockMotion>,
     HashMap<IVec3, PusherMotion>,
     HashMap<BlockId, (IVec3, bool)>,
 ) {
-    let mut moved = HashSet::new();
-    let mut gravity_held = HashSet::new();
-    let mut push_held = HashSet::new();
-    let mut animations = HashMap::new();
+    let mut applied = AppliedMotion::default();
+    let mut gravity_held = HashSet::<IVec3>::new();
+    let mut gravity_held_structures = HashSet::new();
+    let mut acting_bodies = HashSet::new();
     let mut pusher_animations = HashMap::new();
     let mut extension_commits = HashMap::new();
-    let mut executed = Vec::new();
-    let mut heads = hard_pusher_head_occupancy.clone();
-    let mut gravity_held_structures = HashSet::new();
-    let mut block_positions: HashMap<BlockId, IVec3> = moves
-        .iter()
-        .filter_map(|movement| match movement {
-            StructureMove::Translate { actors, .. } => Some(actors.iter()),
-            StructureMove::Rotate { .. } => None,
-        })
-        .flatten()
-        .map(|actor| (actor.id, actor.pos))
-        .collect();
-    // 本回合收回的头先逻辑腾出，便于对向「伸+收」同向共用中间格
+    applied.actor_positions.extend(
+        moves
+            .iter()
+            .flat_map(StructureMove::actors)
+            .map(|a| (a.id, a.pos)),
+    );
+    // 先逻辑释放所有收回头，允许对向伸缩共用中间格。
     for movement in &moves {
-        if let StructureMove::Translate { actors, .. } = movement {
-            for actor in actors {
-                if matches!(actor.animation, PusherAnimationKind::Retract) {
-                    let actor_pos = block_positions.get(&actor.id).copied().unwrap_or(actor.pos);
-                    if let Some(block) = world.blocks.get(&actor_pos) {
-                        heads.remove(&(actor_pos + block.facing.forward_ivec3()));
-                    }
-                }
-            }
+        for head in applied.retracting_heads(world, movement.actors()) {
+            heads.remove(&head);
         }
     }
     for movement in moves {
+        let source = movement.source();
+        let structure_id = movement.structure_id();
         match movement {
             StructureMove::Translate {
-                structure_id,
-                structure,
+                structure: seed,
                 offset,
-                actors,
+                mut actors,
                 mark,
-                source,
-                source_pos: _,
+                ..
             } => {
-                let is_gravity = matches!(mark, MovementMark::Vertical) && source.is_none();
-                // 仅用种子结构判占用；展开在当前世界上做，避免预展开导致误跳过
-                if is_gravity {
-                    if structure
-                        .iter()
-                        .any(|pos| moved.contains(pos) || gravity_held.contains(pos))
-                    {
-                        continue;
-                    }
-                } else if offset != IVec3::ZERO
-                    && structure
-                        .iter()
-                        .any(|pos| moved.contains(pos) || push_held.contains(pos))
-                {
+                let mode = movement_expansion_mode(mark, source);
+                let is_gravity = mode == MovementExpansionMode::Gravity;
+                let held = if is_gravity {
+                    &gravity_held
+                } else {
+                    &acting_bodies
+                };
+                let occupied = |cells: &HashSet<IVec3>| {
+                    !cells.is_disjoint(&applied.moved) || !cells.is_disjoint(held)
+                };
+                if (is_gravity || offset != IVec3::ZERO) && occupied(&seed) {
                     continue;
                 }
-                // 收回标签检查时忽略自己的头，否则粘头拉回会撞上尚未释放的头占位
-                let mut heads_for_check = Cow::Borrowed(&heads);
-                // 零位移不查询头格碰撞；普通正推也无需为每个候选复制全部已伸出头。
-                if offset != IVec3::ZERO {
-                    for actor in &actors {
-                        if matches!(actor.animation, PusherAnimationKind::Retract) {
-                            let actor_pos =
-                                block_positions.get(&actor.id).copied().unwrap_or(actor.pos);
-                            if let Some(block) = world.blocks.get(&actor_pos) {
-                                let head = actor_pos + block.facing.forward_ivec3();
-                                if heads_for_check.contains(&head) {
-                                    heads_for_check.to_mut().remove(&head);
-                                }
-                            }
+                // 零位移只处理伸缩；真实平移还要在当前世界上展开并重新检查占位。
+                let (structure, own_heads_before) = if offset == IVec3::ZERO {
+                    (seed, HashSet::new())
+                } else {
+                    let Some(expanded) =
+                        expanded_move_structure(world, &seed, offset, structures, mode, suction)
+                    else {
+                        continue;
+                    };
+                    if occupied(&expanded) {
+                        continue;
+                    }
+                    let mut checked = Cow::Borrowed(&heads);
+                    for head in applied.retracting_heads(world, &actors) {
+                        if checked.contains(&head) {
+                            checked.to_mut().remove(&head);
                         }
                     }
-                }
-                let seed = structure;
-                let Some(structure) = expanded_move_structure(
-                    world,
-                    &seed,
-                    offset,
-                    structures,
-                    movement_expansion_mode(mark, source),
-                    suction,
-                ) else {
-                    continue;
-                };
-                // 展开卷入的格子若本回合已真实平移过 / 重力 hold，本标签失败
-                if is_gravity {
-                    if structure
-                        .iter()
-                        .any(|pos| moved.contains(pos) || gravity_held.contains(pos))
+                    let footprint = StructureFootprint::new(world, &expanded, &checked);
+                    if !footprint.can_translate(offset)
+                        || (offset == IVec3::NEG_Y
+                            && StructureFootprint::new(world, &seed, &checked).blocked_below())
                     {
                         continue;
                     }
-                } else if offset != IVec3::ZERO
-                    && structure
-                        .iter()
-                        .any(|pos| moved.contains(pos) || push_held.contains(pos))
-                {
-                    continue;
-                }
-                let own_heads_before = if offset != IVec3::ZERO {
-                    own_extended_heads(world, &structure, &heads)
-                } else {
-                    HashSet::new()
+                    // 只有临时忽略过收回头时，提交所需的实体头集合才可能不同。
+                    let own = if matches!(&checked, Cow::Owned(_)) {
+                        own_extended_heads(world, &expanded, &heads)
+                    } else {
+                        footprint.own
+                    };
+                    (expanded, own)
                 };
-                // 检查占位只过滤逻辑收回的头，复用移动前已经查出的自带头。
-                if offset != IVec3::ZERO {
-                    let own_heads_for_check = own_heads_before
-                        .iter()
-                        .copied()
-                        .filter(|head| heads_for_check.contains(head))
-                        .collect();
-                    if !can_move_pusher_heads(
-                        world,
-                        &structure,
-                        offset,
-                        &heads_for_check,
-                        &own_heads_for_check,
-                    ) {
-                        continue;
-                    }
-                }
-                if offset == IVec3::NEG_Y {
-                    let own_seed_heads = own_extended_heads(world, &seed, &heads_for_check);
-                    if hard_pusher_head_blocked_below(
-                        world,
-                        &seed,
-                        &heads_for_check,
-                        &own_seed_heads,
-                    ) {
-                        continue;
-                    }
-                }
-                drop(heads_for_check);
                 // 平移前筛推杆：仅伸出时，伸头终点若落在同标签其它成员落点上则丢掉（A/B 同推 {B,C}）。
                 // 收回把物体拉进头格是预期，不能用同一规则滤掉收回动画。
-                let actors: Vec<PusherActor> = actors
-                    .into_iter()
-                    .filter(|actor| {
-                        if matches!(actor.animation, PusherAnimationKind::Retract) {
-                            return block_positions.contains_key(&actor.id);
-                        }
-                        let Some(actor_pos) = block_positions.get(&actor.id).copied() else {
-                            return false;
-                        };
-                        let Some(block) = world.blocks.get(&actor_pos) else {
-                            return false;
-                        };
-                        let forward = block.facing.forward_ivec3();
-                        let head_final = if structure.contains(&actor_pos) {
-                            actor_pos + offset + forward
-                        } else {
-                            actor_pos + forward
-                        };
-                        !(offset != IVec3::ZERO && structure.contains(&(head_final - offset)))
-                    })
-                    .collect();
+                actors.retain(|actor| {
+                    let Some(&pos) = applied.actor_positions.get(&actor.id) else {
+                        return false;
+                    };
+                    if matches!(actor.animation, PusherAnimationKind::Retract) {
+                        return true;
+                    }
+                    let Some(block) = world.blocks.get(&pos) else {
+                        return false;
+                    };
+                    let body = if structure.contains(&pos) {
+                        pos + offset
+                    } else {
+                        pos
+                    };
+                    let head = body + block.facing.forward_ivec3();
+                    offset == IVec3::ZERO || !structure.contains(&(head - offset))
+                });
                 if offset != IVec3::ZERO {
-                    for pos in &structure {
-                        if let Some(block) = world.blocks.get(pos) {
-                            if let Some(actor_pos) = block_positions.get_mut(&block.id) {
-                                *actor_pos = *pos + offset;
-                            }
-                        }
-                    }
-                    for pos in &structure {
-                        if let Some(block) = world.blocks.get(pos) {
-                            if block.kind == BlockKind::PusherHead {
-                                continue;
-                            }
-                            animations.insert(
-                                *pos + offset,
-                                BlockMotion {
-                                    block_id: block.id,
-                                    from_pos: *pos,
-                                    to_pos: *pos + offset,
-                                    from_facing: block.facing,
-                                    to_facing: block.facing,
-                                    kind: BlockMotionKind::Move,
-                                },
-                            );
-                        }
-                    }
+                    applied.record(world, &structure, BlockMotionKind::Move, |pos| pos + offset);
                     // 同回合稍后还会动这块：先把已挂上的推杆动画键挪到新格
                     for pos in &structure {
                         if let Some(motion) = pusher_animations.remove(pos) {
                             pusher_animations.insert(*pos + offset, motion);
                         }
                     }
-                    moved.extend(structure.iter().copied());
-                    push_held.extend(structure.iter().copied());
                     // 推动链已包含真实头，由统一提交入口一并平移。
                     structures.translate(world, &structure, offset);
                     for head in own_heads_before {
                         heads.remove(&head);
                         heads.insert(head + offset);
                     }
-                    let target_structure: HashSet<IVec3> =
-                        structure.iter().map(|pos| *pos + offset).collect();
-                    moved.extend(target_structure.iter().copied());
-                    push_held.extend(target_structure);
                 }
                 for actor in actors {
-                    let Some(actor_pos) = block_positions.get(&actor.id).copied() else {
+                    let Some(actor_pos) = applied.actor_positions.get(&actor.id).copied() else {
                         continue;
                     };
                     let Some(block) = world.blocks.get(&actor_pos).copied() else {
                         continue;
                     };
-                    let (from_extension, to_extension) = match actor.animation {
-                        PusherAnimationKind::Extend => (0.0, 1.0),
-                        PusherAnimationKind::Retract => (1.0, 0.0),
-                    };
-                    pusher_animations.insert(
-                        actor_pos,
+                    let extended = matches!(actor.animation, PusherAnimationKind::Extend);
+                    let motion = if extended {
                         PusherMotion {
-                            from_extension,
-                            to_extension,
-                        },
-                    );
-                    extension_commits.insert(actor.id, (actor_pos, to_extension > 0.5));
+                            from_extension: 0.0,
+                            to_extension: 1.0,
+                        }
+                    } else {
+                        PusherMotion {
+                            from_extension: 1.0,
+                            to_extension: 0.0,
+                        }
+                    };
+                    pusher_animations.insert(actor_pos, motion);
+                    extension_commits.insert(actor.id, (actor_pos, extended));
                     let head = actor_pos + block.facing.forward_ivec3();
-                    match actor.animation {
-                        PusherAnimationKind::Extend => {
-                            heads.insert(head);
-                        }
-                        PusherAnimationKind::Retract => {
-                            heads.remove(&head);
-                        }
+                    if extended {
+                        heads.insert(head);
+                    } else {
+                        heads.remove(&head);
                     }
-                    // 推杆开启动画：整坨抑重力；push_held 只锁本体，
-                    // 避免挡住同结构其它杆对另一侧子集的 BoundFront
-                    if let Some(actor_structure_id) = structures.id_at(actor_pos) {
-                        if gravity_held_structures.insert(actor_structure_id)
-                            && let Some(actor_structure) =
-                                structures.structure_positions(actor_structure_id)
-                        {
-                            gravity_held.extend(actor_structure.iter().copied());
-                        }
+                    // 动画抑制整个结构下落，但只锁住杆身，保留另一侧独立伸缩的机会。
+                    if let Some(id) = structures.id_at(actor_pos)
+                        && gravity_held_structures.insert(id)
+                        && let Some(members) = structures.structure_positions(id)
+                    {
+                        gravity_held.extend(members);
                     }
-                    push_held.insert(actor_pos);
-                }
-                if let Some(source) = source {
-                    executed.push(ExecutedMovement {
-                        structure_id,
-                        source,
-                    });
+                    acting_bodies.insert(actor_pos);
                 }
             }
             StructureMove::Rotate {
-                structure_id,
                 structure,
                 pivot,
                 clockwise,
-                source,
                 source_pos,
+                ..
             } => {
-                let structure = with_factory_attachment_children(world, &structure);
-                if structure.iter().any(|pos| moved.contains(pos)) {
+                let structure = with_factory_attachment_children(world, structure);
+                if !structure.is_disjoint(&applied.moved)
+                    || !can_rotate_structure(world, &structure, pivot, clockwise)
+                {
                     continue;
                 }
-                if can_rotate_structure(world, &structure, pivot, clockwise) {
-                    for pos in &structure {
-                        if let Some(block) = world.blocks.get(pos) {
-                            if let Some(actor_pos) = block_positions.get_mut(&block.id) {
-                                *actor_pos = rotate_pos_y(*pos, pivot, clockwise);
-                            }
-                        }
-                    }
-                    let targets: Vec<IVec3> = structure
-                        .iter()
-                        .map(|pos| rotate_pos_y(*pos, pivot, clockwise))
-                        .collect();
-                    for pos in &structure {
-                        if let Some(block) = world.blocks.get(pos) {
-                            let target = rotate_pos_y(*pos, pivot, clockwise);
-                            animations.insert(
-                                target,
-                                BlockMotion {
-                                    block_id: block.id,
-                                    from_pos: *pos,
-                                    to_pos: target,
-                                    from_facing: block.facing,
-                                    to_facing: rotate_facing(block.facing, clockwise),
-                                    kind: BlockMotionKind::Rotate { pivot, clockwise },
-                                },
-                            );
-                        }
-                    }
-                    moved.extend(structure.iter().copied());
-                    rotate_structure(world, structures, &structure, pivot, clockwise);
-                    if let Some(rotator_pos) = source_pos {
-                        if let Some(id) = world
-                            .blocks
-                            .get(&(rotator_pos + IVec3::Y))
-                            .filter(|block| block.kind.is_material() || block.kind.is_factory())
-                            .map(|block| block.id)
-                        {
-                            world.mark_rotator_arrival(rotator_pos, id);
-                        }
-                    }
-                    let target_structure: HashSet<IVec3> = targets.iter().copied().collect();
-                    if let Some(source) = source {
-                        executed.push(ExecutedMovement {
-                            structure_id,
-                            source,
-                        });
-                    }
-                    moved.extend(target_structure);
+                applied.record(
+                    world,
+                    &structure,
+                    BlockMotionKind::Rotate { pivot, clockwise },
+                    |pos| rotate_pos_y(pos, pivot, clockwise),
+                );
+                rotate_structure(world, structures, &structure, pivot, clockwise);
+                if let Some(pos) = source_pos
+                    && let Some(block) = world.blocks.get(&(pos + IVec3::Y))
+                    && (block.kind.is_material() || block.kind.is_factory())
+                {
+                    world.mark_rotator_arrival(pos, block.id);
                 }
             }
         }
+        history.record_executed(structure_id, source);
     }
-    history.record_executed(executed);
-    (animations, pusher_animations, extension_commits)
+    (applied.animations, pusher_animations, extension_commits)
 }

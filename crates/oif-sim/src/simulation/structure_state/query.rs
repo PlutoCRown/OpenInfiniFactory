@@ -1,6 +1,6 @@
 use super::{
-    DeformNode, DeformSides, GridBounds, HashSet, IVec3, Structure, StructureId, StructureKind,
-    StructureState, WorldBlocks, collect_gravity_support,
+    DeformNode, GridBounds, HashSet, IVec3, Structure, StructureId, StructureKind, StructureState,
+    WorldBlocks,
 };
 
 impl StructureState {
@@ -45,27 +45,6 @@ impl StructureState {
         Some((seed, idx, nodes))
     }
 
-    /// 由首选 DeformGroup 解析正/反推格点两侧
-    pub fn deform_sides(&self, world: &WorldBlocks, pusher_pos: IVec3) -> Option<DeformSides> {
-        let (seed, _, target_nodes) = self.deform_action(world, pusher_pos, true)?;
-        let (_, _, actor_nodes) = self.deform_action(world, pusher_pos, false)?;
-
-        let target_side = self.nodes_to_positions(world, seed, target_nodes);
-        let actor_side = self.nodes_to_positions(world, seed, actor_nodes);
-        let separated = !target_side.is_empty()
-            && !actor_side.is_empty()
-            && target_side.is_disjoint(&actor_side);
-        let actor_anchored = seed.contains_anchored_members(&actor_side);
-        let target_anchored = seed.contains_anchored_members(&target_side);
-        Some(DeformSides {
-            separated,
-            actor_side,
-            target_side,
-            actor_anchored,
-            target_anchored,
-        })
-    }
-
     /// 逻辑头以外的实体格；头占格由运动阶段 claimed_heads 处理
     pub fn nodes_to_positions(
         &self,
@@ -75,18 +54,21 @@ impl StructureState {
     ) -> HashSet<IVec3> {
         nodes
             .iter()
-            .filter_map(|node| {
-                let DeformNode::Block(id) = node else {
-                    return None;
-                };
-                let pos = *structure.positions_by_id.get(id)?;
-                world
-                    .blocks
-                    .get(&pos)
-                    .is_some_and(|block| block.id == *id)
-                    .then_some(pos)
-            })
+            .filter_map(|&node| Self::node_position(world, structure, node))
             .collect()
+    }
+
+    /// 确认实体节点的身份与当前位置仍一致。
+    fn node_position(
+        world: &WorldBlocks,
+        structure: &Structure,
+        node: DeformNode,
+    ) -> Option<IVec3> {
+        let DeformNode::Block(id) = node else {
+            return None;
+        };
+        let pos = *structure.positions_by_id.get(&id)?;
+        (world.blocks.get(&pos)?.id == id).then_some(pos)
     }
 
     /// 仅判断候选是否带真实成员，首个命中即停止，避免构造整组格点。
@@ -96,16 +78,9 @@ impl StructureState {
         structure: &Structure,
         nodes: &[DeformNode],
     ) -> bool {
-        nodes.iter().any(|node| {
-            let DeformNode::Block(id) = node else {
-                return false;
-            };
-            structure
-                .positions_by_id
-                .get(id)
-                .and_then(|pos| world.blocks.get(pos))
-                .is_some_and(|block| block.id == *id)
-        })
+        nodes
+            .iter()
+            .any(|&node| Self::node_position(world, structure, node).is_some())
     }
 
     /// 分别检查真实方块与逻辑头是否已被本回合先手动作占用。
@@ -149,35 +124,22 @@ impl StructureState {
         let Some(structure) = self.structures.get(&id) else {
             return false;
         };
-        let contacts = &structure.gravity_support;
-        // 场景或锚定结构的支撑可跨回合生效，未锚定的支撑结构下回合可能移动
-        !contacts.is_empty()
-            && contacts.iter().any(|(member, dir)| {
-                structure.positions.contains(member) && {
-                    let support = *member + *dir;
-                    support.y >= 0
-                        && !structure.positions.contains(&support)
-                        && (!world.can_move_into_yielding_fragile(support)
-                            || hard_pusher_head_occupancy.contains(&support))
-                        && (world.is_scene_at(support)
-                            || self.structure(support).is_some_and(|s| {
-                                s.kind == StructureKind::Factory && s.is_anchored()
-                            }))
-                }
-            })
+        structure.gravity_support.iter().any(|&(member, dir)| {
+            let support = member + dir;
+            structure.positions.contains(&member)
+                && !structure.positions.contains(&support)
+                && self.stable_support(world, support, hard_pusher_head_occupancy)
+        })
     }
 
-    pub fn record_gravity_support(
-        &mut self,
-        id: StructureId,
-        world: &WorldBlocks,
-        hard_pusher_head_occupancy: &HashSet<IVec3>,
-    ) {
-        let Some(structure) = self.structures.get_mut(&id) else {
-            return;
-        };
-        structure.gravity_support =
-            collect_gravity_support(world, &structure.positions, hard_pusher_head_occupancy);
+    /// 场景或锚定工厂可跨回合提供稳定支撑。
+    fn stable_support(&self, world: &WorldBlocks, pos: IVec3, heads: &HashSet<IVec3>) -> bool {
+        pos.y >= 0
+            && (!world.can_move_into_yielding_fragile(pos) || heads.contains(&pos))
+            && (world.is_scene_at(pos)
+                || self
+                    .structure(pos)
+                    .is_some_and(|s| s.kind == StructureKind::Factory && s.is_anchored()))
     }
 
     /// 记录成员下方第一个场景或锚定结构提供的稳定支撑
@@ -187,44 +149,21 @@ impl StructureState {
         world: &WorldBlocks,
         hard_pusher_head_occupancy: &HashSet<IVec3>,
     ) -> bool {
-        let positions: Vec<IVec3> = {
-            let Some(structure) = self.structures.get(&id) else {
-                return false;
-            };
-            structure.positions.iter().copied().collect()
-        };
-        let mut contact = None;
-        for pos in positions {
-            let below = pos + IVec3::NEG_Y;
-            if below.y < 0 {
-                continue;
-            }
-            if self.structure_by_pos.get(&below) == Some(&id) {
-                continue;
-            }
-            if world.can_move_into_yielding_fragile(below)
-                && !hard_pusher_head_occupancy.contains(&below)
-            {
-                continue;
-            }
-            let stable = world.is_scene_at(below)
-                || self
-                    .structure(below)
-                    .is_some_and(|s| s.kind == StructureKind::Factory && s.is_anchored());
-            if stable {
-                contact = Some((pos, IVec3::NEG_Y));
-                break;
-            }
-        }
-        let Some(contact) = contact else {
+        let contact = self.get(id).and_then(|s| {
+            s.positions.iter().copied().find(|&pos| {
+                let below = pos + IVec3::NEG_Y;
+                self.id_at(below) != Some(id)
+                    && self.stable_support(world, below, hard_pusher_head_occupancy)
+            })
+        });
+        let Some(member) = contact else {
             return false;
         };
-        if let Some(structure) = self.structures.get_mut(&id) {
-            structure.gravity_support = vec![contact];
-        }
+        self.structures.get_mut(&id).unwrap().gravity_support = vec![(member, IVec3::NEG_Y)];
         true
     }
 
+    /// 清除当前结构的重力支撑缓存。
     pub fn clear_gravity_support(&mut self, id: StructureId) {
         if let Some(structure) = self.structures.get_mut(&id) {
             structure.gravity_support.clear();
@@ -282,39 +221,22 @@ impl StructureState {
             let Some(structure) = self.structures.get_mut(&id) else {
                 continue;
             };
+            let remap = |&pos: &IVec3| {
+                if positions.contains(&pos) {
+                    target_of(pos)
+                } else {
+                    pos
+                }
+            };
             for pos in structure.positions_by_id.values_mut() {
-                if positions.contains(pos) {
-                    *pos = target_of(*pos);
-                }
+                *pos = remap(pos);
             }
-            structure.positions = structure
-                .positions
-                .iter()
-                .map(|pos| {
-                    if positions.contains(pos) {
-                        target_of(*pos)
-                    } else {
-                        *pos
-                    }
-                })
-                .collect();
+            structure.positions = structure.positions.iter().map(remap).collect();
             structure.bounds = GridBounds::from_positions(&structure.positions);
-            for (member, _dir) in &mut structure.gravity_support {
-                if positions.contains(member) {
-                    *member = target_of(*member);
-                }
+            for (member, _) in &mut structure.gravity_support {
+                *member = remap(member);
             }
-            structure.anchored_members = structure
-                .anchored_members
-                .iter()
-                .map(|pos| {
-                    if positions.contains(pos) {
-                        target_of(*pos)
-                    } else {
-                        *pos
-                    }
-                })
-                .collect();
+            structure.anchored_members = structure.anchored_members.iter().map(remap).collect();
             for pos in &structure.positions {
                 self.structure_by_pos.insert(*pos, id);
             }
@@ -373,13 +295,14 @@ impl StructureState {
         ids.sort_by_key(|id| {
             self.structures
                 .get(id)
-                .and_then(|structure| structure.positions.iter().map(|pos| pos.y).min())
+                .and_then(|s| s.bounds.map(|bounds| bounds.min.y))
                 .unwrap_or(0)
         });
         ids
     }
 
-    fn structure(&self, pos: IVec3) -> Option<&Structure> {
+    /// 按格子查询所属结构。
+    pub(in crate::simulation) fn structure(&self, pos: IVec3) -> Option<&Structure> {
         self.structure_by_pos
             .get(&pos)
             .and_then(|id| self.structures.get(id))

@@ -4,133 +4,163 @@ use bevy::prelude::*;
 
 use crate::game::state::{GameMode, PlacementState, SolutionState, WorldEntryMode};
 use crate::game::ui::components::ui_logical_bounds;
-use crate::game::ui::core::host::{UiAction, UiInstanceId};
+use crate::game::ui::core::runtime::{OverlayClosed, UiOverlay};
 use crate::game::ui::core::text_input::primary_click;
-use crate::game::ui::features::inventory::InventoryTabButton;
-use crate::game::ui::types::FreeInventoryTab;
+use crate::game::ui::types::{FreeInventoryTab, InventoryItem};
 use crate::game::ui::{
-    CarriedItem, HOTBAR_SLOTS, InlineTextEditState, InventoryItems, InventorySlot, PendingKeyBind,
-    SlotArea, TextPromptState, UiNavigation,
+    CarriedItem, InlineTextEditState, InventoryItems, InventorySlot, PendingKeyBind, SlotArea,
+    UiNavigation, pressed_slots,
 };
 use crate::shared::config::{ActionKeyName, GameConfig};
 use crate::shared::touch_profile::TouchProfile;
 
-use super::types::TouchInventoryState;
+use super::{InventoryTabButton, TouchInventoryState};
 
 /// 背包功能自身的交互动作，不扩展公共 UI 动作枚举。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InventoryAction {
-    Slot {
-        slot: InventorySlot,
-        button: PointerButton,
-    },
+    Slot(InventorySlot, PointerButton),
     Tab(FreeInventoryTab),
 }
 
-pub(super) fn emit_inventory_slot_actions(
+/// 将页签与物品槽的点击路由到当前背包实例。
+pub(super) fn emit_inventory_actions(
     mut click: On<PointerClick>,
-    mut writer: MessageWriter<UiAction<InventoryAction>>,
+    mut writer: MessageWriter<InventoryAction>,
     slots: Query<&InventorySlot>,
+    tabs: Query<&InventoryTabButton>,
     mut touch_inventory: ResMut<TouchInventoryState>,
     mode: Res<State<GameMode>>,
-    ui_navigation: Res<UiNavigation>,
+    nav: Res<UiNavigation>,
+    solution: Res<SolutionState>,
 ) {
-    if ui_navigation.modal().is_some() || *mode.get() != GameMode::Playing {
+    if nav.modal().is_some() || *mode.get() != GameMode::Playing {
         return;
     }
-    let Ok(slot) = slots.get(click.entity) else {
-        return;
-    };
-    // 背包关闭时只接受快捷栏点击（触屏切换选中）
-    if !ui_navigation.is_inventory_open() && slot.area != SlotArea::Hotbar {
-        return;
-    }
-    if click.pointer.id.get_touch_id().is_some() {
-        touch_inventory.drag_pointer = Some(click.pointer.position);
-    }
-    let button = click.button;
-    click.propagate(false);
-    writer.write(UiAction {
-        instance: UiInstanceId::INVENTORY,
-        kind: InventoryAction::Slot {
-            slot: *slot,
-            button,
-        },
-    });
-}
-
-/// Free 背包页签点击
-pub(super) fn emit_inventory_tab_actions(
-    mut click: On<PointerClick>,
-    mut writer: MessageWriter<UiAction<InventoryAction>>,
-    tabs: Query<&InventoryTabButton>,
-    mode: Res<State<GameMode>>,
-    ui_navigation: Res<UiNavigation>,
-    solution_state: Res<SolutionState>,
-) {
-    if ui_navigation.modal().is_some()
-        || *mode.get() != GameMode::Playing
-        || !ui_navigation.is_inventory_open()
-        || solution_state.entry != WorldEntryMode::Free
-        || !primary_click(&mut click)
+    let kind = if let Ok(&slot) = slots.get(click.entity) {
+        if !nav.is_inventory_open() && slot.area != SlotArea::Hotbar {
+            return;
+        }
+        if click.pointer.id.get_touch_id().is_some() {
+            touch_inventory.pointer = Some(click.pointer.position);
+        }
+        InventoryAction::Slot(slot, click.button)
+    } else if let Ok(tab) = tabs.get(click.entity)
+        && nav.is_inventory_open()
+        && solution.entry == WorldEntryMode::Free
+        && primary_click(&mut click)
     {
-        return;
-    }
-    let Ok(tab) = tabs.get(click.entity) else {
+        InventoryAction::Tab(tab.0)
+    } else {
         return;
     };
     click.propagate(false);
-    writer.write(UiAction {
-        instance: UiInstanceId::INVENTORY,
-        kind: InventoryAction::Tab(tab.0),
-    });
+    writer.write(kind);
 }
 
+/// 鼠标、触控和数字键共用的物品栏编辑状态。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct InventoryEdit<'w> {
+    inventory: ResMut<'w, InventoryItems>,
+    carried: ResMut<'w, CarriedItem>,
+    placement: ResMut<'w, PlacementState>,
+    solution: ResMut<'w, SolutionState>,
+}
+
+impl InventoryEdit<'_> {
+    /// 操作物品后放弃未完成的世界编辑。
+    fn clear_selection(&mut self) {
+        self.placement.selection.clear();
+        self.placement.edit_gesture = None;
+    }
+
+    /// 仅在内容确实变化时将方案标脏。
+    fn replace_slot(&mut self, index: usize, item: Option<InventoryItem>) -> Option<InventoryItem> {
+        let old = self.inventory.hotbar[index];
+        if old != item {
+            self.inventory.hotbar[index] = item;
+            self.solution.dirty = true;
+        }
+        old
+    }
+
+    /// 手持物品覆盖快捷格，空手则取走原有物品，保留当前选中位置。
+    fn use_slot(&mut self, index: usize) {
+        let item = self.carried.take();
+        let old = self.replace_slot(index, item);
+        if item.is_none() {
+            self.carried.set(old);
+        }
+        self.clear_selection();
+    }
+
+    /// 按拾取键清空快捷格，不影响其他格携带的物品。
+    fn discard(&mut self, slot: InventorySlot) {
+        if slot.area == SlotArea::Hotbar {
+            self.replace_slot(slot.index, None);
+            if self.placement.selected == slot.index {
+                self.carried.clear();
+            }
+        }
+        self.clear_selection();
+    }
+}
+
+/// 处理本次游戏实例内的页签切换和槽位操作。
 pub(super) fn dispatch_inventory_slot_actions(
-    mut actions: MessageReader<UiAction<InventoryAction>>,
+    mut actions: MessageReader<InventoryAction>,
     config: Res<GameConfig>,
-    mut inventory: ResMut<InventoryItems>,
-    mut carried: ResMut<CarriedItem>,
-    mut placement: ResMut<PlacementState>,
-    mut solution_state: ResMut<SolutionState>,
+    mut edit: InventoryEdit,
     mut free_tab: ResMut<FreeInventoryTab>,
     touch: Res<TouchProfile>,
-    mut touch_inventory: ResMut<TouchInventoryState>,
-    ui_navigation: Res<UiNavigation>,
+    mut pointer: ResMut<TouchInventoryState>,
+    nav: Res<UiNavigation>,
 ) {
-    for action in actions.read() {
-        if action.instance != UiInstanceId::INVENTORY {
-            continue;
-        }
-        match action.kind.clone() {
+    let pick = match config.input(ActionKeyName::Pick).mouse_button() {
+        None | Some(MouseButton::Middle) => PointerButton::Middle,
+        Some(MouseButton::Right) => PointerButton::Secondary,
+        Some(_) => PointerButton::Primary,
+    };
+    for &action in actions.read() {
+        match action {
             InventoryAction::Tab(tab) => {
-                if solution_state.entry != WorldEntryMode::Free || *free_tab == tab {
+                if edit.solution.entry != WorldEntryMode::Free || *free_tab == tab {
                     continue;
                 }
                 *free_tab = tab;
-                inventory.fill_free_backpack(tab);
-                touch_inventory.clear();
+                edit.inventory.fill_free_backpack(tab);
+                *pointer = default();
             }
-            InventoryAction::Slot { slot, button } => {
-                dispatch_inventory_slot_action(
-                    slot,
-                    button,
-                    ui_navigation.is_inventory_open(),
-                    &config,
-                    &mut inventory,
-                    &mut carried,
-                    &mut placement,
-                    &mut solution_state,
-                    *touch,
-                    &mut touch_inventory,
-                );
+            InventoryAction::Slot(slot, button) if !nav.is_inventory_open() => {
+                if slot.area == SlotArea::Hotbar && button == PointerButton::Primary {
+                    edit.placement.select_slot(slot.index);
+                }
             }
+            // 拾取键可绑定主键，优先于普通点击。
+            InventoryAction::Slot(slot, button) if !touch.enabled && button == pick => {
+                edit.discard(slot)
+            }
+            InventoryAction::Slot(slot, PointerButton::Primary) => {
+                let hotbar = slot.area == SlotArea::Hotbar;
+                if hotbar {
+                    edit.use_slot(slot.index);
+                } else {
+                    if edit.carried.take().is_none() {
+                        edit.carried.set(edit.inventory.item(&slot));
+                    }
+                    edit.clear_selection();
+                }
+                if touch.enabled {
+                    pointer.selected = if hotbar { None } else { edit.carried.item() };
+                }
+            }
+            _ => {}
         }
     }
 }
 
 /// 触控拖动从背包目录拿起物品，并关闭点选 tooltip
-pub fn touch_inventory_drag_started(
+pub(super) fn touch_inventory_drag_started(
     mut drag_start: On<PointerDragStart>,
     touch: Res<TouchProfile>,
     ui_navigation: Res<UiNavigation>,
@@ -152,76 +182,65 @@ pub fn touch_inventory_drag_started(
     if slot.area != SlotArea::Backpack {
         return;
     }
-    let Some(item) = inventory.backpack[slot.index] else {
+    let Some(item) = inventory.item(slot) else {
         return;
     };
     drag_start.propagate(false);
-    touch_inventory.selected_backpack = None;
-    let pointer = drag_start.pointer.position;
-    let slot_center = ui_logical_bounds(computed, transform).center();
-    touch_inventory.drag_pointer = Some(slot_center);
-    touch_inventory.drag_pointer_id = Some(drag_start.pointer.id);
-    touch_inventory.drag_grab_offset = pointer - slot_center;
-    touch_inventory.dragging = true;
+    let center = ui_logical_bounds(computed, transform).center();
+    *touch_inventory = TouchInventoryState {
+        pointer: Some(center),
+        drag: Some((drag_start.pointer.id, drag_start.pointer.position - center)),
+        selected: None,
+    };
     carried.set(Some(item));
 }
 
 /// 触控拖动时记录手指位置，让手持物品图标跟随手指
-pub fn touch_inventory_dragged(
+pub(super) fn touch_inventory_dragged(
     mut drag: On<PointerDrag>,
     touch: Res<TouchProfile>,
     mut touch_inventory: ResMut<TouchInventoryState>,
 ) {
-    if !touch.enabled || !touch_inventory.dragging || drag.button != PointerButton::Primary {
+    let Some((_, offset)) = touch_inventory.drag else {
+        return;
+    };
+    if !touch.enabled || drag.button != PointerButton::Primary {
         return;
     }
     drag.propagate(false);
-    touch_inventory.drag_pointer = Some(drag.pointer.position - touch_inventory.drag_grab_offset);
+    touch_inventory.pointer = Some(drag.pointer.position - offset);
 }
 
 /// 触控拖动结束时放入手指下的快捷栏，否则取消手持
-pub fn touch_inventory_drag_ended(
+pub(super) fn touch_inventory_drag_ended(
     mut drag_end: On<PointerDragEnd>,
     touch: Res<TouchProfile>,
     slots: Query<(&InventorySlot, &Node, &ComputedNode, &UiGlobalTransform)>,
-    mut inventory: ResMut<InventoryItems>,
-    mut carried: ResMut<CarriedItem>,
-    mut placement: ResMut<PlacementState>,
-    mut solution_state: ResMut<SolutionState>,
+    mut edit: InventoryEdit,
     mut touch_inventory: ResMut<TouchInventoryState>,
 ) {
-    if !touch.enabled || !touch_inventory.dragging || drag_end.button != PointerButton::Primary {
+    if !touch.enabled || touch_inventory.drag.is_none() || drag_end.button != PointerButton::Primary
+    {
         return;
     }
     drag_end.propagate(false);
     let pointer = drag_end.pointer.position;
-    let target = slots
-        .iter()
-        .filter(|(slot, node, computed, _)| {
-            slot.area == SlotArea::Hotbar && node.display != Display::None && !computed.is_empty()
-        })
-        .find_map(|(slot, _, computed, transform)| {
-            let bounds = ui_logical_bounds(computed, transform);
-            (pointer.x >= bounds.min.x
-                && pointer.x <= bounds.max.x
-                && pointer.y >= bounds.min.y
-                && pointer.y <= bounds.max.y)
-                .then_some(slot.index)
-        });
-    let item = carried.take();
-    if let (Some(index), Some(item)) = (target, item) {
-        if inventory.hotbar[index] != Some(item) {
-            inventory.hotbar[index] = Some(item);
-            solution_state.dirty = true;
-        }
+    let target = slots.iter().find_map(|(slot, node, computed, transform)| {
+        (slot.area == SlotArea::Hotbar
+            && node.display != Display::None
+            && !computed.is_empty()
+            && ui_logical_bounds(computed, transform).contains(pointer))
+        .then_some(slot.index)
+    });
+    if let (Some(index), Some(item)) = (target, edit.carried.take()) {
+        edit.replace_slot(index, Some(item));
     }
-    touch_inventory.clear();
-    placement.selection.clear();
-    placement.edit_gesture = None;
+    *touch_inventory = default();
+    edit.clear_selection();
 }
 
 /// 背包关闭后清除触控点选和拖动状态，避免下次打开残留
-pub fn reset_closed_touch_inventory(
+pub(super) fn reset_closed_touch_inventory(
     touch: Res<TouchProfile>,
     ui_navigation: Res<UiNavigation>,
     mut carried: ResMut<CarriedItem>,
@@ -229,170 +248,41 @@ pub fn reset_closed_touch_inventory(
 ) {
     if touch.enabled
         && !ui_navigation.is_inventory_open()
-        && (touch_inventory.selected_backpack.is_some() || touch_inventory.dragging)
+        && (touch_inventory.selected.is_some() || touch_inventory.drag.is_some())
     {
         carried.clear();
-        touch_inventory.clear();
+        *touch_inventory = default();
     }
 }
 
 /// 背包打开时数字键：有手持放到对应快捷栏，空手则拿起该格物品
-pub fn inventory_hotbar_digit_input(
+pub(super) fn inventory_hotbar_digit_input(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<GameMode>>,
     ui_navigation: Res<UiNavigation>,
-    text_prompt: Res<TextPromptState>,
     pending_key_bind: Res<PendingKeyBind>,
     inline_edit: Res<InlineTextEditState>,
-    mut inventory: ResMut<InventoryItems>,
-    mut carried: ResMut<CarriedItem>,
-    mut placement: ResMut<PlacementState>,
-    mut solution_state: ResMut<SolutionState>,
+    mut edit: InventoryEdit,
 ) {
     if *mode.get() != GameMode::Playing || !ui_navigation.is_inventory_open() {
         return;
     }
-    let typing = pending_key_bind.0.is_some() || text_prompt.is_open() || inline_edit.is_active();
+    let typing = pending_key_bind.0.is_some() || inline_edit.is_active();
     if typing || ui_navigation.modal().is_some() {
         return;
     }
 
-    for (key, index) in [
-        (KeyCode::Digit1, 0),
-        (KeyCode::Digit2, 1),
-        (KeyCode::Digit3, 2),
-        (KeyCode::Digit4, 3),
-        (KeyCode::Digit5, 4),
-        (KeyCode::Digit6, 5),
-        (KeyCode::Digit7, 6),
-        (KeyCode::Digit8, 7),
-        (KeyCode::Digit9, 8),
-    ] {
-        if keys.just_pressed(key) && index < HOTBAR_SLOTS {
-            apply_open_inventory_hotbar(
-                index,
-                &mut inventory,
-                &mut carried,
-                &mut placement,
-                &mut solution_state,
-            );
-        }
-    }
-}
-
-fn dispatch_inventory_slot_action(
-    slot: InventorySlot,
-    clicked_button: PointerButton,
-    inventory_open: bool,
-    config: &GameConfig,
-    inventory: &mut InventoryItems,
-    carried: &mut CarriedItem,
-    placement: &mut PlacementState,
-    solution_state: &mut SolutionState,
-    touch: TouchProfile,
-    touch_inventory: &mut TouchInventoryState,
-) {
-    // 背包关闭：快捷栏左键只切换当前选中格（等同数字键）
-    if !inventory_open {
-        if slot.area == SlotArea::Hotbar && clicked_button == PointerButton::Primary {
-            if placement.selected != slot.index {
-                placement.selection.clear();
-                placement.edit_gesture = None;
-                placement.selected = slot.index;
-            }
-        }
-        return;
-    }
-
-    let pick_button = config
-        .input(ActionKeyName::Pick)
-        .mouse_button()
-        .map(pointer_button)
-        .unwrap_or(PointerButton::Middle);
-    if !touch.enabled && clicked_button == pick_button {
-        if slot.area == SlotArea::Hotbar {
-            if inventory.hotbar[slot.index].is_some() {
-                inventory.hotbar[slot.index] = None;
-                solution_state.dirty = true;
-            }
-            if placement.selected == slot.index {
-                carried.clear();
-            }
-        }
-        placement.selection.clear();
-        placement.edit_gesture = None;
-        return;
-    }
-
-    if clicked_button != PointerButton::Primary {
-        return;
-    }
-
-    let clicked_item = match slot.area {
-        SlotArea::Hotbar => inventory.hotbar[slot.index],
-        SlotArea::Backpack => inventory.backpack[slot.index],
-    };
-
-    if touch.enabled {
-        touch_inventory.selected_backpack = match (slot.area, carried.item(), clicked_item) {
-            (SlotArea::Backpack, None, Some(item)) => Some((slot.index, item)),
-            _ => None,
-        };
-    }
-
-    if slot.area == SlotArea::Hotbar {
-        apply_open_inventory_hotbar(slot.index, inventory, carried, placement, solution_state);
-        return;
-    }
-
-    if carried.item().is_some() {
-        // 背包格：有手持则取消手里的东西
-        carried.clear();
-    } else if let Some(item) = clicked_item {
-        // 背包格：空手则拿起（目录不移除）
-        carried.set(Some(item));
-    }
-    placement.selection.clear();
-    placement.edit_gesture = None;
-}
-
-/// 背包打开时操作快捷栏：有手持则覆盖放下，空手则拿起并清空该格（不切换当前选中）
-fn apply_open_inventory_hotbar(
-    index: usize,
-    inventory: &mut InventoryItems,
-    carried: &mut CarriedItem,
-    placement: &mut PlacementState,
-    solution_state: &mut SolutionState,
-) {
-    let before = inventory.hotbar;
-    if let Some(item) = carried.take() {
-        inventory.hotbar[index] = Some(item);
-    } else if let Some(item) = inventory.hotbar[index] {
-        inventory.hotbar[index] = None;
-        carried.set(Some(item));
-    }
-    if inventory.hotbar != before {
-        solution_state.dirty = true;
-    }
-    placement.selection.clear();
-    placement.edit_gesture = None;
-}
-
-fn pointer_button(button: MouseButton) -> PointerButton {
-    match button {
-        MouseButton::Left => PointerButton::Primary,
-        MouseButton::Right => PointerButton::Secondary,
-        MouseButton::Middle => PointerButton::Middle,
-        MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => PointerButton::Primary,
+    for index in pressed_slots(&keys) {
+        edit.use_slot(index);
     }
 }
 
 /// 关闭背包时丢弃指针副本，保留已完成的快捷栏编辑。
 pub(super) fn clear_carried_item_on_close(
-    closed: On<crate::game::ui::core::runtime::OverlayClosed>,
+    closed: On<OverlayClosed>,
     mut carried: ResMut<CarriedItem>,
 ) {
-    if closed.0 == crate::game::ui::core::runtime::UiOverlay::Inventory {
+    if closed.0 == UiOverlay::Inventory {
         carried.clear();
     }
 }

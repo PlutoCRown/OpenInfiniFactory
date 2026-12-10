@@ -2,14 +2,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use bevy::app::AppExit;
-use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{RenderTarget, ScalingMode};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 
@@ -22,6 +18,7 @@ use crate::game::material_blocks::{
 use crate::game::world::animation::AnimationTiming;
 use crate::game::world::grid::WorldBlocks;
 use crate::game::world::render_assets::WorldRenderAssets;
+use crate::game::world::rendering::icons::{bake, pack_icons};
 use crate::game::world::rendering::spawn::{SpawnBlockOpts, SpawnMode, spawn_block_model};
 use crate::game::world::rendering::{
     BlockIconRenderEntity, BlockIconRenderRoot, PortalMaterial, ShadowProxyMaterial,
@@ -30,14 +27,11 @@ use crate::game::world::rendering::{
 };
 use crate::shared::platform;
 
-const ICON_RENDER_LAYER: usize = 3;
-const ICON_SPACING: f32 = 4.0;
-/// 正交取景边长；越小方块越满，留白越少（单位立方体斜视约需 ≥1.5）
-const ICON_ORTHO_SIZE: f32 = 1.55;
-/// 场景、材料和印花沿用原取景角。
-const ICON_CAMERA_OFFSET: Vec3 = Vec3::new(2.8, 2.2, 2.8);
+/// 场景、材料和印花按固定角度和正交画幅取景。
+const PACK_VIEW: (Vec3, f32) = (Vec3::new(2.8, 2.2, 2.8), 1.55);
 /// 工厂图标沿三轴等分的体对角线观察，1.8 的画幅为单位方块留出透明边距。
 const FACTORY_ICON_VIEW: (Vec3, f32) = (Vec3::splat(2.8), 1.8);
+/// 预留加载和渲染管线预热时间。
 const FRAMES_BEFORE_CAPTURE: u8 = 4;
 
 /// 个别设备按本体格中心调整焦点高度和正交画幅，取景参数也供 Blender 烘焙使用。
@@ -77,6 +71,7 @@ pub struct BakeSceneIconsConfig {
 }
 
 impl Default for BakeSceneIconsConfig {
+    /// 默认只处理场景、材料和印花。
     fn default() -> Self {
         Self {
             size: 128,
@@ -101,6 +96,7 @@ pub fn run_from_args(args: &[String]) {
     run(config);
 }
 
+/// 显示图标工具支持的参数。
 fn print_usage() {
     eprintln!(
         "Usage: bake_scene_icons [--size N] [--output NAME] [--only ID]\n\
@@ -115,91 +111,45 @@ fn print_usage() {
     );
 }
 
+/// 长选项支持空格与等号两种取值方式，后面的筛选条件覆盖前面的。
 fn parse_args(args: &[String]) -> Result<BakeSceneIconsConfig, String> {
     let mut config = BakeSceneIconsConfig::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        match arg.as_str() {
-            "-h" | "--help" => {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (key, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        let mut value = || {
+            inline
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("missing value for {key}"))
+        };
+        match key {
+            "-h" | "--help" if inline.is_none() => {
                 print_usage();
                 std::process::exit(0);
             }
             "--size" | "-s" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .ok_or_else(|| "missing value for --size".to_string())?;
+                let v = value()?;
                 config.size = v.parse().map_err(|_| format!("invalid --size `{v}`"))?;
-                if config.size == 0 {
+                if config.size == 0 && inline.is_none() {
                     return Err("--size must be > 0".into());
                 }
             }
-            "--output" | "-o" => {
-                i += 1;
-                config.output = args
-                    .get(i)
-                    .ok_or_else(|| "missing value for --output".to_string())?
-                    .clone();
+            "--output" | "-o" => config.output = value()?.into(),
+            "--only" => config.only = Some(value()?.into()),
+            "--root" => config.root = value()?.into(),
+            "--factory" if inline.is_none() => config.bake_factory = true,
+            "--scene-only" | "--materials-only" | "--stamps-only" | "--factory-only"
+                if inline.is_none() =>
+            {
+                config.bake_scene = key == "--scene-only";
+                config.bake_materials = key == "--materials-only";
+                config.bake_stamps = key == "--stamps-only";
+                config.bake_factory = key == "--factory-only";
             }
-            "--only" => {
-                i += 1;
-                config.only = Some(
-                    args.get(i)
-                        .ok_or_else(|| "missing value for --only".to_string())?
-                        .clone(),
-                );
-            }
-            "--root" => {
-                i += 1;
-                config.root = PathBuf::from(
-                    args.get(i)
-                        .ok_or_else(|| "missing value for --root".to_string())?,
-                );
-            }
-            "--scene-only" => {
-                config.bake_scene = true;
-                config.bake_materials = false;
-                config.bake_stamps = false;
-                config.bake_factory = false;
-            }
-            "--materials-only" => {
-                config.bake_scene = false;
-                config.bake_materials = true;
-                config.bake_stamps = false;
-                config.bake_factory = false;
-            }
-            "--stamps-only" => {
-                config.bake_scene = false;
-                config.bake_materials = false;
-                config.bake_stamps = true;
-                config.bake_factory = false;
-            }
-            "--factory-only" => {
-                config.bake_scene = false;
-                config.bake_materials = false;
-                config.bake_stamps = false;
-                config.bake_factory = true;
-            }
-            "--factory" => {
-                config.bake_factory = true;
-            }
-            other if other.starts_with("--size=") => {
-                let v = &other["--size=".len()..];
-                config.size = v.parse().map_err(|_| format!("invalid --size `{v}`"))?;
-            }
-            other if other.starts_with("--output=") => {
-                config.output = other["--output=".len()..].to_string();
-            }
-            other if other.starts_with("--only=") => {
-                config.only = Some(other["--only=".len()..].to_string());
-            }
-            other if other.starts_with("--root=") => {
-                config.root = PathBuf::from(&other["--root=".len()..]);
-            }
-            other => return Err(format!("unknown argument `{other}`")),
+            _ => return Err(format!("unknown argument `{arg}`")),
         }
-        i += 1;
     }
     Ok(config)
 }
@@ -229,18 +179,75 @@ pub fn run(config: BakeSceneIconsConfig) {
         .add_plugins(MaterialPlugin::<PortalMaterial>::default())
         .init_asset::<ShadowProxyMaterial>()
         .add_systems(Startup, setup_bake)
-        .add_systems(Update, (tick_bake_capture, exit_when_bake_done))
+        .add_systems(Update, tick_bake_capture)
         .run();
 }
 
+/// 跟踪预热帧数和仍在写盘的图标。
 #[derive(Resource)]
 struct BakeRuntime {
     frames_remaining: u8,
-    capturing: bool,
     targets: Vec<(Handle<Image>, PathBuf)>,
-    remaining_saves: Arc<AtomicUsize>,
+    remaining_saves: usize,
 }
 
+/// 道具没有对应的方块类型，仍然与普通方块共用拍摄和截图流程。
+enum Subject {
+    Block(BlockKind),
+    Tool(&'static str),
+}
+
+/// 按筛选条件和文件名规则生成完整烘焙清单。
+fn bake_targets(
+    config: &BakeSceneIconsConfig,
+    scenes: &SceneBlockRegistry,
+    materials: &MaterialBlockRegistry,
+    stamps: &StampMaterialRegistry,
+) -> Vec<(Subject, PathBuf)> {
+    let mut targets = Vec::new();
+    let accepts = |id: &str| config.only.as_deref().is_none_or(|only| only == id);
+    for pack in pack_icons(scenes, materials, stamps) {
+        let enabled = match pack.kind {
+            BlockKind::Scene(_) => config.bake_scene,
+            BlockKind::Material(_) => config.bake_materials,
+            BlockKind::Stamp(_) => config.bake_stamps,
+            _ => false,
+        };
+        if enabled && accepts(pack.id) {
+            let dir = pack.source.and_then(Path::parent).unwrap_or(Path::new("."));
+            targets.push((Subject::Block(pack.kind), dir.join(&config.output)));
+        }
+    }
+    if config.bake_factory {
+        for kind in bakeable_block_icon_kinds() {
+            let Some(mut path) = baked_block_icon_path(kind)
+                .filter(|_| baked_block_icon_only_id(kind).is_some_and(accepts))
+            else {
+                continue;
+            };
+            if config.output != "icon.png" {
+                let name = Path::new(&config.output);
+                path = if name.is_absolute() || config.output.contains(['/', '\\']) {
+                    PathBuf::from(platform::asset_path()).join(name)
+                } else {
+                    path.with_file_name(name)
+                };
+            }
+            targets.push((Subject::Block(kind), path));
+        }
+        for (id, path) in [
+            ("selection", selection_icon_path()),
+            ("light_panel", light_panel_icon_path()),
+        ] {
+            if accepts(id) {
+                targets.push((Subject::Tool(id), path));
+            }
+        }
+    }
+    targets
+}
+
+/// 组装普通方块及特殊道具，共用离屏相机和截图队列。
 fn setup_bake(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -250,224 +257,101 @@ fn setup_bake(
     mut portal_materials: ResMut<Assets<PortalMaterial>>,
     config: Res<BakeSceneIconsConfig>,
 ) {
-    let mut scene_registry = SceneBlockRegistry::default();
-    if config.bake_scene || config.bake_factory {
-        if let Err(err) = load_global_scene_blocks(&mut scene_registry) {
-            eprintln!("failed to load scene blocks: {err}");
-            std::process::exit(1);
-        }
+    let mut scenes = SceneBlockRegistry::default();
+    if (config.bake_scene || config.bake_factory)
+        && let Err(err) = load_global_scene_blocks(&mut scenes)
+    {
+        eprintln!("failed to load scene blocks: {err}");
+        std::process::exit(1);
     }
-
-    let mut material_registry = MaterialBlockRegistry::default();
-    let mut stamp_registry = StampMaterialRegistry::default();
-    let mut paint_registry = PaintMaterialRegistry::default();
-    if config.bake_materials || config.bake_stamps || config.bake_factory {
-        if let Err(err) = load_global_material_packs(MaterialPackRegistries {
-            materials: &mut material_registry,
-            stamps: &mut stamp_registry,
-            paints: &mut paint_registry,
-        }) {
-            eprintln!("failed to load material packs: {err}");
-            std::process::exit(1);
-        }
+    let mut blocks = MaterialBlockRegistry::default();
+    let mut stamps = StampMaterialRegistry::default();
+    let mut paints = PaintMaterialRegistry::default();
+    if (config.bake_materials || config.bake_stamps || config.bake_factory)
+        && let Err(err) = load_global_material_packs(MaterialPackRegistries {
+            materials: &mut blocks,
+            stamps: &mut stamps,
+            paints: &mut paints,
+        })
+    {
+        eprintln!("failed to load material packs: {err}");
+        std::process::exit(1);
     }
-
-    commands.insert_resource(scene_registry.clone());
-    commands.insert_resource(material_registry.clone());
 
     let mut assets = WorldRenderAssets::new(
         &mut meshes,
         &mut materials,
         &mut shadow_proxy_materials,
         &mut images,
-        &scene_registry,
-        &material_registry,
-        &stamp_registry,
-        &paint_registry,
+        &scenes,
+        &blocks,
+        &stamps,
+        &paints,
     );
     assets.install_portal_material(&mut portal_materials);
-    let icon_layer = RenderLayers::layer(ICON_RENDER_LAYER);
-    let icon_world = WorldBlocks::default();
-
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 7800.0,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.85, -0.55, -0.25)),
-        icon_layer.clone(),
-        BlockIconRenderEntity,
-        BlockIconRenderRoot,
-    ));
-
+    let layer = bake::lighting(&mut commands);
+    let world = WorldBlocks::default();
     let mut targets = Vec::new();
-    let mut index = 0usize;
-
-    if config.bake_scene {
-        for kind in scene_registry.ordered_kinds() {
-            let Some(presentation) = scene_registry.get_kind(kind) else {
-                continue;
-            };
-            if let Some(only) = &config.only {
-                if presentation.string_id != *only {
-                    continue;
-                }
-            }
-            let pack_dir = presentation
-                .model_path
-                .as_ref()
-                .or(presentation.texture_path.as_ref())
-                .and_then(|p| p.parent())
-                .unwrap_or_else(|| Path::new("."));
-            push_bake_target(
-                &mut commands,
-                &mut images,
-                &mut meshes,
-                &assets,
-                &icon_world,
-                &icon_layer,
-                &mut targets,
-                &mut index,
-                kind,
-                &pack_dir.join(&config.output),
-                config.size,
-            );
-        }
-    }
-
-    if config.bake_materials {
-        for presentation in material_registry.ordered() {
-            if let Some(only) = &config.only {
-                if presentation.string_id != *only {
-                    continue;
-                }
-            }
-            let pack_dir = presentation
-                .model_path
-                .as_ref()
-                .or(presentation.texture_path.as_ref())
-                .or(presentation.icon_path.as_ref())
-                .and_then(|p| p.parent())
-                .unwrap_or_else(|| Path::new("."));
-            push_bake_target(
-                &mut commands,
-                &mut images,
-                &mut meshes,
-                &assets,
-                &icon_world,
-                &icon_layer,
-                &mut targets,
-                &mut index,
-                BlockKind::Material(presentation.id),
-                &pack_dir.join(&config.output),
-                config.size,
-            );
-        }
-    }
-
-    if config.bake_stamps {
-        for presentation in stamp_registry.ordered() {
-            if let Some(only) = &config.only {
-                if presentation.string_id != *only {
-                    continue;
-                }
-            }
-            let pack_dir = presentation
-                .model_path
-                .as_ref()
-                .or(presentation.texture_path.as_ref())
-                .or(presentation.icon_path.as_ref())
-                .and_then(|p| p.parent())
-                .unwrap_or_else(|| Path::new("."));
-            push_bake_target(
-                &mut commands,
-                &mut images,
-                &mut meshes,
-                &assets,
-                &icon_world,
-                &icon_layer,
-                &mut targets,
-                &mut index,
-                BlockKind::Stamp(presentation.id),
-                &pack_dir.join(&config.output),
-                config.size,
-            );
-        }
-    }
-
-    if config.bake_factory {
-        for kind in bakeable_block_icon_kinds() {
-            if let Some(only) = &config.only {
-                let Some(id) = baked_block_icon_only_id(kind) else {
-                    continue;
+    let size = config.size;
+    for (subject, path) in bake_targets(&config, &scenes, &blocks, &stamps) {
+        // 每个图标沿 X 轴错开，避免进入相邻相机的视野。
+        let pos = Vec3::new(targets.len() as f32 * 4., -100., 0.);
+        let (center, view) = match subject {
+            Subject::Block(kind) => {
+                let data = BlockData::new(kind, crate::game::world::direction::Facing::South);
+                let opts = SpawnBlockOpts {
+                    material: assets.block_material(kind),
+                    animation: None,
+                    pusher_animation: None,
+                    timing: AnimationTiming::edit(),
+                    mode: SpawnMode::Icon {
+                        origin_offset: pos - Vec3::splat(0.5),
+                        layer: &layer,
+                    },
                 };
-                if id != only.as_str() {
-                    continue;
+                spawn_block_model(
+                    &mut commands,
+                    &mut meshes,
+                    &assets,
+                    &world,
+                    IVec3::ZERO,
+                    data,
+                    opts,
+                );
+                let mut view = PACK_VIEW;
+                let mut center = pos;
+                if let Some(id) = baked_block_icon_only_id(kind) {
+                    view = FACTORY_ICON_VIEW;
+                    if let Some(frame) = FACTORY_FRAMING.get(id) {
+                        center.y += frame.center_height;
+                        view.1 = frame.ortho_size;
+                    }
                 }
+                (center, view)
             }
-            let Some(mut out_path) = baked_block_icon_path(kind) else {
-                continue;
-            };
-            // 非默认文件名时改写输出路径（例如 --size 512 --output app_icon.png）
-            if config.output != "icon.png" {
-                let custom = Path::new(&config.output);
-                out_path = if custom.is_absolute() {
-                    custom.to_path_buf()
-                } else if config.output.contains('/') || config.output.contains('\\') {
-                    PathBuf::from(platform::asset_path()).join(custom)
-                } else {
-                    out_path.with_file_name(custom)
-                };
+            Subject::Tool(id) => {
+                let glb = path.with_file_name("model.glb");
+                let (mesh, material, offset) =
+                    match tool_model(id, &glb, &mut meshes, &mut materials, &mut images) {
+                        Ok(model) => model,
+                        Err(err) => {
+                            eprintln!("{id} icon glb: {err}");
+                            continue;
+                        }
+                    };
+                commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform::from_translation(pos - offset),
+                    layer.clone(),
+                    BlockIconRenderEntity,
+                    BlockIconRenderRoot,
+                ));
+                (pos, FACTORY_ICON_VIEW)
             }
-            push_bake_target(
-                &mut commands,
-                &mut images,
-                &mut meshes,
-                &assets,
-                &icon_world,
-                &icon_layer,
-                &mut targets,
-                &mut index,
-                kind,
-                &out_path,
-                config.size,
-            );
-        }
-
-        let bake_selection = match &config.only {
-            None => true,
-            Some(only) => only == "selection",
         };
-        if bake_selection {
-            push_selection_bake_target(
-                &mut commands,
-                &mut images,
-                &mut meshes,
-                &mut materials,
-                &icon_layer,
-                &mut targets,
-                &mut index,
-                config.size,
-            );
-        }
-
-        let bake_light_panel = match &config.only {
-            None => true,
-            Some(only) => only == "light_panel",
-        };
-        if bake_light_panel {
-            push_light_panel_bake_target(
-                &mut commands,
-                &mut images,
-                &mut meshes,
-                &mut materials,
-                &icon_layer,
-                &mut targets,
-                &mut index,
-                config.size,
-            );
-        }
+        let image = bake::camera(&mut commands, &mut images, &layer, size, center, view);
+        targets.push((image, path));
     }
 
     if targets.is_empty() {
@@ -477,135 +361,30 @@ fn setup_bake(
         std::process::exit(1);
     }
 
-    println!(
-        "baking {} icon(s) at {}x{}",
-        targets.len(),
-        config.size,
-        config.size,
-    );
+    println!("baking {} icon(s) at {size}x{size}", targets.len());
 
-    commands.insert_resource(assets);
     commands.insert_resource(BakeRuntime {
         frames_remaining: FRAMES_BEFORE_CAPTURE,
-        capturing: false,
-        remaining_saves: Arc::new(AtomicUsize::new(0)),
+        remaining_saves: targets.len(),
         targets,
     });
 }
 
-/// 登记一个 bake 目标：离屏纹理 + 相机 + 方块模型
-fn push_bake_target(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
-    meshes: &mut Assets<Mesh>,
-    assets: &WorldRenderAssets,
-    icon_world: &WorldBlocks,
-    icon_layer: &RenderLayers,
-    targets: &mut Vec<(Handle<Image>, PathBuf)>,
-    index: &mut usize,
-    kind: BlockKind,
-    out_path: &Path,
-    size: u32,
-) {
-    let image = Image::new_target_texture(
-        size,
-        size,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    );
-    let image_handle = images.add(image);
-    targets.push((image_handle.clone(), out_path.to_path_buf()));
-
-    let origin = Vec3::new(*index as f32 * ICON_SPACING, -100.0, 0.0);
-    spawn_bake_icon_model(
-        commands, meshes, assets, icon_world, kind, origin, icon_layer,
-    );
-    let (center, offset, size) = if let Some(id) = baked_block_icon_only_id(kind) {
-        let (height, size) = FACTORY_FRAMING
-            .get(id)
-            .map_or((0.0, FACTORY_ICON_VIEW.1), |view| {
-                (view.center_height, view.ortho_size)
-            });
-        (origin + Vec3::Y * height, FACTORY_ICON_VIEW.0, size)
-    } else {
-        (origin, ICON_CAMERA_OFFSET, ICON_ORTHO_SIZE)
-    };
-    spawn_bake_camera(commands, image_handle, center, icon_layer, offset, size);
-    *index += 1;
-}
-
-/// 选区工具：单独加载 selection/model.glb
-fn push_selection_bake_target(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
+/// 选区保留模型材质，灯面板使用通电白色并将板心移到取景原点。
+fn tool_model(
+    id: &str,
+    path: &Path,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    icon_layer: &RenderLayers,
-    targets: &mut Vec<(Handle<Image>, PathBuf)>,
-    index: &mut usize,
-    size: u32,
-) {
-    let glb_path = PathBuf::from(platform::asset_path()).join("factory_blocks/selection/model.glb");
-    let handles =
-        match crate::game::scene_blocks::load_scene_glb(&glb_path, meshes, materials, images) {
-            Ok(h) => h,
-            Err(err) => {
-                eprintln!("selection icon glb: {err}");
-                return;
-            }
-        };
-    let out_path = selection_icon_path();
-    let image = Image::new_target_texture(
-        size,
-        size,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    );
-    let image_handle = images.add(image);
-    targets.push((image_handle.clone(), out_path));
-
-    let origin = Vec3::new(*index as f32 * ICON_SPACING, -100.0, 0.0);
-    commands.spawn((
-        Mesh3d(handles.mesh),
-        MeshMaterial3d(handles.material),
-        Transform::from_translation(origin - Vec3::splat(0.5)),
-        icon_layer.clone(),
-        BlockIconRenderEntity,
-        BlockIconRenderRoot,
-    ));
-    let (offset, size) = FACTORY_ICON_VIEW;
-    spawn_bake_camera(commands, image_handle, origin, icon_layer, offset, size);
-    *index += 1;
-}
-
-/// 灯面板物品：通电白材质拍 icon（黑底几乎看不见）
-fn push_light_panel_bake_target(
-    commands: &mut Commands,
     images: &mut Assets<Image>,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    icon_layer: &RenderLayers,
-    targets: &mut Vec<(Handle<Image>, PathBuf)>,
-    index: &mut usize,
-    size: u32,
-) {
-    let glb_path =
-        PathBuf::from(platform::asset_path()).join("factory_blocks/light_panel/model.glb");
-    let handles =
-        match crate::game::scene_blocks::load_factory_glb(&glb_path, meshes, materials, images) {
-            Ok(mut parts) => match parts.pop() {
-                Some(part) => part,
-                None => {
-                    eprintln!("light_panel icon glb: no mesh");
-                    return;
-                }
-            },
-            Err(err) => {
-                eprintln!("light_panel icon glb: {err}");
-                return;
-            }
-        };
-    // 图标用通电态白面板，未通电黑几乎拍不出来
+) -> Result<(Handle<Mesh>, Handle<StandardMaterial>, Vec3), String> {
+    if id == "selection" {
+        let model = super::load_scene_glb(path, meshes, materials, images)?;
+        return Ok((model.mesh, model.material, Vec3::splat(0.5)));
+    }
+    let model = super::load_factory_glb(path, meshes, materials, images)?
+        .pop()
+        .ok_or("no mesh")?;
     let lit = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 0.9,
@@ -613,147 +392,47 @@ fn push_light_panel_bake_target(
         cull_mode: None,
         ..default()
     });
-    let out_path = light_panel_icon_path();
-    let image = Image::new_target_texture(
-        size,
-        size,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    );
-    let image_handle = images.add(image);
-    targets.push((image_handle.clone(), out_path));
-
-    let origin = Vec3::new(*index as f32 * ICON_SPACING, -100.0, 0.0);
-    // 板心约在局部 +Y 0.45，挪到取景原点
-    commands.spawn((
-        Mesh3d(handles.mesh),
-        MeshMaterial3d(lit),
-        Transform::from_translation(origin - Vec3::new(0.0, 0.45, 0.0)),
-        icon_layer.clone(),
-        BlockIconRenderEntity,
-        BlockIconRenderRoot,
-    ));
-    let (offset, size) = FACTORY_ICON_VIEW;
-    spawn_bake_camera(commands, image_handle, origin, icon_layer, offset, size);
-    *index += 1;
+    Ok((model.mesh, lit, Vec3::Y * 0.45))
 }
 
-/// 使用指定的正交视向与画幅拍摄当前图标。
-fn spawn_bake_camera(
-    commands: &mut Commands,
-    image_handle: Handle<Image>,
-    origin: Vec3,
-    icon_layer: &RenderLayers,
-    offset: Vec3,
-    size: f32,
-) {
-    commands.spawn((
-        Camera3d::default(),
-        Camera {
-            order: -2,
-            clear_color: Color::NONE.into(),
-            ..default()
-        },
-        RenderTarget::Image(image_handle.into()),
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::Fixed {
-                width: size,
-                height: size,
-            },
-            ..OrthographicProjection::default_3d()
-        }),
-        Transform::from_translation(origin + offset).looking_at(origin, Vec3::Y),
-        AmbientLight {
-            color: Color::WHITE,
-            brightness: 520.0,
-            ..default()
-        },
-        icon_layer.clone(),
-        BlockIconRenderEntity,
-        BlockIconRenderRoot,
-    ));
-}
-
-fn spawn_bake_icon_model(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    assets: &WorldRenderAssets,
-    world: &WorldBlocks,
-    kind: BlockKind,
-    origin: Vec3,
-    icon_layer: &RenderLayers,
-) {
-    let data = BlockData::new(kind, crate::game::world::direction::Facing::South);
-    spawn_block_model(
-        commands,
-        meshes,
-        assets,
-        world,
-        IVec3::ZERO,
-        data,
-        SpawnBlockOpts {
-            material: assets.block_material(data.kind),
-            animation: None,
-            pusher_animation: None,
-            timing: AnimationTiming::edit(),
-            mode: SpawnMode::Icon {
-                origin_offset: origin - Vec3::splat(0.5),
-                layer: icon_layer,
-            },
-        },
-    );
-}
-
+/// 预热结束后只提交一次截图任务。
 fn tick_bake_capture(mut commands: Commands, mut runtime: ResMut<BakeRuntime>) {
-    if runtime.capturing {
-        return;
-    }
     if runtime.frames_remaining > 0 {
         runtime.frames_remaining -= 1;
         return;
     }
-
-    runtime.capturing = true;
-    let count = runtime.targets.len();
-    runtime.remaining_saves.store(count, Ordering::SeqCst);
-    let remaining = runtime.remaining_saves.clone();
-
-    for (handle, path) in runtime.targets.clone() {
-        let remaining = remaining.clone();
-        // 保留 alpha（UI 图标需要透明底）；Bevy 自带 save_to_disk 会丢 alpha 转 RGB
+    for (handle, path) in runtime.targets.drain(..) {
         commands.spawn(Screenshot::image(handle)).observe(
-            move |captured: On<ScreenshotCaptured>| {
+            move |captured: On<ScreenshotCaptured>,
+                  mut runtime: ResMut<BakeRuntime>,
+                  mut exit: MessageWriter<AppExit>| {
                 save_icon_rgba(&path, &captured.image);
-                remaining.fetch_sub(1, Ordering::SeqCst);
+                runtime.remaining_saves -= 1;
+                if runtime.remaining_saves == 0 {
+                    exit.write(AppExit::Success);
+                }
             },
         );
     }
 }
 
+/// 离屏相机固定输出 RGBA8，直接写入去掉行填充的截图，保留透明通道。
 fn save_icon_rgba(path: &Path, image: &Image) {
-    match image.clone().try_into_dynamic() {
-        Ok(dyn_img) => {
-            let rgba = dyn_img.to_rgba8();
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match rgba.save(path) {
-                Ok(()) => println!("wrote {}", path.display()),
-                Err(err) => eprintln!("failed to write {}: {err}", path.display()),
-            }
-        }
-        Err(err) => eprintln!(
-            "failed to convert screenshot for {}: {err:?}",
-            path.display()
-        ),
-    }
-}
-
-fn exit_when_bake_done(runtime: Res<BakeRuntime>, mut exit: MessageWriter<AppExit>) {
-    if !runtime.capturing {
+    let Some(pixels) = image.data.as_deref() else {
+        eprintln!("empty screenshot for {}", path.display());
         return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    if runtime.remaining_saves.load(Ordering::SeqCst) == 0 {
-        exit.write(AppExit::Success);
+    match image::save_buffer(
+        path,
+        pixels,
+        image.width(),
+        image.height(),
+        image::ExtendedColorType::Rgba8,
+    ) {
+        Ok(()) => println!("wrote {}", path.display()),
+        Err(err) => eprintln!("failed to write {}: {err}", path.display()),
     }
 }

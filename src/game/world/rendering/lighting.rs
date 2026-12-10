@@ -1,7 +1,7 @@
 //! 将会话的关卡光照同步到灯光、环境反射和天空。
 
 use super::components::GameplayScene;
-use super::procedural_sky::ProceduralSky;
+use super::view_layers::ProceduralSky;
 use crate::game::cameras::GameplayCamera;
 use crate::shared::config::GameConfig;
 use crate::shared::save::PuzzleLighting;

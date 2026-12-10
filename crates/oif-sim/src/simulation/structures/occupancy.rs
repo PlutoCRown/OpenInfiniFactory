@@ -1,6 +1,6 @@
 use super::{
-    BlockKind, HashMap, HashSet, IVec3, MovementMark, StructureMove, StructureState, SuctionLinks,
-    WorldBlocks, expanded_move_structure_with_occupancy, movement_expansion_mode,
+    HashMap, IVec3, MovementMark, StructureMove, StructureState, SuctionLinks, WorldBlocks,
+    expanded_move_structure_with_occupancy, movement_expansion_mode,
 };
 
 /// 回合内格子速度声明：同格同速度兼容，异速冲突
@@ -15,6 +15,56 @@ impl MovingOccupancy {
     pub(super) fn velocity_at(&self, cell: IVec3) -> Option<IVec3> {
         self.claims.get(&cell).copied()
     }
+
+    /// 整个候选通过检查后才提交起点和终点，失败时不留下部分声明。
+    fn claim(&mut self, cells: impl Iterator<Item = IVec3> + Clone, velocity: IVec3) -> bool {
+        if cells
+            .clone()
+            .any(|p| self.velocity_at(p).is_some_and(|v| v != velocity))
+        {
+            return false;
+        }
+        self.claims.extend(cells.map(|p| (p, velocity)));
+        true
+    }
+
+    /// 推杆留到执行期处理，旋转原地占格，平移则检查展开后的全部成员。
+    fn accept(
+        &mut self,
+        movement: &StructureMove,
+        world: &WorldBlocks,
+        structures: &StructureState,
+        suction: &SuctionLinks,
+    ) -> bool {
+        match movement {
+            StructureMove::Rotate { structure, .. } => {
+                self.claim(structure.iter().copied(), IVec3::ZERO)
+            }
+            StructureMove::Translate {
+                structure,
+                offset,
+                mark,
+                source,
+                ..
+            } => {
+                if *mark == MovementMark::Push || *offset == IVec3::ZERO {
+                    return true;
+                }
+                let Some(expanded) = expanded_move_structure_with_occupancy(
+                    world,
+                    structure,
+                    *offset,
+                    structures,
+                    movement_expansion_mode(*mark, *source),
+                    suction,
+                    Some(self),
+                ) else {
+                    return false;
+                };
+                self.claim(expanded.iter().flat_map(|&p| [p, p + *offset]), *offset)
+            }
+        }
+    }
 }
 
 /// 按原顺序反复仲裁普通运动直到无进展，推杆保留给执行阶段裁决
@@ -22,108 +72,24 @@ pub(in crate::simulation) fn arbitrate_movement_plan(
     world: &WorldBlocks,
     structures: &StructureState,
     suction: &SuctionLinks,
-    candidates: Vec<StructureMove>,
+    mut candidates: Vec<StructureMove>,
 ) -> Vec<StructureMove> {
     let mut occupancy = MovingOccupancy::default();
-    let mut pending: Vec<usize> = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, movement)| {
-            (!matches!(
-                movement,
-                StructureMove::Translate {
-                    mark: MovementMark::Push,
-                    ..
-                }
-            ))
-            .then_some(idx)
-        })
-        .collect();
-
-    loop {
-        let mut progress = false;
-        let mut still = Vec::new();
-        for idx in pending {
-            let footprint = match &candidates[idx] {
-                StructureMove::Translate {
-                    structure,
-                    offset,
-                    mark,
-                    source,
-                    ..
-                } => {
-                    let Some(expanded) = expanded_move_structure_with_occupancy(
-                        world,
-                        structure,
-                        *offset,
-                        structures,
-                        movement_expansion_mode(*mark, *source),
-                        suction,
-                        Some(&occupancy),
-                    ) else {
-                        still.push(idx);
-                        continue;
-                    };
-                    // 脆弱成员也必须满足目标占位，不能只依赖推动链的让出判定。
-                    if *offset != IVec3::ZERO
-                        && !expanded.iter().all(|pos| {
-                            let target = *pos + *offset;
-                            if target.y < 0 {
-                                return false;
-                            }
-                            if expanded.contains(&target) {
-                                return true;
-                            }
-                            if let Some(existing) = occupancy.velocity_at(target) {
-                                return existing == *offset;
-                            }
-                            world.can_move_into_yielding_fragile(target)
-                                || world
-                                    .blocks
-                                    .get(&target)
-                                    .is_some_and(|block| block.kind == BlockKind::PusherHead)
-                        })
-                    {
-                        still.push(idx);
-                        continue;
-                    }
-                    // 平移同时登记起点和终点，重复格子的位移相同，无需排序去重。
-                    let mut footprint = Vec::with_capacity(expanded.len() * 2);
-                    if *offset != IVec3::ZERO {
-                        for pos in expanded {
-                            footprint.push((pos, *offset));
-                            footprint.push((pos + *offset, *offset));
-                        }
-                    }
-                    footprint
-                }
-                StructureMove::Rotate { structure, .. } => {
-                    structure.iter().map(|&pos| (pos, IVec3::ZERO)).collect()
-                }
-            };
-            // 先验证整份占位再提交，失败候选不能留下部分声明。
-            if footprint.iter().all(|(cell, velocity)| {
-                occupancy
-                    .claims
-                    .get(cell)
-                    .is_none_or(|existing| existing == velocity)
-            }) {
-                occupancy.claims.extend(footprint);
-                progress = true;
-            } else {
-                still.push(idx);
-            }
-        }
-        pending = still;
-        if !progress || pending.is_empty() {
+    let mut pending: Vec<_> = (0..candidates.len()).collect();
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|&i| !occupancy.accept(&candidates[i], world, structures, suction));
+        if pending.len() == before {
             break;
         }
     }
-
-    let reject: HashSet<usize> = pending.into_iter().collect();
+    // retain 保留索引排序，无需再次分配拒绝集合。
+    let mut rejected = pending.into_iter().peekable();
+    let mut index = 0;
+    candidates.retain(|_| {
+        let keep = rejected.next_if_eq(&index).is_none();
+        index += 1;
+        keep
+    });
     candidates
-        .into_iter()
-        .enumerate()
-        .filter_map(|(idx, movement)| (!reject.contains(&idx)).then_some(movement))
-        .collect()
 }

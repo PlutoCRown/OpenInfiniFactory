@@ -8,20 +8,36 @@ import struct
 
 # 从当前 Rust 编码表读取固定种类编号，避免维护另一份方块 ID 表。
 REPO = Path(__file__).resolve().parents[1]
-KIND_IDS = {name: int(value) for name, value in re.findall(
-    r"BlockKind::(\w+) => (\d+)",
+_block_codes = re.search(
+    r"block_codes!\s*\{([^}]*)\}",
     (REPO / "src/shared/save_format/block_kind.rs").read_text(encoding="utf-8"),
-)}
-# 场景目录名与系统块分类使用当前资源和元数据定义。
+)
+if not _block_codes:
+    raise RuntimeError("failed to locate block_codes! in block_kind.rs")
+KIND_IDS = {name: int(value) for name, value in re.findall(r"([A-Z]\w*)\s*=\s*(\d+)", _block_codes.group(1))}
+# 场景目录名与系统块分类使用当前资源和注册表定义。
 SCENE_IDS = {p.name for p in (REPO / "assets/scene_blocks").iterdir() if p.is_dir()}
-SYSTEM_KINDS = {p.parent.name for p in (REPO / "crates/oif-sim/src/blocks").glob("*/meta.rs")
-                if "BlockDefinition::puzzle_system(" in p.read_text(encoding="utf-8")}
+_system_section = re.search(
+    r"System\s+SystemBlock\s*\{([^}]*)\}",
+    (REPO / "crates/oif-sim/src/blocks/registry.rs").read_text(encoding="utf-8"),
+)
+if not _system_section:
+    raise RuntimeError("failed to locate SystemBlock in registry.rs")
+SYSTEM_KINDS = {
+    re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+    for name in re.findall(r"^\s*([A-Z]\w*):", _system_section.group(1), flags=re.MULTILINE)
+}
 FACINGS = {name: index for index, name in enumerate(("North", "East", "South", "West"))}
 
 
 def block(kind, x, y, z, facing="North", settings=None):
     """声明一个存档方块；小写资源名表示场景块，材料必须由生成器产生。"""
     return {"kind": kind, "position": [x, y, z], "facing": facing, "settings": settings}
+
+
+def floor(x0=-4, x1=7, z0=-5, z1=5, material="stone"):
+    """为实验台铺设静态观察地板，范围端点均包含。"""
+    return [block(material, x, 0, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)]
 
 
 def encode_string(value):

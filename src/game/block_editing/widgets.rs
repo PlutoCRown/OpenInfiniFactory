@@ -1,22 +1,13 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui_widgets::Button;
 
-use crate::game::blocks::{
-    BlockKind, MaterialBlockId, PaintMaterialId, StampMaterialId, material_def, paint_def,
-    stamp_def,
-};
-use crate::game::state::UiPanelId;
+use super::spec::{Action, Field, Slot};
+
 use crate::game::ui::components::{
-    BUTTON_BG, default_button_size, default_font_size, hover_border, inset_border, localized_text,
-    menu_button, styled_button, text, transparent_node, ui_logical_bounds,
+    BUTTON_BG, CONTROL_TEXT, FaceColor, default_button_size, hover_border, inset_border,
+    localized_text, menu_button, slot_button, slot_icon, styled_button, text, transparent_node,
 };
 use crate::game::ui::core::DropdownSurface;
-use crate::game::ui::types::{CarriedItem, HoverTooltip, UiActionLabel};
-use crate::game::world::direction::Facing;
-use crate::game::world::rendering::BlockIconAssets;
-
-use super::OpenBlockPanelDropdown;
 
 /// 材料图标凹槽：面板当前格与悬浮选项共用，靠 Hovered 刷 hover，不挂 HoverButton
 #[derive(Component, Clone, Copy)]
@@ -26,133 +17,94 @@ pub struct MaterialIconSlot;
 #[derive(Component, Clone, Copy)]
 pub struct MaterialIconSlotBlocked;
 
-pub fn spawn_labeled_panel_button<A>(parent: &mut ChildSpawnerCommands, action: A)
-where
-    A: Component + Copy + UiActionLabel,
-{
-    parent
-        .spawn((menu_button(36.0), action))
-        .with_children(|button| {
-            button.spawn(localized_text(action.label_key(), 14.0, Color::WHITE));
-        });
-}
-
-/// 面板上一行：左侧标签 + 右侧控件
-pub fn spawn_labeled_control_row(
-    panel: &mut ChildSpawnerCommands,
-    label_key: &'static str,
-    row_height: f32,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(default_button_size(row_height)),
-            display: Display::Flex,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(10.0),
-            ..default()
-        }))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label_key, 16.0, crate::game::ui::components::CONTROL_TEXT),
-                Node {
-                    width: Val::Px(110.0),
-                    ..default()
-                },
-            ));
-            controls(row);
-        });
-}
-
-/// 材料朝向：0/90/180/270 四个选项
-const FACING_RADIO_OPTIONS: [(Facing, &'static str); 4] = [
-    (Facing::North, "0"),
-    (Facing::East, "90"),
-    (Facing::South, "180"),
-    (Facing::West, "270"),
-];
-
-/// 按内容排列属性名与控件，空间不足时整项换行并增加行高。
-pub fn spawn_property_row(
-    panel: &mut ChildSpawnerCommands,
-    label: &'static str,
-    tag: impl Bundle,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    panel
-        .spawn((
+/// 按字段生成步进器或切换按钮，控件布局与字段值分开。
+pub(super) fn spawn_stepper(row: &mut ChildSpawnerCommands, field: Field, numbered: bool) {
+    let button = |row: &mut ChildSpawnerCommands, forward, label| {
+        row.spawn((menu_button(36.0), Action::Step(field, forward)))
+            .with_children(|button| {
+                button.spawn(localized_text(label, 14.0, Color::WHITE));
+            });
+    };
+    let mode = matches!(field, Field::Mode);
+    button(
+        row,
+        false,
+        if mode {
+            "button.generator_mode"
+        } else {
+            "button.period_down"
+        },
+    );
+    if numbered {
+        row.spawn((
+            text("", 24.0, CONTROL_TEXT),
+            TextLayout::justify(Justify::Center),
             Node {
-                width: Val::Percent(100.0),
-                min_height: Val::Px(default_button_size(40.0)),
-                flex_wrap: FlexWrap::Wrap,
-                row_gap: Val::Px(4.0),
-                column_gap: Val::Px(10.0),
-                align_items: AlignItems::Center,
+                width: Val::Px(42.0),
                 ..default()
             },
-            tag,
-        ))
-        .with_children(|row| {
-            row.spawn((
-                localized_text(label, 16.0, crate::game::ui::components::CONTROL_TEXT),
-                Node {
-                    min_width: Val::Px(110.0),
-                    ..default()
-                },
-            ));
-            crate::game::ui::components::spawn_help(row, label);
-            controls(row);
-        });
+            field,
+        ));
+    } else {
+        row.spawn((text("", 18.0, CONTROL_TEXT), field));
+    }
+    if !mode {
+        button(row, true, "button.period_up");
+    }
 }
 
-/// 生成朝向 radio 行（有向材料时显示）
-pub fn spawn_facing_radio_row<A, T>(
-    panel: &mut ChildSpawnerCommands,
-    row_tag: T,
-    action_for: impl Fn(Facing) -> A,
-) where
-    A: Component + Copy,
-    T: Component + Copy,
-{
-    spawn_property_row(panel, "panel.rotation", row_tag, |row| {
-        for (facing, label) in FACING_RADIO_OPTIONS {
-            row.spawn((
-                crate::game::ui::components::auto_width_button(32.0),
-                action_for(facing),
-            ))
-            .with_children(|button| {
-                button.spawn((text(label, 14.0, Color::WHITE), TextLayout::no_wrap()));
-            });
-        }
-    });
+/// 普通属性带帮助提示，告示牌居中，图案行固定高度。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Row {
+    Property,
+    Centered,
+    Pattern,
 }
 
-/// 按当前朝向刷新 radio 选中态
-pub fn sync_facing_radio_buttons<A: Component>(
-    buttons: &mut Query<(&A, &mut crate::game::ui::components::ButtonSkin), With<Button>>,
-    selected: Facing,
-    facing_of: impl Fn(&A) -> Option<Facing>,
-) {
-    for (action, mut skin) in buttons.iter_mut() {
-        if let Some(facing) = facing_of(action) {
-            let selected = facing == selected;
-            if skin.selected != selected {
-                skin.selected = selected;
+impl Row {
+    /// 保持各类属性名与控件的对齐方式，允许长标签换行。
+    pub fn spawn(
+        self,
+        panel: &mut ChildSpawnerCommands,
+        label: &'static str,
+        tag: impl Bundle,
+        controls: impl FnOnce(&mut ChildSpawnerCommands),
+    ) {
+        let mut style = Node {
+            width: Val::Percent(100.0),
+            column_gap: Val::Px(10.0),
+            align_items: AlignItems::Center,
+            ..default()
+        };
+        let mut caption = Node::default();
+        let height = Val::Px(default_button_size(40.0));
+        if self == Self::Pattern {
+            style.height = height;
+            caption.width = Val::Px(110.0);
+        } else {
+            style.min_height = height;
+            style.flex_wrap = FlexWrap::Wrap;
+            style.row_gap = Val::Px(4.0);
+            if self == Self::Centered {
+                style.justify_content = JustifyContent::Center;
+            } else {
+                caption.min_width = Val::Px(110.0);
             }
         }
+        panel
+            .spawn((transparent_node(style), tag))
+            .with_children(|row| {
+                row.spawn((localized_text(label, 16.0, CONTROL_TEXT), caption));
+                if self == Self::Property {
+                    crate::game::ui::components::spawn_help(row, label);
+                }
+                controls(row);
+            });
     }
 }
 
 /// 使用带箭头的按钮展开文本选项列表。
-pub fn spawn_text_dropdown_toggle<A, L>(
-    parent: &mut ChildSpawnerCommands,
-    toggle_action: A,
-    label_marker: L,
-) where
-    A: Component + Copy,
-    L: Component + Copy,
-{
+pub(super) fn spawn_text_dropdown_toggle(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
             Node {
@@ -181,153 +133,27 @@ pub fn spawn_text_dropdown_toggle<A, L>(
                         Color::srgb(0.38, 0.39, 0.40),
                         BUTTON_BG,
                     ),
-                    toggle_action,
+                    Slot::Pair,
                     DropdownSurface,
                 ))
                 .with_children(|button| {
-                    button.spawn((
-                        Text::new(""),
-                        TextFont {
-                            font_size: default_font_size(14.0),
-                            ..default()
-                        },
-                        TextColor(Color::WHITE),
-                        label_marker,
-                    ));
-                    button.spawn((
-                        Text::new("⌄"),
-                        TextFont {
-                            font_size: default_font_size(12.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.72, 0.80, 0.84)),
-                    ));
+                    button.spawn((text("", 14.0, Color::WHITE), Field::Pair));
+                    button.spawn(text("⌄", 12.0, Color::srgb(0.72, 0.80, 0.84)));
                 });
         });
 }
 
-pub fn spawn_text_dropdown_list<A, L>(
+/// 当前槽与菜单选项使用同一图标按钮，悬停提示由绑定值提供。
+pub(super) fn spawn_icon(
     parent: &mut ChildSpawnerCommands,
-    list_marker: L,
-    options: impl IntoIterator<Item = (String, A)>,
-) where
-    A: Component + Copy,
-    L: Component + Copy,
-{
-    parent
-        .spawn((
-            dropdown_list_node(230.0),
-            GlobalZIndex(20_000),
-            list_marker,
-            DropdownSurface,
-        ))
-        .with_children(|list| {
-            for (label, action) in options {
-                spawn_text_option(list, label, action);
-            }
-        });
-}
-
-/// 材料 / 印花 / 涂料的悬停提示
-pub fn hover_tooltip_material(id: MaterialBlockId) -> HoverTooltip {
-    let def = material_def(id);
-    HoverTooltip {
-        name_key: def.name_key,
-        description_key: def.description_key,
-    }
-}
-
-pub fn hover_tooltip_stamp(id: StampMaterialId) -> HoverTooltip {
-    let def = stamp_def(id);
-    HoverTooltip {
-        name_key: def.name_key,
-        description_key: def.description_key,
-    }
-}
-
-pub fn hover_tooltip_paint(id: PaintMaterialId) -> HoverTooltip {
-    let def = paint_def(id);
-    HoverTooltip {
-        name_key: def.name_key,
-        description_key: def.description_key,
-    }
-}
-
-/// 写入或清除悬停提示
-pub fn set_hover_tooltip(commands: &mut Commands, entity: Entity, tip: Option<HoverTooltip>) {
-    match tip {
-        Some(tip) => {
-            commands.entity(entity).insert(tip);
-        }
-        None => {
-            commands.entity(entity).remove::<HoverTooltip>();
-        }
-    }
-}
-
-pub fn spawn_material_icon_toggle<A, S>(
-    parent: &mut ChildSpawnerCommands,
-    slot_marker: S,
-    toggle_action: A,
-) where
-    A: Component + Copy,
-    S: Component + Copy,
-{
-    parent
-        .spawn((
-            material_slot_button(),
-            slot_marker,
-            toggle_action,
-            DropdownSurface,
-        ))
-        .with_children(|slot| {
-            slot.spawn(material_icon_node());
-        });
-}
-
-pub fn spawn_material_icon_list<A, O, L, Id>(
-    parent: &mut ChildSpawnerCommands,
-    list_marker: L,
-    options: impl IntoIterator<Item = (Id, A)>,
-    option_marker: fn(Id) -> O,
-    tooltip_of: fn(Id) -> Option<HoverTooltip>,
-) where
-    A: Component + Copy,
-    O: Component + Copy,
-    L: Component + Copy,
-    Id: Copy,
-{
-    parent
-        .spawn((
-            icon_dropdown_list_node(),
-            GlobalZIndex(20_000),
-            list_marker,
-            DropdownSurface,
-        ))
-        .with_children(|list| {
-            for (material, action) in options {
-                let mut entity =
-                    list.spawn((material_slot_button(), option_marker(material), action));
-                if let Some(tip) = tooltip_of(material) {
-                    entity.insert(tip);
-                }
-                entity.with_children(|slot| {
-                    slot.spawn(material_icon_node());
-                });
-            }
-        });
-}
-
-pub fn update_material_icon(
-    children: &Children,
-    material: Option<MaterialBlockId>,
-    block_icons: &BlockIconAssets,
-    icon_query: &mut Query<&mut ImageNode>,
+    marker: impl Bundle,
+    tip: Option<crate::game::ui::types::HoverTooltip>,
 ) {
-    let icon = material
-        .map(BlockKind::material_block_kind)
-        .and_then(|kind| block_icons.get(kind));
-    update_slot_icon(children, icon, icon_query);
+    let mut button = parent.spawn((slot_button(54.0), MaterialIconSlot, marker));
+    if let Some(tip) = tip {
+        button.insert(tip);
+    }
+    button.with_child(slot_icon());
 }
 
 /// 更新格子子节点上的图标贴图
@@ -336,149 +162,12 @@ pub fn update_slot_icon(
     icon: Option<Handle<Image>>,
     icon_query: &mut Query<&mut ImageNode>,
 ) {
-    let next = icon.map(ImageNode::new).unwrap_or_default();
     for child in children.iter() {
         if let Ok(mut image) = icon_query.get_mut(child) {
-            *image = next.clone();
+            *image = icon.map(ImageNode::new).unwrap_or_default();
+            break;
         }
     }
-}
-
-/// 材料选择格点击：与背包/物品栏统一手持逻辑，并处理悬浮菜单。
-/// - 悬浮菜单开着：无论手上有没有东西都关闭，不写入
-/// - 手持材料：写入该材料并清空手持
-/// - 手持非材料：取消手里的东西
-/// - 空手：打开悬浮菜单
-/// 返回 Some 表示要把该材料写入方块设置。
-pub fn click_material_slot(
-    panel: UiPanelId,
-    slot: u8,
-    carried: &mut CarriedItem,
-    open_dropdown: &mut OpenBlockPanelDropdown,
-) -> Option<MaterialBlockId> {
-    if open_dropdown.is_open(panel, slot) {
-        open_dropdown.close();
-        return None;
-    }
-
-    let hand_material = carried
-        .item()
-        .and_then(|item| item.block())
-        .and_then(BlockKind::material_id);
-
-    if let Some(id) = hand_material {
-        carried.clear();
-        return Some(id);
-    }
-
-    if carried.item().is_some() {
-        carried.clear();
-        return None;
-    }
-
-    open_dropdown.toggle(panel, slot);
-    None
-}
-
-pub fn position_dropdown_from_trigger(
-    trigger_node: &ComputedNode,
-    transform: &UiGlobalTransform,
-    list_node: &ComputedNode,
-    viewport: Vec2,
-) -> Option<(f32, f32)> {
-    let trigger = ui_logical_bounds(trigger_node, transform);
-    let list_size = list_node.size() * list_node.inverse_scale_factor();
-    let below = trigger.max.y + 8.0;
-    let above = trigger.min.y - list_size.y - 8.0;
-    let top = if below + list_size.y <= viewport.y - 12.0 || above < 12.0 {
-        below
-    } else {
-        above.max(12.0)
-    };
-    let top = top.clamp(12.0, (viewport.y - list_size.y - 12.0).max(12.0));
-    let left = trigger
-        .min
-        .x
-        .clamp(12.0, (viewport.x - list_size.x - 12.0).max(12.0));
-    Some((left, top))
-}
-
-/// 同步下拉层显隐与锚点；Display 有变化才写，打开时再跟 trigger 定位
-pub fn sync_dropdown_overlay(
-    open: bool,
-    style: &mut Node,
-    visibility: &mut Visibility,
-    list_node: &ComputedNode,
-    trigger: Option<(&ComputedNode, &UiGlobalTransform)>,
-    viewport: Vec2,
-) {
-    let was_closed = style.display == Display::None;
-    let next = if open { Display::Flex } else { Display::None };
-    if style.display != next {
-        style.display = next;
-    }
-    if !open {
-        if *visibility != Visibility::Hidden {
-            *visibility = Visibility::Hidden;
-        }
-        return;
-    }
-    if was_closed || list_node.is_empty() || list_node.size().y <= 1.0 {
-        if *visibility != Visibility::Hidden {
-            *visibility = Visibility::Hidden;
-        }
-        return;
-    }
-    let Some((trigger_node, transform)) = trigger else {
-        return;
-    };
-    if let Some((left, top)) =
-        position_dropdown_from_trigger(trigger_node, transform, list_node, viewport)
-    {
-        let left = Val::Px(left);
-        let top = Val::Px(top);
-        if style.left != left {
-            style.left = left;
-        }
-        if style.top != top {
-            style.top = top;
-        }
-        if *visibility != Visibility::Visible {
-            *visibility = Visibility::Visible;
-        }
-    }
-}
-
-fn material_slot_button() -> impl Bundle {
-    // 与背包物品槽同款凹槽样式；不挂 HoverButton，避免移出后被恢复成凸起按钮边框
-    (
-        Button,
-        bevy::picking::hover::Hovered::default(),
-        MaterialIconSlot,
-        crate::game::ui::components::slot_surface(Node {
-            width: Val::Px(default_button_size(54.0)),
-            height: Val::Px(default_button_size(54.0)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
-        }),
-    )
-}
-
-fn material_icon_node() -> impl Bundle {
-    const ICON_INSET: f32 = 0.0;
-    (
-        ImageNode::default(),
-        Pickable::IGNORE,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(ICON_INSET),
-            right: Val::Px(ICON_INSET),
-            top: Val::Px(ICON_INSET),
-            bottom: Val::Px(ICON_INSET),
-            ..default()
-        },
-    )
 }
 
 /// 材料凹槽悬停：亮一点背景 + hover 边框，移出恢复凹槽；Blocked 保持暗色
@@ -486,106 +175,110 @@ pub fn update_material_slot_hover(
     mut slots: Query<
         (
             &Hovered,
-            &mut crate::game::ui::components::FaceColor,
+            Has<MaterialIconSlotBlocked>,
+            &mut FaceColor,
             &mut BorderColor,
         ),
-        (
-            With<MaterialIconSlot>,
-            Without<MaterialIconSlotBlocked>,
-            Changed<Hovered>,
-        ),
-    >,
-    mut blocked: Query<
-        (
-            &mut crate::game::ui::components::FaceColor,
-            &mut BorderColor,
-        ),
-        (With<MaterialIconSlot>, With<MaterialIconSlotBlocked>),
+        With<MaterialIconSlot>,
     >,
 ) {
-    for (interaction, mut background, mut border) in &mut slots {
-        let hovered = interaction.get();
-        *background = if hovered {
-            Color::srgb_u8(207, 221, 216).into()
+    for (interaction, blocked, mut background, mut border) in &mut slots {
+        let hovered = !blocked && interaction.get();
+        let color = if blocked {
+            Color::srgb(0.14, 0.14, 0.14)
+        } else if hovered {
+            Color::srgb_u8(207, 221, 216)
         } else {
-            Color::srgb_u8(226, 232, 229).into()
+            Color::srgb_u8(226, 232, 229)
         };
-        *border = if hovered {
+        background.set_if_neq(color.into());
+        border.set_if_neq(if hovered {
             hover_border()
         } else {
             inset_border()
-        };
-    }
-    for (mut background, mut border) in &mut blocked {
-        background.set_if_neq(Color::srgb(0.14, 0.14, 0.14).into());
-        border.set_if_neq(inset_border());
-    }
-}
-
-fn dropdown_list_node(width: f32) -> impl Bundle {
-    (
-        Node {
-            width: Val::Px(width),
-            display: Display::None,
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(5.0),
-            padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::ZERO,
-            ..default()
-        },
-        crate::game::ui::components::CutSurface::Panel,
-        crate::game::ui::components::FaceColor(Color::srgb_u8(250, 250, 246)),
-        BorderColor::all(Color::srgb_u8(100, 113, 112)),
-        Visibility::Hidden,
-    )
-}
-
-fn icon_dropdown_list_node() -> impl Bundle {
-    // 一行 5 格：5×槽宽 + 4×间距 + 两侧 padding
-    const SLOTS_PER_ROW: f32 = 5.0;
-    const SLOT_GAP: f32 = 4.0;
-    const LIST_PADDING: f32 = 8.0;
-    let slot = default_button_size(54.0);
-    let width = SLOTS_PER_ROW * slot + (SLOTS_PER_ROW - 1.0) * SLOT_GAP + LIST_PADDING * 2.0;
-    (
-        Node {
-            width: Val::Px(width),
-            display: Display::None,
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            flex_direction: FlexDirection::Row,
-            flex_wrap: FlexWrap::Wrap,
-            row_gap: Val::Px(SLOT_GAP),
-            column_gap: Val::Px(SLOT_GAP),
-            padding: UiRect::all(Val::Px(LIST_PADDING)),
-            border: UiRect::ZERO,
-            ..default()
-        },
-        crate::game::ui::components::CutSurface::Panel,
-        crate::game::ui::components::FaceColor(Color::srgb_u8(250, 250, 246)),
-        BorderColor::all(Color::srgb_u8(100, 113, 112)),
-        Visibility::Hidden,
-    )
-}
-
-fn spawn_text_option<A>(parent: &mut ChildSpawnerCommands, label: String, action: A)
-where
-    A: Component + Copy,
-{
-    parent
-        .spawn((menu_button(32.0), action))
-        .with_children(|button| {
-            button.spawn((
-                Text::new(label),
-                TextFont {
-                    font_size: default_font_size(13.0),
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            ));
         });
+    }
+}
+
+/// 图标网格和动态配对列表共用浮层边框、初始显隐及层级。
+pub(crate) fn dropdown_list(columns: bool) -> impl Bundle {
+    let mut node = Node {
+        display: Display::None,
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        top: Val::Px(0.0),
+        padding: UiRect::all(Val::Px(8.0)),
+        ..default()
+    };
+    if columns {
+        // 一行 5 格：5×槽宽 + 4×间距 + 两侧 padding
+        node.width = Val::Px(5.0 * default_button_size(54.0) + 4.0 * 4.0 + 16.0);
+        node.flex_wrap = FlexWrap::Wrap;
+        node.row_gap = Val::Px(4.0);
+        node.column_gap = Val::Px(4.0);
+    } else {
+        node.width = Val::Px(230.0);
+        node.flex_direction = FlexDirection::Column;
+        node.row_gap = Val::Px(3.0);
+    }
+    (
+        node,
+        crate::game::ui::components::CutSurface::Panel,
+        FaceColor(Color::srgb_u8(250, 250, 246)),
+        BorderColor::all(Color::srgb_u8(100, 113, 112)),
+        Visibility::Hidden,
+        GlobalZIndex(20_000),
+        DropdownSurface,
+    )
+}
+
+/// 构建告示和传送块共用的可点击名称与编辑按钮。
+pub(super) fn spawn_name_field(
+    row: &mut ChildSpawnerCommands,
+    field: crate::game::ui::core::text_input::NameField,
+    label: Field,
+    placeholder: &'static str,
+    font_size: f32,
+) {
+    use crate::game::ui::components::{button_border, raised_border, spawn_edit_icon};
+    row.spawn((
+        Node {
+            min_width: Val::Px(160.0),
+            column_gap: Val::Px(8.0),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            ..default()
+        },
+        field,
+        Action::Name(label),
+        Pickable::default(),
+    ))
+    .with_children(|field| {
+        field.spawn((
+            Pickable::IGNORE,
+            text(placeholder, font_size, CONTROL_TEXT),
+            label,
+        ));
+        let size = Val::Px(default_button_size(36.0));
+        field
+            .spawn((
+                styled_button(
+                    Node {
+                        width: size,
+                        height: size,
+                        border: button_border(),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    raised_border(),
+                    BUTTON_BG,
+                ),
+                Action::Name(label),
+            ))
+            .with_children(|button| {
+                spawn_edit_icon(button, 16.0);
+            });
+    });
 }

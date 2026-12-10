@@ -1,40 +1,55 @@
-use crate::shared::config::GameConfig;
+use crate::game::blocks::{BlockData, BlockKind};
+use crate::shared::config::{GameConfig, alt_modifier_pressed, shift_modifier_pressed};
+use crate::shared::save::PlayerSave;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused};
 
 use crate::game::scene_blocks::SceneBlockRegistry;
-use crate::game::state::SimulationState;
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::world::animation::{AnimatedBlock, SIMULATION_TURN_SECONDS};
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::rendering::BlockEntity;
 
+/// 站立时的视点高度。
 pub const EYE_HEIGHT: f32 = 1.7;
+/// 水平碰撞半径。
 pub const PLAYER_RADIUS: f32 = 0.28;
-pub const PLAYER_HEIGHT: f32 = EYE_HEIGHT;
 /// 玩家附近正在平移的方块碰撞代理。
 struct DynamicBlockCollision {
-    min: Vec3,
-    max: Vec3,
+    target: IVec3,
+    bounds: Bounds,
     delta: Vec3,
 }
 
-const FLOOR_TOP_Y: f32 = 1.0;
-const SPAWN_EYE_Y: f32 = FLOOR_TOP_Y + EYE_HEIGHT + 0.08;
+/// 玩家最低视点高度。
+const SPAWN_EYE_Y: f32 = 1.0 + EYE_HEIGHT + 0.08;
+/// 步行速度。
 const PLAYER_SPEED: f32 = 5.5;
+/// 飞行速度。
 const FLY_SPEED: f32 = 7.0;
 /// 飞行松开移动键后的惯性：0.5 秒内线性减速滑过约 0.5 格
 const FLY_DRIFT_DURATION: f32 = 0.5;
+/// 飞行松手后的漂移距离。
 const FLY_DRIFT_DISTANCE: f32 = 0.5;
+/// 基础重力加速度。
 const GRAVITY: f32 = 18.0;
-/// Vertical travel (eye/camera position) needed to step onto the next 1-block tier.
+/// 跳跃时眼睛相对起点的最大抬升。
 const ONE_BLOCK_JUMP_HEIGHT: f32 = 1.5;
+/// 双击跳跃切换飞行的时间窗口。
 const DOUBLE_TAP_WINDOW: f32 = 0.28;
+/// 网格碰撞边界容差。
 const AABB_EPSILON: f32 = 0.001;
 /// 水平被挡时允许的最大抬升（斜坡/半砖）；整格高墙仍需跳
 const STEP_HEIGHT: f32 = 0.55;
 /// 鼠标视角基础灵敏度，X/Y 轴倍率由设置中的 mouse_sensitivity_x/y 控制。
 const BASE_MOUSE_SENSITIVITY: f32 = 0.0025;
+/// 飞行惯性只在有输入或尚未滑停时存在。
+#[derive(Clone, Copy)]
+enum Drift {
+    Held(Vec3),
+    Coasting(Vec3, f32),
+}
+
 /// 玩家第一人称视角及移动状态
 #[derive(Component)]
 pub struct FlyCamera {
@@ -44,15 +59,11 @@ pub struct FlyCamera {
     grounded: bool,
     flying: bool,
     last_space_press: f32,
-    /// 上一帧是否有水平移动输入（用于检测松手）
-    fly_was_moving: bool,
-    /// 松手前最后水平移动方向
-    fly_last_dir: Vec3,
-    /// 惯性漂移剩余时间
-    fly_drift_remaining: f32,
+    drift: Option<Drift>,
 }
 
 impl Default for FlyCamera {
+    /// 初始化相机朝向及静止状态。
     fn default() -> Self {
         Self {
             yaw: 0.0,
@@ -61,9 +72,7 @@ impl Default for FlyCamera {
             grounded: false,
             flying: false,
             last_space_press: -10.0,
-            fly_was_moving: false,
-            fly_last_dir: Vec3::ZERO,
-            fly_drift_remaining: 0.0,
+            drift: None,
         }
     }
 }
@@ -75,8 +84,7 @@ impl FlyCamera {
     }
 }
 
-use crate::shared::save::PlayerSave;
-
+/// 保存玩家视角和飞行状态。
 pub fn capture_player_save(camera: &FlyCamera, transform: &Transform) -> PlayerSave {
     PlayerSave {
         x: transform.translation.x,
@@ -88,39 +96,36 @@ pub fn capture_player_save(camera: &FlyCamera, transform: &Transform) -> PlayerS
     }
 }
 
+/// 还原视角并清除上一次游玩的运动状态。
 pub fn apply_player_save(camera: &mut FlyCamera, transform: &mut Transform, save: &PlayerSave) {
     transform.translation = Vec3::new(save.x, save.y, save.z);
-    camera.yaw = save.yaw;
-    camera.pitch = save.pitch;
-    camera.flying = save.flying;
-    camera.velocity_y = 0.0;
-    camera.grounded = false;
-    camera.last_space_press = -10.0;
-    camera.fly_was_moving = false;
-    camera.fly_last_dir = Vec3::ZERO;
-    camera.fly_drift_remaining = 0.0;
+    *camera = FlyCamera {
+        yaw: save.yaw,
+        pitch: save.pitch,
+        flying: save.flying,
+        ..default()
+    };
     transform.rotation = camera.view_rotation();
 }
 
+/// 消费载入存档时暂存的玩家出生位置。
 pub fn apply_pending_player_spawn(
     mut pending: ResMut<crate::game::state::PendingPlayerSpawn>,
     mut player: Query<(&mut FlyCamera, &mut Transform)>,
 ) {
-    let Some(save) = pending.0.take() else {
-        return;
-    };
-    let Ok((mut camera, mut transform)) = player.single_mut() else {
-        return;
-    };
-    apply_player_save(&mut camera, &mut transform, &save);
+    if let Some(save) = pending.0.take()
+        && let Ok((mut camera, mut transform)) = player.single_mut()
+    {
+        apply_player_save(&mut camera, &mut transform, &save);
+    }
 }
 
-pub fn camera_move(
+/// 依次结算平台推动、水平输入和垂直运动。
+pub(crate) fn camera_move(
     time: Res<Time>,
     input: Res<crate::game::input::GameplayInputState>,
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<GameConfig>,
-    simulation: Res<SimulationState>,
     gate: GameplayPlayGate,
     world: Res<WorldBlocks>,
     scene_registry: Res<SceneBlockRegistry>,
@@ -135,143 +140,67 @@ pub fn camera_move(
         return;
     };
 
-    let mut dynamic_blocks = Vec::new();
-    let mut dynamic_targets = Vec::new();
+    let simulation = &gate.simulation;
+    let dt = time.delta_secs();
+    let pos = &mut transform.translation;
+    let mut scene = CollisionScene {
+        world: &world,
+        registry: &scene_registry,
+        dynamic: Vec::new(),
+    };
     if simulation.is_active() {
-        let search_min = transform.translation - Vec3::splat(2.5);
-        let search_max = transform.translation + Vec3::splat(2.5);
-        for (block_transform, entity, animation) in &animated_blocks {
-            let Some(delta) = animation.translation_delta(time.delta_secs()) else {
+        let radius = Vec3::splat(2.5);
+        for (transform, entity, animation) in &animated_blocks {
+            let Some(delta) = animation.translation_delta(dt) else {
                 continue;
             };
-            let center = block_transform.translation;
-            let min = center - Vec3::splat(0.5);
-            let max = center + Vec3::splat(0.5);
-            let next_min = min + delta;
-            let next_max = max + delta;
-            if (max.x < search_min.x && next_max.x < search_min.x)
-                || (min.x > search_max.x && next_min.x > search_max.x)
-                || (max.y < search_min.y && next_max.y < search_min.y)
-                || (min.y > search_max.y && next_min.y > search_max.y)
-                || (max.z < search_min.z && next_max.z < search_min.z)
-                || (min.z > search_max.z && next_min.z > search_max.z)
+            let min = transform.translation - Vec3::splat(0.5);
+            let max = transform.translation + Vec3::splat(0.5);
+            // 仅采样当前帧扫过玩家附近的有碰撞方块。
+            if max.max(max + delta).cmplt(*pos - radius).any()
+                || min.min(min + delta).cmpgt(*pos + radius).any()
             {
                 continue;
             }
-            if world
-                .blocks()
-                .get(&entity.pos)
-                .copied()
-                .filter(|block| block.id == entity.id && block.kind.has_collision())
-                .or_else(|| {
-                    world
-                        .blocks()
-                        .values()
-                        .copied()
-                        .find(|block| block.id == entity.id && block.kind.has_collision())
-                })
-                .is_none()
+            let solid = |b: &BlockData| b.id == entity.id && b.kind.has_collision();
+            if world.blocks().get(&entity.pos).is_some_and(solid)
+                || world.blocks().values().any(solid)
             {
-                continue;
+                scene.dynamic.push(DynamicBlockCollision {
+                    target: entity.pos,
+                    bounds: Bounds { min, max },
+                    delta,
+                });
             }
-            dynamic_targets.push(entity.pos);
-            dynamic_blocks.push(DynamicBlockCollision { min, max, delta });
         }
     }
-
-    // 移动方块由玩家侧采样：先带走站在方块上的玩家，再处理侧向推动。
     if !camera.flying {
-        let (player_min, player_max) = player_aabb(transform.translation);
-        let support_min = Vec3::new(player_min.x, player_min.y - 0.04, player_min.z);
-        let support_max = Vec3::new(player_max.x, player_min.y, player_max.z);
-        let mut carried = false;
-        for dynamic in &dynamic_blocks {
-            if carried || !aabb_intersects(support_min, support_max, dynamic.min, dynamic.max) {
-                continue;
-            }
-            move_with_collision(
-                &mut transform.translation,
-                dynamic.delta,
-                &world,
-                &scene_registry,
-                &dynamic_blocks,
-                &dynamic_targets,
-                false,
-                false,
-            );
-            carried = true;
+        // 承载与侧推共享移动前的探测位置，每种推动只取首个命中。
+        let body = Bounds::player(*pos);
+        let support = body.feet();
+        let carrier = scene.dynamic.iter().find(|b| support.intersects(b.bounds));
+        let push = scene
+            .dynamic
+            .iter()
+            .find(|b| body.intersects(b.bounds.shift(b.delta)));
+        for block in [carrier, push].into_iter().flatten() {
+            scene.sweep_aabb(pos, block.delta, false, false);
         }
-        for dynamic in &dynamic_blocks {
-            let next_min = dynamic.min + dynamic.delta;
-            let next_max = dynamic.max + dynamic.delta;
-            if aabb_intersects(player_min, player_max, next_min, next_max) {
-                move_with_collision(
-                    &mut transform.translation,
-                    dynamic.delta,
-                    &world,
-                    &scene_registry,
-                    &dynamic_blocks,
-                    &dynamic_targets,
-                    false,
-                    false,
-                );
-                break;
+        if simulation.running {
+            let duration = SIMULATION_TURN_SECONDS / simulation.speed.max(0.001);
+            let feet = Bounds::player(*pos).feet();
+            let conveyor = scene
+                .static_hits(feet, feet.min.y.floor() as i32 - 1)
+                .find_map(|(_, b)| match b.kind {
+                    BlockKind::Conveyor => Some(b.facing.forward_ivec3()),
+                    BlockKind::ReverseConveyor => Some(-b.facing.forward_ivec3()),
+                    _ => None,
+                });
+            if let Some(dir) = conveyor {
+                scene.sweep_aabb(pos, dir.as_vec3() * (dt / duration).min(1.0), false, false);
             }
         }
     }
-
-    // 传送带是静态方块，运输由玩家在脚下局部查询完成。
-    if simulation.running && !camera.flying {
-        let (player_min, player_max) = player_aabb(transform.translation);
-        let probe_min = Vec3::new(player_min.x, player_min.y - 0.04, player_min.z);
-        let probe_max = Vec3::new(player_max.x, player_min.y, player_max.z);
-        let min_block = probe_min.floor().as_ivec3();
-        let max_block = (probe_max - Vec3::splat(AABB_EPSILON)).floor().as_ivec3();
-        let duration = SIMULATION_TURN_SECONDS / simulation.speed.max(0.001);
-        let distance = (time.delta_secs() / duration).min(1.0);
-        let mut conveyor_delta = Vec3::ZERO;
-        'conveyor: for x in min_block.x..=max_block.x {
-            for y in (min_block.y - 1)..=max_block.y {
-                for z in min_block.z..=max_block.z {
-                    let pos = IVec3::new(x, y, z);
-                    let Some(block) = world.blocks().get(&pos) else {
-                        continue;
-                    };
-                    let direction = match block.kind {
-                        crate::game::blocks::BlockKind::Conveyor => block.facing.forward_ivec3(),
-                        crate::game::blocks::BlockKind::ReverseConveyor => {
-                            -block.facing.forward_ivec3()
-                        }
-                        _ => continue,
-                    };
-                    if player_hits_block(
-                        probe_min,
-                        probe_max,
-                        pos,
-                        &world,
-                        &scene_registry,
-                        &dynamic_targets,
-                    ) {
-                        conveyor_delta = direction.as_vec3() * distance;
-                        break 'conveyor;
-                    }
-                }
-            }
-        }
-        if conveyor_delta != Vec3::ZERO {
-            move_with_collision(
-                &mut transform.translation,
-                conveyor_delta,
-                &world,
-                &scene_registry,
-                &dynamic_blocks,
-                &dynamic_targets,
-                false,
-                false,
-            );
-        }
-    }
-
     let now = time.elapsed_secs();
 
     if input.jump.just_pressed {
@@ -279,160 +208,75 @@ pub fn camera_move(
             camera.flying = !camera.flying;
             camera.velocity_y = 0.0;
             camera.grounded = false;
-            camera.fly_was_moving = false;
-            camera.fly_drift_remaining = 0.0;
+            camera.drift = None;
         } else if camera.grounded {
-            camera.velocity_y = jump_speed(settings.gravity_scale);
+            camera.velocity_y =
+                (2.0 * GRAVITY * settings.gravity_scale * ONE_BLOCK_JUMP_HEIGHT).sqrt();
             camera.grounded = false;
         }
         camera.last_space_press = now;
     }
 
-    let mut direction = Vec3::ZERO;
-    let yaw_rotation = Quat::from_axis_angle(Vec3::Y, camera.yaw);
-    let forward = yaw_rotation * Vec3::NEG_Z;
-    let right = yaw_rotation * Vec3::X;
-
-    direction += forward * input.move_axis.y;
-    direction += right * input.move_axis.x;
-
-    let moving = direction.length_squared() > 0.0;
-    if moving {
-        let horizontal = Vec3::new(direction.x, 0.0, direction.z).normalize();
+    let yaw = Quat::from_rotation_y(camera.yaw);
+    let direction = (yaw * Vec3::NEG_Z) * input.move_axis.y + (yaw * Vec3::X) * input.move_axis.x;
+    if direction.length_squared() > 0.0 {
+        let dir = direction.normalize();
         let speed = if camera.flying {
             FLY_SPEED
         } else {
             PLAYER_SPEED
         };
-        let delta = horizontal * speed * time.delta_secs();
-        move_with_collision(
-            &mut transform.translation,
-            delta,
-            &world,
-            &scene_registry,
-            &dynamic_blocks,
-            &dynamic_targets,
+        camera.drift = camera.flying.then_some(Drift::Held(dir));
+        scene.sweep_aabb(
+            pos,
+            dir * speed * dt,
             true,
             camera.grounded && !camera.flying,
         );
-        if camera.flying {
-            camera.fly_last_dir = horizontal;
-            camera.fly_drift_remaining = 0.0;
-        }
-    } else if camera.flying && camera.fly_was_moving {
-        // 松手瞬间按着 Shift 则不漂
-        if !crate::shared::config::shift_modifier_pressed(&keys)
-            && camera.fly_last_dir.length_squared() > 0.0
-        {
-            camera.fly_drift_remaining = FLY_DRIFT_DURATION;
-        } else {
-            camera.fly_drift_remaining = 0.0;
+    } else if let Some(drift) = camera.drift.take() {
+        // 只在松手瞬间检查 Shift，已经开始的惯性不受后续按键影响。
+        let (dir, remaining) = match drift {
+            Drift::Held(_) if shift_modifier_pressed(&keys) => (Vec3::ZERO, 0.0),
+            Drift::Held(dir) => (dir, FLY_DRIFT_DURATION),
+            Drift::Coasting(dir, remaining) => (dir, remaining),
+        };
+        let step = dt.min(remaining);
+        let speed =
+            (2.0 * FLY_DRIFT_DISTANCE / FLY_DRIFT_DURATION) * (remaining / FLY_DRIFT_DURATION);
+        scene.sweep_aabb(pos, dir * speed * step, true, false);
+        if remaining > step {
+            camera.drift = Some(Drift::Coasting(dir, remaining - step));
         }
     }
-
+    let speed = if camera.flying {
+        (i8::from(input.fly_up) - i8::from(input.fly_down)) as f32 * FLY_SPEED
+    } else {
+        camera.velocity_y -= GRAVITY * settings.gravity_scale * dt;
+        camera.velocity_y
+    };
+    let before = pos.y;
+    scene.sweep_aabb(pos, Vec3::Y * speed * dt, false, false);
     if camera.flying {
-        if camera.fly_drift_remaining > 0.0 {
-            let dt = time.delta_secs().min(camera.fly_drift_remaining);
-            // 线性减速：初速 = 2d/T，速度按剩余时间比例收到 0，积分仍为 d
-            let speed = (2.0 * FLY_DRIFT_DISTANCE / FLY_DRIFT_DURATION)
-                * (camera.fly_drift_remaining / FLY_DRIFT_DURATION);
-            let drift = camera.fly_last_dir * speed * dt;
-            move_with_collision(
-                &mut transform.translation,
-                drift,
-                &world,
-                &scene_registry,
-                &dynamic_blocks,
-                &dynamic_targets,
-                true,
-                false,
-            );
-            camera.fly_drift_remaining -= dt;
-        }
-        camera.fly_was_moving = moving;
-
-        let mut vertical = 0.0;
-        if input.fly_up {
-            vertical += 1.0;
-        }
-        if input.fly_down {
-            vertical -= 1.0;
-        }
-        if vertical != 0.0 {
-            let before_y = transform.translation.y;
-            move_with_collision(
-                &mut transform.translation,
-                Vec3::Y * vertical * FLY_SPEED * time.delta_secs(),
-                &world,
-                &scene_registry,
-                &dynamic_blocks,
-                &dynamic_targets,
-                false,
-                false,
-            );
-            if vertical < 0.0
-                && (transform.translation.y == before_y
-                    || is_supported(
-                        transform.translation,
-                        &world,
-                        &scene_registry,
-                        &dynamic_blocks,
-                        &dynamic_targets,
-                    ))
-            {
-                camera.flying = false;
-                camera.grounded = true;
-                camera.velocity_y = 0.0;
-                camera.fly_was_moving = false;
-                camera.fly_drift_remaining = 0.0;
-            }
+        if speed < 0. && (pos.y == before || scene.supported(*pos)) {
+            camera.flying = false;
+            camera.grounded = true;
+            camera.velocity_y = 0.;
+            camera.drift = None;
         }
     } else {
-        camera.fly_was_moving = false;
-        camera.fly_drift_remaining = 0.0;
-        camera.velocity_y -= GRAVITY * settings.gravity_scale * time.delta_secs();
-        let vertical_delta = Vec3::Y * camera.velocity_y * time.delta_secs();
-        let before = transform.translation;
-        move_with_collision(
-            &mut transform.translation,
-            vertical_delta,
-            &world,
-            &scene_registry,
-            &dynamic_blocks,
-            &dynamic_targets,
-            false,
-            false,
-        );
-
-        if transform.translation.y != before.y && camera.velocity_y > 0.0 {
-            camera.grounded = false;
-        } else if transform.translation.y == before.y && camera.velocity_y <= 0.0 {
-            camera.velocity_y = 0.0;
-            camera.grounded = is_supported(
-                transform.translation,
-                &world,
-                &scene_registry,
-                &dynamic_blocks,
-                &dynamic_targets,
-            );
-        } else {
-            camera.grounded = is_supported(
-                transform.translation,
-                &world,
-                &scene_registry,
-                &dynamic_blocks,
-                &dynamic_targets,
-            );
+        if pos.y == before && speed <= 0. {
+            camera.velocity_y = 0.;
         }
+        camera.grounded = !(pos.y != before && speed > 0.) && scene.supported(*pos);
     }
-
-    if transform.translation.y < SPAWN_EYE_Y {
-        transform.translation.y = SPAWN_EYE_Y;
-        camera.velocity_y = 0.0;
+    if pos.y < SPAWN_EYE_Y {
+        pos.y = SPAWN_EYE_Y;
+        camera.velocity_y = 0.;
         camera.grounded = true;
     }
 }
 
+/// 按视角灵敏度更新镜头旋转。
 pub fn camera_look(
     keys: Res<ButtonInput<KeyCode>>,
     input: Res<crate::game::input::GameplayInputState>,
@@ -440,18 +284,13 @@ pub fn camera_look(
     settings: Res<GameConfig>,
     mut query: Query<(&mut FlyCamera, &mut Transform)>,
 ) {
+    let delta = input.look_delta;
+    if delta == Vec2::ZERO || !gate.allows_active_play() || alt_modifier_pressed(&keys) {
+        return;
+    }
     let Ok((mut camera, mut transform)) = query.single_mut() else {
         return;
     };
-
-    if !gate.allows_active_play() || alt_pressed(&keys) {
-        return;
-    }
-
-    let delta = input.look_delta;
-    if delta == Vec2::ZERO {
-        return;
-    }
 
     camera.yaw -= delta.x * BASE_MOUSE_SENSITIVITY * settings.mouse_sensitivity_x;
     camera.pitch = (camera.pitch - delta.y * BASE_MOUSE_SENSITIVITY * settings.mouse_sensitivity_y)
@@ -465,6 +304,7 @@ pub struct MouseLookBaseline {
     pub resync_on_next_motion: bool,
 }
 
+/// 根据焦点、平台和当前玩法状态同步指针锁定。
 pub fn sync_cursor_grab(
     launch: Option<Res<crate::shared::launch::LaunchOptions>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -485,41 +325,25 @@ pub fn sync_cursor_grab(
 
     let benchmark = launch.is_some_and(|launch| launch.benchmark_render);
     // 后台窗口与自动基准都不应捕获桌面鼠标，触屏也始终保留系统光标。
-    if touch.enabled || benchmark || !window.focused {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
-        return;
+    let lock = !touch.enabled
+        && !benchmark
+        && window.focused
+        && gate.allows_active_play()
+        && !alt_modifier_pressed(&keys);
+    if lock && (cursor.grab_mode != CursorGrabMode::Locked || regained_focus) {
+        let center = window.size() * 0.5;
+        window.set_cursor_position(Some(center));
+        look_baseline.resync_on_next_motion = true;
     }
-
-    let want_lock = gate.allows_active_play() && !alt_pressed(&keys);
-    if want_lock {
-        let just_locked = cursor.grab_mode != CursorGrabMode::Locked;
-        cursor.grab_mode = CursorGrabMode::Locked;
-        cursor.visible = false;
-        // 新上锁，或失焦后重新获得焦点：把系统光标移回窗口中心
-        if just_locked || regained_focus {
-            let center = window.size() * 0.5;
-            window.set_cursor_position(Some(center));
-            // 程序化回中本身不转镜头；OS 常把这段位移并进「下一次真移动」里，
-            // 那一次只用来把基准更新到回中后的位置。
-            look_baseline.resync_on_next_motion = true;
-        }
+    cursor.grab_mode = if lock {
+        CursorGrabMode::Locked
     } else {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
-    }
+        CursorGrabMode::None
+    };
+    cursor.visible = !lock;
 }
 
-fn alt_pressed(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight)
-}
-
-/// Initial upward speed so apex height stays at one block for any gravity scale.
-/// Continuous physics: h = v² / (2g)  =>  v = sqrt(2 * g * h).
-fn jump_speed(gravity_scale: f32) -> f32 {
-    (2.0 * GRAVITY * gravity_scale * ONE_BLOCK_JUMP_HEIGHT).sqrt()
-}
-
+/// 传送时保留玩家相对传送门的偏移。
 pub fn teleport_player_preserve_offset(
     source: IVec3,
     partner: IVec3,
@@ -531,487 +355,223 @@ pub fn teleport_player_preserve_offset(
     camera.velocity_y = 0.0;
 }
 
+/// 放置方块前检查它是否与玩家相交。
 pub fn player_intersects_block(position: Vec3, block: IVec3) -> bool {
-    let (player_min, player_max) = player_aabb(position);
-    let block_min = block.as_vec3();
-    let block_max = block_min + Vec3::ONE;
-    aabb_intersects(player_min, player_max, block_min, block_max)
+    Bounds::player(position).intersects(Bounds::block(block))
 }
 
+/// 返回玩家碰撞盒，供调试视图绘制。
 pub fn player_collision_box(position: Vec3) -> (Vec3, Vec3) {
-    player_aabb(position)
+    let bounds = Bounds::player(position);
+    (bounds.min, bounds.max)
 }
 
-fn move_with_collision(
-    position: &mut Vec3,
-    delta: Vec3,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-    dynamic_blocks: &[DynamicBlockCollision],
-    dynamic_targets: &[IVec3],
-    allow_step_up: bool,
-    ground_snap: bool,
-) {
-    let overlap0 = collision_overlap_score(
-        *position,
-        world,
-        scene_registry,
-        dynamic_blocks,
-        dynamic_targets,
-    );
+/// 玩家、脚底探针与方块共用的轴对齐包围盒。
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: Vec3,
+    max: Vec3,
+}
 
-    // X：可走则走；否则在 STEP_HEIGHT 内二分最小抬升（贴斜面，而非整级蹦）
-    let mut next = *position;
-    next.x += delta.x;
-    if can_move_to(
-        next,
-        overlap0,
-        world,
-        scene_registry,
-        dynamic_blocks,
-        dynamic_targets,
-    ) {
-        position.x = next.x;
-    } else if allow_step_up && delta.x.abs() > AABB_EPSILON {
-        let base_y = position.y;
-        let mut probe = *position;
-        probe.x += delta.x;
-        probe.y = base_y + STEP_HEIGHT;
-        if can_move_to(
-            probe,
-            overlap0,
-            world,
-            scene_registry,
-            dynamic_blocks,
-            dynamic_targets,
-        ) {
-            let mut lo = 0.0;
-            let mut hi = STEP_HEIGHT;
-            for _ in 0..12 {
-                let mid = (lo + hi) * 0.5;
-                probe.y = base_y + mid;
-                if can_move_to(
-                    probe,
-                    overlap0,
-                    world,
-                    scene_registry,
-                    dynamic_blocks,
-                    dynamic_targets,
-                ) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            position.x += delta.x;
-            position.y = base_y + hi;
+impl Bounds {
+    /// 由眼睛位置推导玩家占用空间。
+    fn player(eye: Vec3) -> Self {
+        Self {
+            min: eye - Vec3::new(PLAYER_RADIUS, EYE_HEIGHT, PLAYER_RADIUS),
+            max: eye + Vec3::new(PLAYER_RADIUS, -0.05, PLAYER_RADIUS),
         }
     }
 
-    let overlap1 = collision_overlap_score(
-        *position,
-        world,
-        scene_registry,
-        dynamic_blocks,
-        dynamic_targets,
-    );
-
-    // Z
-    next = *position;
-    next.z += delta.z;
-    if can_move_to(
-        next,
-        overlap1,
-        world,
-        scene_registry,
-        dynamic_blocks,
-        dynamic_targets,
-    ) {
-        position.z = next.z;
-    } else if allow_step_up && delta.z.abs() > AABB_EPSILON {
-        let base_y = position.y;
-        let mut probe = *position;
-        probe.z += delta.z;
-        probe.y = base_y + STEP_HEIGHT;
-        if can_move_to(
-            probe,
-            overlap1,
-            world,
-            scene_registry,
-            dynamic_blocks,
-            dynamic_targets,
-        ) {
-            let mut lo = 0.0;
-            let mut hi = STEP_HEIGHT;
-            for _ in 0..12 {
-                let mid = (lo + hi) * 0.5;
-                probe.y = base_y + mid;
-                if can_move_to(
-                    probe,
-                    overlap1,
-                    world,
-                    scene_registry,
-                    dynamic_blocks,
-                    dynamic_targets,
-                ) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            position.z += delta.z;
-            position.y = base_y + hi;
+    /// 获取一个完整方块的包围盒。
+    fn block(pos: IVec3) -> Self {
+        Self {
+            min: pos.as_vec3(),
+            max: pos.as_vec3() + Vec3::ONE,
         }
     }
 
-    // 贴地：步行着地时把多余抬升收回斜面/地面上，避免一格一格的落差感
-    if ground_snap {
-        let start_y = position.y;
-        let mut probe = *position;
-        probe.y = start_y - STEP_HEIGHT;
-        if collides(
-            *position,
-            world,
-            scene_registry,
-            dynamic_blocks,
-            dynamic_targets,
-        ) {
-            // 已陷入则交给 overlap 脱困，不硬拽
-        } else if collides(
-            probe,
-            world,
-            scene_registry,
-            dynamic_blocks,
-            dynamic_targets,
-        ) || is_supported(
-            Vec3::new(position.x, start_y - STEP_HEIGHT + 0.02, position.z),
-            world,
-            scene_registry,
-            dynamic_blocks,
-            dynamic_targets,
-        ) {
-            let mut lo = 0.0;
-            let mut hi = STEP_HEIGHT;
-            for _ in 0..12 {
-                let mid = (lo + hi) * 0.5;
-                probe.y = start_y - mid;
-                if collides(
-                    probe,
-                    world,
-                    scene_registry,
-                    dynamic_blocks,
-                    dynamic_targets,
-                ) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            // lo ≈ 最大不碰撞下沉量；再微抬避免贴面抖动
-            position.y = start_y - lo + AABB_EPSILON * 2.0;
+    /// 从玩家底面向下探测支撑。
+    fn feet(self) -> Self {
+        Self {
+            min: self.min - Vec3::Y * 0.04,
+            max: self.max.with_y(self.min.y),
         }
     }
 
-    let overlap2 = collision_overlap_score(
-        *position,
-        world,
-        scene_registry,
-        dynamic_blocks,
-        dynamic_targets,
-    );
+    /// 平移包围盒以预测动态方块下一帧位置。
+    fn shift(self, delta: Vec3) -> Self {
+        Self {
+            min: self.min + delta,
+            max: self.max + delta,
+        }
+    }
 
-    // Y（重力 / 飞行竖移）
-    next = *position;
-    next.y += delta.y;
-    if can_move_to(
-        next,
-        overlap2,
-        world,
-        scene_registry,
-        dynamic_blocks,
-        dynamic_targets,
-    ) {
-        position.y = next.y;
+    /// 严格相交，贴面不算穿入。
+    fn intersects(self, other: Self) -> bool {
+        self.min.cmplt(other.max).all() && self.max.cmpgt(other.min).all()
+    }
+
+    /// 计算交叠体积，允许玩家从已卡入的方块逐步退出。
+    fn overlap(self, other: Self) -> f32 {
+        let d = (self.max.min(other.max) - self.min.max(other.min)).max(Vec3::ZERO);
+        d.x * d.y * d.z
+    }
+
+    /// 三角形分离轴检测，用于非整格的场景碰撞网格。
+    fn hits_triangle(self, [a, b, c]: [Vec3; 3]) -> bool {
+        if !self.intersects(Self {
+            min: a.min(b).min(c),
+            max: a.max(b).max(c),
+        }) {
+            return false;
+        }
+        let center = (self.min + self.max) * 0.5;
+        let extents = (self.max - self.min) * 0.5;
+        let [a, b, c] = [a, b, c].map(|v| v - center);
+        let edges = [b - a, c - b, a - c];
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let overlaps = |axis: Vec3| {
+            if axis.length_squared() < 1e-12 {
+                return true;
+            }
+            let [p, q, r] = [a, b, c].map(|v| v.dot(axis));
+            let radius = extents.dot(axis.abs());
+            p.max(q).max(r) >= -radius && p.min(q).min(r) <= radius
+        };
+        axes.into_iter().all(overlaps)
+            && overlaps(edges[0].cross(edges[1]))
+            && edges
+                .into_iter()
+                .all(|edge| axes.into_iter().all(|axis| overlaps(axis.cross(edge))))
     }
 }
 
-fn player_hits_block(
-    player_min: Vec3,
-    player_max: Vec3,
-    block_pos: IVec3,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-    dynamic_targets: &[IVec3],
-) -> bool {
-    if dynamic_targets.contains(&block_pos) {
-        return false;
-    }
-    let Some(block) = world.blocks().get(&block_pos) else {
-        return false;
-    };
-    if !block.kind.has_collision() {
-        return false;
-    }
-    if let Some(tris) = scene_registry.collision_tris(block.kind) {
-        return aabb_hits_collision_mesh(player_min, player_max, block_pos, block.facing, tris);
-    }
-    let block_min = block_pos.as_vec3();
-    aabb_intersects(player_min, player_max, block_min, block_min + Vec3::ONE)
+/// 同一帧所有位移共用的静态网格、模型碰撞面和移动方块。
+struct CollisionScene<'a> {
+    world: &'a WorldBlocks,
+    registry: &'a SceneBlockRegistry,
+    dynamic: Vec<DynamicBlockCollision>,
 }
 
-fn collides(
-    position: Vec3,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-    dynamic_blocks: &[DynamicBlockCollision],
-    dynamic_targets: &[IVec3],
-) -> bool {
-    let (min, max) = player_aabb(position);
+impl CollisionScene<'_> {
+    /// 按 X、Y、Z 顺序查询相交静态格，跳过已经由动画接管的落点。
+    fn static_hits(
+        &self,
+        bounds: Bounds,
+        min_y: i32,
+    ) -> impl Iterator<Item = (IVec3, BlockData)> + '_ {
+        let lo = bounds.min.floor().as_ivec3();
+        let hi = (bounds.max - Vec3::splat(AABB_EPSILON)).floor().as_ivec3();
+        (lo.x..=hi.x)
+            .flat_map(move |x| {
+                (min_y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| IVec3::new(x, y, z)))
+            })
+            .filter_map(move |pos| {
+                let block = *self.world.blocks().get(&pos)?;
+                if !block.kind.has_collision() || self.dynamic.iter().any(|b| b.target == pos) {
+                    return None;
+                }
+                let hit = if let Some(tris) = self.registry.collision_tris(block.kind) {
+                    let rot = Quat::from_rotation_y(block.facing.yaw());
+                    tris.iter()
+                        .any(|tri| bounds.hits_triangle(tri.map(|v| grid_to_world(pos) + rot * v)))
+                } else {
+                    bounds.intersects(Bounds::block(pos))
+                };
+                hit.then_some((pos, block))
+            })
+    }
 
-    let min_block = min.floor().as_ivec3();
-    let max_block = (max - Vec3::splat(AABB_EPSILON)).floor().as_ivec3();
+    /// 合并静态和动态碰撞查询，支撑探测忽略地面以下的格子。
+    fn collides(&self, bounds: Bounds, min_y: i32) -> bool {
+        self.static_hits(bounds, min_y).next().is_some()
+            || self.dynamic.iter().any(|b| bounds.intersects(b.bounds))
+    }
 
-    for x in min_block.x..=max_block.x {
-        for y in min_block.y..=max_block.y {
-            for z in min_block.z..=max_block.z {
-                if player_hits_block(
-                    min,
-                    max,
-                    IVec3::new(x, y, z),
-                    world,
-                    scene_registry,
-                    dynamic_targets,
-                ) {
+    /// 检查脚底是否有支撑面。
+    fn supported(&self, pos: Vec3) -> bool {
+        let feet = Bounds::player(pos).feet();
+        feet.max.y >= AABB_EPSILON && self.collides(feet, (feet.min.y.floor() as i32).max(0))
+    }
+
+    /// 静态模型按顶点外包盒计分，移动方块按当前帧位置计分。
+    fn overlap(&self, body: Bounds) -> f32 {
+        let hits = self
+            .static_hits(body, body.min.y.floor() as i32)
+            .map(|(pos, block)| {
+                let Some(tris) = self.registry.collision_tris(block.kind) else {
+                    return Bounds::block(pos);
+                };
+                let rot = Quat::from_rotation_y(block.facing.yaw());
+                let mut bounds = Bounds {
+                    min: Vec3::splat(f32::INFINITY),
+                    max: Vec3::splat(f32::NEG_INFINITY),
+                };
+                for &v in tris.iter().flatten() {
+                    let p = grid_to_world(pos) + rot * v;
+                    bounds.min = bounds.min.min(p);
+                    bounds.max = bounds.max.max(p);
+                }
+                bounds
+            });
+        hits.chain(self.dynamic.iter().map(|b| b.bounds))
+            .map(|b| body.overlap(b))
+            .sum()
+    }
+
+    /// 逐轴求解，沿用 X、Z、贴地、Y 的顺序和每轴独立的脱困阈值。
+    fn sweep_aabb(&self, pos: &mut Vec3, delta: Vec3, step: bool, snap: bool) {
+        for axis in [0, 2, 1] {
+            if axis == 1 && snap {
+                let blocked = |p| {
+                    let body = Bounds::player(p);
+                    self.collides(body, body.min.y.floor() as i32)
+                };
+                let below = *pos - Vec3::Y * STEP_HEIGHT;
+                if !blocked(*pos) && (blocked(below) || self.supported(below + Vec3::Y * 0.02)) {
+                    let (drop, _) = step_boundary(|h| blocked(*pos - Vec3::Y * h));
+                    pos.y = pos.y - drop + AABB_EPSILON * 2.;
+                }
+            }
+            if delta[axis] == 0. {
+                continue;
+            }
+            let mut next = *pos;
+            next[axis] += delta[axis];
+            let current = Bounds::player(*pos);
+            let mut overlap = None;
+            let mut allowed = |p| {
+                let body = Bounds::player(p);
+                if !self.collides(body, body.min.y.floor() as i32) {
                     return true;
                 }
+                let score = *overlap.get_or_insert_with(|| self.overlap(current));
+                score > 0. && self.overlap(body) < score
+            };
+            if allowed(next) {
+                *pos = next;
+            } else if step
+                && axis != 1
+                && delta[axis].abs() > AABB_EPSILON
+                && allowed(next + Vec3::Y * STEP_HEIGHT)
+            {
+                let (_, rise) = step_boundary(|h| allowed(next + Vec3::Y * h));
+                *pos = next + Vec3::Y * rise;
             }
         }
     }
-
-    if dynamic_blocks
-        .iter()
-        .any(|dynamic| aabb_intersects(min, max, dynamic.min, dynamic.max))
-    {
-        return true;
-    }
-
-    false
 }
 
-fn can_move_to(
-    next: Vec3,
-    current_overlap: f32,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-    dynamic_blocks: &[DynamicBlockCollision],
-    dynamic_targets: &[IVec3],
-) -> bool {
-    if !collides(next, world, scene_registry, dynamic_blocks, dynamic_targets) {
-        return true;
-    }
-
-    current_overlap > 0.0
-        && collision_overlap_score(next, world, scene_registry, dynamic_blocks, dynamic_targets)
-            < current_overlap
-}
-
-fn collision_overlap_score(
-    position: Vec3,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-    dynamic_blocks: &[DynamicBlockCollision],
-    dynamic_targets: &[IVec3],
-) -> f32 {
-    let (min, max) = player_aabb(position);
-    let min_block = min.floor().as_ivec3();
-    let max_block = (max - Vec3::splat(AABB_EPSILON)).floor().as_ivec3();
-    let mut score = 0.0;
-
-    for x in min_block.x..=max_block.x {
-        for y in min_block.y..=max_block.y {
-            for z in min_block.z..=max_block.z {
-                let block_pos = IVec3::new(x, y, z);
-                if !player_hits_block(min, max, block_pos, world, scene_registry, dynamic_targets) {
-                    continue;
-                }
-
-                let (block_min, block_max) = block_collision_aabb(block_pos, world, scene_registry);
-                let overlap = (max.min(block_max) - min.max(block_min)).max(Vec3::ZERO);
-                score += overlap.x * overlap.y * overlap.z;
-            }
+/// 二分找出抬阶或贴地时的临界高度。
+fn step_boundary(mut crossed: impl FnMut(f32) -> bool) -> (f32, f32) {
+    let (mut lo, mut hi) = (0., STEP_HEIGHT);
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        if crossed(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
         }
     }
-
-    for dynamic in dynamic_blocks {
-        let overlap = (max.min(dynamic.max) - min.max(dynamic.min)).max(Vec3::ZERO);
-        score += overlap.x * overlap.y * overlap.z;
-    }
-
-    score
-}
-
-fn is_supported(
-    position: Vec3,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-    dynamic_blocks: &[DynamicBlockCollision],
-    dynamic_targets: &[IVec3],
-) -> bool {
-    let (min, max) = player_aabb(position);
-    let probe_min = Vec3::new(min.x, min.y - 0.04, min.z);
-    let probe_max = Vec3::new(max.x, min.y, max.z);
-    let min_x = probe_min.x.floor() as i32;
-    let max_x = (probe_max.x - AABB_EPSILON).floor() as i32;
-    let min_z = probe_min.z.floor() as i32;
-    let max_z = (probe_max.z - AABB_EPSILON).floor() as i32;
-    let min_y = probe_min.y.floor() as i32;
-    let max_y = (probe_max.y - AABB_EPSILON).floor() as i32;
-
-    if max_y < 0 {
-        return false;
-    }
-
-    for x in min_x..=max_x {
-        for y in min_y.max(0)..=max_y {
-            for z in min_z..=max_z {
-                if player_hits_block(
-                    probe_min,
-                    probe_max,
-                    IVec3::new(x, y, z),
-                    world,
-                    scene_registry,
-                    dynamic_targets,
-                ) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    dynamic_blocks
-        .iter()
-        .any(|dynamic| aabb_intersects(probe_min, probe_max, dynamic.min, dynamic.max))
-}
-
-/// 碰撞体世界 AABB（网格用顶点外包；否则整格）
-fn block_collision_aabb(
-    block_pos: IVec3,
-    world: &WorldBlocks,
-    scene_registry: &SceneBlockRegistry,
-) -> (Vec3, Vec3) {
-    let full_min = block_pos.as_vec3();
-    let full_max = full_min + Vec3::ONE;
-    let Some(block) = world.blocks().get(&block_pos) else {
-        return (full_min, full_max);
-    };
-    let Some(tris) = scene_registry.collision_tris(block.kind) else {
-        return (full_min, full_max);
-    };
-    let center = grid_to_world(block_pos);
-    let rot = Quat::from_rotation_y(block.facing.yaw());
-    let mut bmin = Vec3::splat(f32::INFINITY);
-    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-    for tri in tris {
-        for v in tri {
-            let w = center + rot * *v;
-            bmin = bmin.min(w);
-            bmax = bmax.max(w);
-        }
-    }
-    (bmin, bmax)
-}
-
-/// 玩家 AABB 是否碰到局部 collision 网格（含朝向旋转）
-fn aabb_hits_collision_mesh(
-    player_min: Vec3,
-    player_max: Vec3,
-    block_pos: IVec3,
-    facing: crate::game::world::direction::Facing,
-    tris: &[[Vec3; 3]],
-) -> bool {
-    let center = grid_to_world(block_pos);
-    let rot = Quat::from_rotation_y(facing.yaw());
-    for tri in tris {
-        let a = center + rot * tri[0];
-        let b = center + rot * tri[1];
-        let c = center + rot * tri[2];
-        if aabb_intersects_triangle(player_min, player_max, a, b, c) {
-            return true;
-        }
-    }
-    false
-}
-
-/// AABB–三角形相交（分离轴）
-fn aabb_intersects_triangle(amin: Vec3, amax: Vec3, v0: Vec3, v1: Vec3, v2: Vec3) -> bool {
-    let tmin = v0.min(v1).min(v2);
-    let tmax = v0.max(v1).max(v2);
-    if !aabb_intersects(amin, amax, tmin, tmax) {
-        return false;
-    }
-
-    let center = (amin + amax) * 0.5;
-    let extents = (amax - amin) * 0.5;
-    let v0 = v0 - center;
-    let v1 = v1 - center;
-    let v2 = v2 - center;
-    let e0 = v1 - v0;
-    let e1 = v2 - v1;
-    let e2 = v0 - v2;
-
-    let axis_test = |axis: Vec3| -> bool {
-        if axis.length_squared() < 1e-12 {
-            return true;
-        }
-        let p0 = v0.dot(axis);
-        let p1 = v1.dot(axis);
-        let p2 = v2.dot(axis);
-        let r = extents.x * axis.x.abs() + extents.y * axis.y.abs() + extents.z * axis.z.abs();
-        let min_p = p0.min(p1).min(p2);
-        let max_p = p0.max(p1).max(p2);
-        max_p >= -r && min_p <= r
-    };
-
-    // 9 个边叉乘轴
-    for edge in [e0, e1, e2] {
-        if !axis_test(Vec3::new(0.0, -edge.z, edge.y)) {
-            return false;
-        }
-        if !axis_test(Vec3::new(edge.z, 0.0, -edge.x)) {
-            return false;
-        }
-        if !axis_test(Vec3::new(-edge.y, edge.x, 0.0)) {
-            return false;
-        }
-    }
-    // AABB 三轴
-    if !axis_test(Vec3::X) || !axis_test(Vec3::Y) || !axis_test(Vec3::Z) {
-        return false;
-    }
-    // 三角形法线
-    let normal = e0.cross(e1);
-    axis_test(normal)
-}
-
-fn player_aabb(position: Vec3) -> (Vec3, Vec3) {
-    let min = Vec3::new(
-        position.x - PLAYER_RADIUS,
-        position.y - PLAYER_HEIGHT,
-        position.z - PLAYER_RADIUS,
-    );
-    let max = Vec3::new(
-        position.x + PLAYER_RADIUS,
-        position.y - 0.05,
-        position.z + PLAYER_RADIUS,
-    );
-    (min, max)
-}
-
-fn aabb_intersects(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> bool {
-    a_min.x < b_max.x
-        && a_max.x > b_min.x
-        && a_min.y < b_max.y
-        && a_max.y > b_min.y
-        && a_min.z < b_max.z
-        && a_max.z > b_min.z
+    (lo, hi)
 }

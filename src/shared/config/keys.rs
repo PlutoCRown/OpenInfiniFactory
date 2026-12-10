@@ -1,27 +1,3 @@
-fn default_debug_structure_key() -> ConfigKey {
-    ConfigKey::KeyP
-}
-
-fn default_undo_chord() -> ConfigChord {
-    ConfigChord::default_undo()
-}
-
-fn default_redo_chord() -> ConfigChord {
-    ConfigChord::default_redo()
-}
-
-fn default_copy_chord() -> ConfigChord {
-    ConfigChord::default_copy()
-}
-
-fn default_paste_chord() -> ConfigChord {
-    ConfigChord::default_paste()
-}
-
-fn default_toggle_selection_tool_chord() -> ConfigChord {
-    ConfigChord::default_toggle_selection_tool()
-}
-
 /// 组合键：修饰键 + 主键（primary_modifier 在 macOS 为 Command，其它平台为 Control）
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConfigChord {
@@ -32,135 +8,102 @@ pub struct ConfigChord {
 }
 
 impl ConfigChord {
-    pub const fn default_undo() -> Self {
+    /// 记录主键触发时的平台修饰键状态。
+    fn capture(key: ConfigKey, keys: &ButtonInput<KeyCode>) -> Self {
         Self {
-            key: ConfigKey::KeyZ,
-            primary_modifier: true,
-            shift: false,
-            alt: false,
+            key,
+            primary_modifier: primary_modifier_pressed(keys),
+            shift: shift_modifier_pressed(keys),
+            alt: alt_modifier_pressed(keys),
         }
     }
 
-    pub const fn default_redo() -> Self {
-        Self {
-            key: ConfigKey::KeyZ,
-            primary_modifier: true,
-            shift: true,
-            alt: false,
-        }
-    }
-
-    pub const fn default_copy() -> Self {
-        Self {
-            key: ConfigKey::KeyC,
-            primary_modifier: true,
-            shift: false,
-            alt: false,
-        }
-    }
-
-    pub const fn default_paste() -> Self {
-        Self {
-            key: ConfigKey::KeyV,
-            primary_modifier: true,
-            shift: false,
-            alt: false,
-        }
-    }
-
-    pub const fn default_toggle_selection_tool() -> Self {
-        Self {
-            key: ConfigKey::KeyX,
-            primary_modifier: true,
-            shift: false,
-            alt: false,
-        }
-    }
-
+    /// 检查主键及所有修饰键是否同时匹配。
     pub fn just_triggered(self, keys: &ButtonInput<KeyCode>) -> bool {
-        keys.just_pressed(self.key.key_code())
-            && self.primary_modifier == primary_modifier_pressed(keys)
-            && self.shift == shift_modifier_pressed(keys)
-            && self.alt == alt_modifier_pressed(keys)
+        keys.just_pressed(self.key.key_code()) && self == Self::capture(self.key, keys)
     }
 }
 
-/// macOS 为 Command，其它平台为 Control（不用 ⌘ 符号，UI 字体可能缺字）
+/// 平台主修饰键的文案与左右键位。
+const PRIMARY_MODIFIER: (&str, [KeyCode; 2]) = if cfg!(target_os = "macos") {
+    ("Command", [KeyCode::SuperLeft, KeyCode::SuperRight])
+} else {
+    ("Ctrl", [KeyCode::ControlLeft, KeyCode::ControlRight])
+};
+
+/// 使用文本名称，避免界面字体缺少特殊符号。
 pub fn primary_modifier_label() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "Command"
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        "Ctrl"
-    }
+    PRIMARY_MODIFIER.0
 }
 
+/// 判断任意一侧的平台主修饰键是否按下。
 pub fn primary_modifier_pressed(keys: &ButtonInput<KeyCode>) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight)
-    }
+    keys.any_pressed(PRIMARY_MODIFIER.1)
 }
 
+/// 判断任意一侧的 Shift 是否按下。
 pub fn shift_modifier_pressed(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)
+    keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
 }
 
+/// 判断任意一侧的 Alt 是否按下。
 pub fn alt_modifier_pressed(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight)
+    keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect, Serialize, Deserialize)]
-pub enum ConfigSelectionMode {
-    #[default]
-    Point,
-    Line,
-    Plane,
-}
+/// 下拉选项由默认项、显示顺序和本地化标签共同定义。
+macro_rules! choices {
+    ($(#[$attr:meta])* $name:ident, $default:ident { $($choice:ident => $label:literal),+ $(,)? }) => {
+        /// 可持久化的设置档位。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Reflect, Serialize, Deserialize)]
+        $(#[$attr])*
+        pub enum $name { $($choice),+ }
 
-impl ConfigSelectionMode {
-    pub const ALL: [ConfigSelectionMode; 3] = [
-        ConfigSelectionMode::Point,
-        ConfigSelectionMode::Line,
-        ConfigSelectionMode::Plane,
-    ];
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Point => "selection_mode.point",
-            Self::Line => "selection_mode.line",
-            Self::Plane => "selection_mode.plane",
+        impl Default for $name {
+            /// 旧配置缺失时使用指定档位。
+            fn default() -> Self { Self::$default }
         }
+
+        impl $name {
+            /// 按设置页顺序列出档位。
+            pub const ALL: [Self; [$($label),+].len()] = [$(Self::$choice),+];
+
+            /// 返回本地化标签。
+            pub fn label_key(self) -> &'static str {
+                match self { $(Self::$choice => $label),+ }
+            }
+        }
+    };
+}
+
+choices! {
+    ConfigSelectionMode, Point {
+        Point => "selection_mode.point", Line => "selection_mode.line", Plane => "selection_mode.plane",
     }
 }
-
-/// 3D 游戏画面的独立刷新率；UI 仍按窗口刷新率绘制
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfigGameplayRenderRate {
-    FollowUi,
-    Fps120,
-    Fps90,
-    #[default]
-    Fps60,
-    Fps30,
+choices! {
+    #[serde(rename_all = "snake_case")]
+    ConfigGameplayRenderRate, Fps60 {
+        FollowUi => "settings.render_rate.follow_ui", Fps120 => "settings.render_rate.120",
+        Fps90 => "settings.render_rate.90", Fps60 => "settings.render_rate.60", Fps30 => "settings.render_rate.30",
+    }
+}
+choices! {
+    #[serde(rename_all = "snake_case")]
+    ConfigSsaoQuality, High {
+        Off => "settings.option_off", Low => "settings.ssao.low", Medium => "settings.ssao.medium",
+        High => "settings.ssao.high", Ultra => "settings.ssao.ultra",
+    }
+}
+choices! {
+    #[serde(rename_all = "snake_case")]
+    ConfigWindowMode, Windowed {
+        Windowed => "settings.window_mode.windowed", Borderless => "settings.window_mode.borderless",
+    }
 }
 
 impl ConfigGameplayRenderRate {
-    pub const ALL: [ConfigGameplayRenderRate; 5] = [
-        ConfigGameplayRenderRate::FollowUi,
-        ConfigGameplayRenderRate::Fps120,
-        ConfigGameplayRenderRate::Fps90,
-        ConfigGameplayRenderRate::Fps60,
-        ConfigGameplayRenderRate::Fps30,
-    ];
-
+    /// 游戏画面帧率独立于界面，跟随界面时没有固定帧率。
     pub fn fps(self) -> Option<f64> {
         match self {
             Self::FollowUi => None,
@@ -170,365 +113,227 @@ impl ConfigGameplayRenderRate {
             Self::Fps30 => Some(30.0),
         }
     }
+}
 
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::FollowUi => "settings.render_rate.follow_ui",
-            Self::Fps120 => "settings.render_rate.120",
-            Self::Fps90 => "settings.render_rate.90",
-            Self::Fps60 => "settings.render_rate.60",
-            Self::Fps30 => "settings.render_rate.30",
+/// 旧配置没有结构调试动作时使用初始按键。
+fn default_debug_structure_key() -> ConfigKey {
+    DEFAULT_KEY_BINDINGS.debug_structure
+}
+
+/// 同一张动作表定义配置字段、初始值、翻译键与配置读写。
+macro_rules! bindings {
+    (
+        actions { $($action:ident = $first:ident => $label:literal,)* }
+        simulation { $($sim:ident = $sim_code:ident => $sim_label:literal,)* }
+        controls { $($(#[$attr:meta])* $control:ident = $last:ident => $name:literal,)* }
+        mouse $buttons:tt
+        chords { $($chord:ident = $main:ident, $shift:literal => $clabel:literal,)* }
+    ) => {
+        // 存档中的枚举顺序与设置页分组顺序不同。
+        bindings!(@define
+            keys {
+                $($action = $first => $label,)*
+                $($sim = $sim_code => $sim_label,)*
+                $($(#[$attr])* $control = $last => $name,)*
+            }
+            mouse $buttons
+            chords { $($chord = $main, $shift => $clabel,)* }
+        );
+        impl ActionKeyName {
+            /// 通用动作在编辑键之后插入组合键，最后列出调试与移动。
+            pub const GENERAL: [Self; [$($label,)* $($clabel,)* $($name,)*].len()] =
+                [$(Self::$action,)* $(Self::$chord,)* $(Self::$control,)*];
+            /// 模拟动作使用单独的设置页分组。
+            pub const SIMULATION: [Self; [$($sim_label,)*].len()] = [$(Self::$sim,)*];
         }
-    }
-}
-
-/// 屏幕空间环境光遮蔽（SSAO）质量档
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfigSsaoQuality {
-    Off,
-    Low,
-    Medium,
-    #[default]
-    High,
-    Ultra,
-}
-
-impl ConfigSsaoQuality {
-    pub const ALL: [ConfigSsaoQuality; 5] = [
-        ConfigSsaoQuality::Off,
-        ConfigSsaoQuality::Low,
-        ConfigSsaoQuality::Medium,
-        ConfigSsaoQuality::High,
-        ConfigSsaoQuality::Ultra,
-    ];
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Off => "settings.option_off",
-            Self::Low => "settings.ssao.low",
-            Self::Medium => "settings.ssao.medium",
-            Self::High => "settings.ssao.high",
-            Self::Ultra => "settings.ssao.ultra",
+    };
+    (@define
+        keys { $($(#[$key_meta:meta])* $key:ident = $code:ident => $label:literal),* $(,)? }
+        mouse { $($mouse:ident = $button:ident => $mlabel:literal),* $(,)? }
+        chords { $($chord:ident = $main:ident, $shift:literal => $clabel:literal),* $(,)? }
+    ) => { paste::paste! {
+        /// 可重新绑定的键盘、鼠标与组合键。
+        #[derive(Clone, Serialize, Deserialize)]
+        pub struct KeyBindings {
+            $($(#[$key_meta])* pub [<$key:snake>]: ConfigKey,)*
+            $(pub [<$mouse:snake>]: ConfigInput,)*
+            $(#[serde(default = "ConfigChord::default_" [<$chord:snake>])]
+              pub [<$chord:snake>]: ConfigChord,)*
         }
-    }
-}
 
-/// 桌面窗口显示模式
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfigWindowMode {
-    #[default]
-    Windowed,
-    /// 无边框（占满当前显示器）
-    Borderless,
-}
+        /// 首次启动及补全旧配置所用的绑定。
+        pub const DEFAULT_KEY_BINDINGS: KeyBindings = KeyBindings {
+            $([<$key:snake>]: ConfigKey::$code,)*
+            $([<$mouse:snake>]: ConfigInput::$button,)*
+            $([<$chord:snake>]: ConfigChord::[<default_ $chord:snake>](),)*
+        };
 
-impl ConfigWindowMode {
-    pub const ALL: [ConfigWindowMode; 2] =
-        [ConfigWindowMode::Windowed, ConfigWindowMode::Borderless];
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Windowed => "settings.window_mode.windowed",
-            Self::Borderless => "settings.window_mode.borderless",
+        impl Default for KeyBindings {
+            /// 使用游戏内置键位。
+            fn default() -> Self { DEFAULT_KEY_BINDINGS }
         }
-    }
-}
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct KeyBindings {
-    pub pause: ConfigKey,
-    pub inventory: ConfigKey,
-    pub alternate: ConfigKey,
-    pub rotate_or_rollback: ConfigKey,
-    pub simulate: ConfigKey,
-    pub simulation_step: ConfigKey,
-    pub simulation_fast: ConfigKey,
-    pub simulation_rollback: ConfigKey,
-    pub debug: ConfigKey,
-    #[serde(default = "default_debug_structure_key")]
-    pub debug_structure: ConfigKey,
-    pub forward: ConfigKey,
-    pub backward: ConfigKey,
-    pub left: ConfigKey,
-    pub right: ConfigKey,
-    pub jump_or_fly_up: ConfigKey,
-    pub fly_down: ConfigKey,
-    pub place: ConfigInput,
-    pub delete: ConfigInput,
-    pub pick: ConfigInput,
-    #[serde(default = "default_undo_chord")]
-    pub undo: ConfigChord,
-    #[serde(default = "default_redo_chord")]
-    pub redo: ConfigChord,
-    #[serde(default = "default_copy_chord")]
-    pub copy: ConfigChord,
-    #[serde(default = "default_paste_chord")]
-    pub paste: ConfigChord,
-    #[serde(default = "default_toggle_selection_tool_chord")]
-    pub toggle_selection_tool: ConfigChord,
-}
+        /// 配置界面与游戏输入共用的动作标识。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        pub enum ActionKeyName { $($key,)* $($mouse,)* $($chord,)* }
 
-impl Default for KeyBindings {
-    fn default() -> Self {
-        DEFAULT_KEY_BINDINGS
-    }
-}
+        impl ActionKeyName {
+            /// 鼠标动作按默认绑定顺序排列。
+            pub const MOUSE: [Self; [$($mlabel),*].len()] = [$(Self::$mouse),*];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum ActionKeyName {
-    /// 暂停游戏
-    Pause,
-    /// 打开背包
-    Inventory,
-    /// 替换方块
-    Alternate,
-    RotateOrRollback,
-    /// 开始模拟
-    Simulate,
-    /// 单步模拟
-    SimulationStep,
-    /// 快速模拟
-    SimulationFast,
-    /// 回滚模拟
-    SimulationRollback,
-    /// 调试面板
-    Debug,
-    /// 调试结构
-    DebugStructure,
-    /// 向前移动
-    Forward,
-    /// 向后移动
-    Backward,
-    /// 向左移动
-    Left,
-    /// 向右移动
-    Right,
-    JumpOrFlyUp,
-    /// 向下飞行
-    FlyDown,
-    /// 放置方块
-    Place,
-    /// 删除方块
-    Delete,
-    /// 拾取方块
-    Pick,
-    /// 撤销编辑
-    Undo,
-    /// 重做编辑
-    Redo,
-    /// 复制（选区拖动中立即复制放置；编辑模式为复制系统方块配置）
-    Copy,
-    /// 粘贴系统方块配置
-    Paste,
-    /// 切换选区工具
-    ToggleSelectionTool,
-}
+            /// 判断动作是否需要同时记录修饰键。
+            pub fn is_chord(self) -> bool { matches!(self, $(Self::$chord)|*) }
 
-impl ActionKeyName {
-    pub const GENERAL: [ActionKeyName; 17] = [
-        ActionKeyName::Pause,
-        ActionKeyName::Inventory,
-        ActionKeyName::Alternate,
-        ActionKeyName::RotateOrRollback,
-        ActionKeyName::Undo,
-        ActionKeyName::Redo,
-        ActionKeyName::Copy,
-        ActionKeyName::Paste,
-        ActionKeyName::ToggleSelectionTool,
-        ActionKeyName::Debug,
-        ActionKeyName::DebugStructure,
-        ActionKeyName::Forward,
-        ActionKeyName::Backward,
-        ActionKeyName::Left,
-        ActionKeyName::Right,
-        ActionKeyName::JumpOrFlyUp,
-        ActionKeyName::FlyDown,
-    ];
-
-    pub const MOUSE: [ActionKeyName; 3] = [
-        ActionKeyName::Place,
-        ActionKeyName::Delete,
-        ActionKeyName::Pick,
-    ];
-
-    pub const SIMULATION: [ActionKeyName; 4] = [
-        ActionKeyName::Simulate,
-        ActionKeyName::SimulationStep,
-        ActionKeyName::SimulationFast,
-        ActionKeyName::SimulationRollback,
-    ];
-
-    pub fn is_chord(self) -> bool {
-        matches!(
-            self,
-            Self::Undo | Self::Redo | Self::Copy | Self::Paste | Self::ToggleSelectionTool
-        )
-    }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            ActionKeyName::Pause => "action.pause",
-            ActionKeyName::Inventory => "action.inventory",
-            ActionKeyName::Alternate => "action.alternate",
-            ActionKeyName::RotateOrRollback => "action.rotate",
-            ActionKeyName::Undo => "action.undo",
-            ActionKeyName::Redo => "action.redo",
-            ActionKeyName::Copy => "action.copy",
-            ActionKeyName::Paste => "action.paste",
-            ActionKeyName::ToggleSelectionTool => "action.toggle_selection_tool",
-            ActionKeyName::Simulate => "action.simulation_start",
-            ActionKeyName::SimulationStep => "action.simulation_step",
-            ActionKeyName::SimulationFast => "action.simulation_fast",
-            ActionKeyName::SimulationRollback => "action.simulation_rollback",
-            ActionKeyName::Debug => "action.debug",
-            ActionKeyName::DebugStructure => "action.debug_structure",
-            ActionKeyName::Forward => "action.forward",
-            ActionKeyName::Backward => "action.backward",
-            ActionKeyName::Left => "action.left",
-            ActionKeyName::Right => "action.right",
-            ActionKeyName::JumpOrFlyUp => "action.jump_or_fly_up",
-            ActionKeyName::FlyDown => "action.fly_down",
-            ActionKeyName::Place => "action.place",
-            ActionKeyName::Delete => "action.delete",
-            ActionKeyName::Pick => "action.pick",
+            /// 返回设置页动作名称的翻译键。
+            pub fn label_key(self) -> &'static str {
+                match self {
+                    $(Self::$key => concat!("action.", $label),)*
+                    $(Self::$mouse => concat!("action.", $mlabel),)*
+                    $(Self::$chord => concat!("action.", $clabel),)*
+                }
+            }
         }
+
+        impl ConfigChord {
+            $(/// 使用平台主修饰键创建默认快捷键。
+            pub const fn [<default_ $chord:snake>]() -> Self {
+                Self { key: ConfigKey::$main, primary_modifier: true, shift: $shift, alt: false }
+            })*
+        }
+
+        impl GameConfig {
+            /// 读取完整快捷键，普通动作沿用撤销键兜底。
+            pub fn chord(&self, action: ActionKeyName) -> ConfigChord {
+                match action {
+                    $(ActionKeyName::$chord => self.key_bindings.[<$chord:snake>],)*
+                    _ => ConfigChord::default_undo(),
+                }
+            }
+
+            /// 仅修改组合键动作。
+            pub fn set_chord(&mut self, action: ActionKeyName, chord: ConfigChord) {
+                match action {
+                    $(ActionKeyName::$chord => self.key_bindings.[<$chord:snake>] = chord,)*
+                    _ => {}
+                }
+            }
+
+            /// 读取动作的主键或鼠标按钮。
+            pub fn input(&self, action: ActionKeyName) -> ConfigInput {
+                match action {
+                    $(ActionKeyName::$key => ConfigInput::Key(self.key_bindings.[<$key:snake>]),)*
+                    $(ActionKeyName::$mouse => self.key_bindings.[<$mouse:snake>],)*
+                    $(ActionKeyName::$chord => ConfigInput::Key(self.chord(action).key),)*
+                }
+            }
+
+            /// 拒绝不匹配的输入设备，组合键单独写入。
+            pub fn set_input(&mut self, action: ActionKeyName, input: ConfigInput) -> bool {
+                match (action, input) {
+                    $((ActionKeyName::$mouse, _) => self.key_bindings.[<$mouse:snake>] = input,)*
+                    $((ActionKeyName::$key, ConfigInput::Key(key)) => self.key_bindings.[<$key:snake>] = key,)*
+                    _ => return false,
+                }
+                true
+            }
+        }
+    }};
+}
+
+bindings! {
+    actions {
+        Pause = Escape => "pause",
+        Inventory = KeyE => "inventory",
+        Alternate = KeyC => "alternate",
+        RotateOrRollback = KeyR => "rotate",
+    }
+    simulation {
+        Simulate = KeyF => "simulation_start",
+        SimulationStep = KeyC => "simulation_step",
+        SimulationFast = KeyF => "simulation_fast",
+        SimulationRollback = KeyR => "simulation_rollback",
+    }
+    controls {
+        Debug = Slash => "debug",
+        #[serde(default = "default_debug_structure_key")] DebugStructure = KeyP => "debug_structure",
+        Forward = KeyW => "forward",
+        Backward = KeyS => "backward",
+        Left = KeyA => "left",
+        Right = KeyD => "right",
+        JumpOrFlyUp = Space => "jump_or_fly_up",
+        FlyDown = ShiftLeft => "fly_down",
+    }
+    mouse {
+        Place = MouseLeft => "place",
+        Delete = MouseRight => "delete",
+        Pick = MouseMiddle => "pick",
+    }
+    chords {
+        Undo = KeyZ, false => "undo",
+        Redo = KeyZ, true => "redo",
+        Copy = KeyC, false => "copy",
+        Paste = KeyV, false => "paste",
+        ToggleSelectionTool = KeyX, false => "toggle_selection_tool",
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum ConfigInput {
-    Key(ConfigKey),
-    MouseLeft,
-    MouseRight,
-    MouseMiddle,
+/// 可用按钮独立于各动作的初始绑定，避免更改默认值影响持久化编号。
+macro_rules! mouse_buttons {
+    ($($button:ident),+) => { paste::paste! {
+        /// 普通动作可绑定的输入类型，鼠标编号与捕获顺序相同。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        pub enum ConfigInput { Key(ConfigKey), $([<Mouse $button>],)* }
+
+        impl ConfigInput {
+            /// 捕获鼠标输入时同时提供引擎按键与存档编号。
+            const BUTTONS: &[(MouseButton, Self)] = &[$((MouseButton::$button, Self::[<Mouse $button>])),*];
+
+            /// 仅键盘绑定具有键码。
+            pub fn key_code(self) -> Option<KeyCode> {
+                match self { Self::Key(key) => Some(key.key_code()), _ => None }
+            }
+
+            /// 将持久化鼠标编号还原为引擎按键。
+            pub fn mouse_button(self) -> Option<MouseButton> {
+                match self { $(Self::[<Mouse $button>] => Some(MouseButton::$button),)* Self::Key(_) => None }
+            }
+
+            /// 返回按键和鼠标按钮的显示名。
+            pub fn name(self) -> &'static str {
+                match self {
+                    Self::Key(key) => key.name(),
+                    $(Self::[<Mouse $button>] => concat!("Mouse ", stringify!($button)),)*
+                }
+            }
+        }
+    }};
+}
+mouse_buttons!(Left, Right, Middle);
+
+/// 按捕获优先级声明可用按键及其显示名。
+macro_rules! config_keys {
+    ($($key:ident => $name:literal),* $(,)?) => {
+        /// 可持久化的键盘按键。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        pub enum ConfigKey { $($key),* }
+        /// 同帧按下多个键时按此顺序捕获。
+        const CONFIG_KEYS: &[ConfigKey] = &[$(ConfigKey::$key),*];
+
+        impl ConfigKey {
+            /// 转换为引擎按键。
+            pub fn key_code(self) -> KeyCode { match self { $(Self::$key => KeyCode::$key),* } }
+            /// 判断是否仅用于修饰组合键。
+            pub fn is_modifier(self) -> bool { matches!(self, Self::ShiftLeft | Self::ShiftRight) }
+            /// 返回键位按钮文案。
+            pub fn name(self) -> &'static str { match self { $(Self::$key => $name),* } }
+        }
+    };
 }
 
-impl ConfigInput {
-    pub fn key_code(self) -> Option<KeyCode> {
-        match self {
-            Self::Key(key) => Some(key.key_code()),
-            Self::MouseLeft | Self::MouseRight | Self::MouseMiddle => None,
-        }
-    }
-
-    pub fn mouse_button(self) -> Option<MouseButton> {
-        match self {
-            Self::MouseLeft => Some(MouseButton::Left),
-            Self::MouseRight => Some(MouseButton::Right),
-            Self::MouseMiddle => Some(MouseButton::Middle),
-            Self::Key(_) => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Key(key) => key.name(),
-            Self::MouseLeft => "Mouse Left",
-            Self::MouseRight => "Mouse Right",
-            Self::MouseMiddle => "Mouse Middle",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum ConfigKey {
-    Escape,
-    Space,
-    ShiftLeft,
-    ShiftRight,
-    Slash,
-    KeyA,
-    KeyC,
-    KeyD,
-    KeyE,
-    KeyF,
-    KeyI,
-    KeyP,
-    KeyR,
-    KeyS,
-    KeyV,
-    KeyW,
-    KeyX,
-    KeyZ,
-    Digit1,
-    Digit2,
-    Digit3,
-    Digit4,
-    Digit5,
-    Digit6,
-    Digit7,
-    Digit8,
-    Digit9,
-}
-
-impl ConfigKey {
-    pub fn key_code(self) -> KeyCode {
-        match self {
-            ConfigKey::Escape => KeyCode::Escape,
-            ConfigKey::Space => KeyCode::Space,
-            ConfigKey::ShiftLeft => KeyCode::ShiftLeft,
-            ConfigKey::ShiftRight => KeyCode::ShiftRight,
-            ConfigKey::Slash => KeyCode::Slash,
-            ConfigKey::KeyA => KeyCode::KeyA,
-            ConfigKey::KeyC => KeyCode::KeyC,
-            ConfigKey::KeyD => KeyCode::KeyD,
-            ConfigKey::KeyE => KeyCode::KeyE,
-            ConfigKey::KeyF => KeyCode::KeyF,
-            ConfigKey::KeyI => KeyCode::KeyI,
-            ConfigKey::KeyP => KeyCode::KeyP,
-            ConfigKey::KeyR => KeyCode::KeyR,
-            ConfigKey::KeyS => KeyCode::KeyS,
-            ConfigKey::KeyV => KeyCode::KeyV,
-            ConfigKey::KeyW => KeyCode::KeyW,
-            ConfigKey::KeyX => KeyCode::KeyX,
-            ConfigKey::KeyZ => KeyCode::KeyZ,
-            ConfigKey::Digit1 => KeyCode::Digit1,
-            ConfigKey::Digit2 => KeyCode::Digit2,
-            ConfigKey::Digit3 => KeyCode::Digit3,
-            ConfigKey::Digit4 => KeyCode::Digit4,
-            ConfigKey::Digit5 => KeyCode::Digit5,
-            ConfigKey::Digit6 => KeyCode::Digit6,
-            ConfigKey::Digit7 => KeyCode::Digit7,
-            ConfigKey::Digit8 => KeyCode::Digit8,
-            ConfigKey::Digit9 => KeyCode::Digit9,
-        }
-    }
-
-    pub fn is_modifier(self) -> bool {
-        matches!(self, Self::ShiftLeft | Self::ShiftRight)
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ConfigKey::Escape => "Esc",
-            ConfigKey::Space => "Space",
-            ConfigKey::ShiftLeft => "Left Shift",
-            ConfigKey::ShiftRight => "Right Shift",
-            ConfigKey::Slash => "/",
-            ConfigKey::KeyA => "A",
-            ConfigKey::KeyC => "C",
-            ConfigKey::KeyD => "D",
-            ConfigKey::KeyE => "E",
-            ConfigKey::KeyF => "F",
-            ConfigKey::KeyI => "I",
-            ConfigKey::KeyP => "P",
-            ConfigKey::KeyR => "R",
-            ConfigKey::KeyS => "S",
-            ConfigKey::KeyV => "V",
-            ConfigKey::KeyW => "W",
-            ConfigKey::KeyX => "X",
-            ConfigKey::KeyZ => "Z",
-            ConfigKey::Digit1 => "1",
-            ConfigKey::Digit2 => "2",
-            ConfigKey::Digit3 => "3",
-            ConfigKey::Digit4 => "4",
-            ConfigKey::Digit5 => "5",
-            ConfigKey::Digit6 => "6",
-            ConfigKey::Digit7 => "7",
-            ConfigKey::Digit8 => "8",
-            ConfigKey::Digit9 => "9",
-        }
-    }
+config_keys! {
+    Escape => "Esc", Space => "Space", ShiftLeft => "Left Shift", ShiftRight => "Right Shift", Slash => "/",
+    KeyA => "A", KeyC => "C", KeyD => "D", KeyE => "E", KeyF => "F", KeyI => "I",
+    KeyP => "P", KeyR => "R", KeyS => "S", KeyV => "V", KeyW => "W", KeyX => "X", KeyZ => "Z",
+    Digit1 => "1", Digit2 => "2", Digit3 => "3", Digit4 => "4", Digit5 => "5",
+    Digit6 => "6", Digit7 => "7", Digit8 => "8", Digit9 => "9",
 }

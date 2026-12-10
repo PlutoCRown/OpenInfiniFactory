@@ -1,231 +1,230 @@
+use super::protocol::{BlockQuery, BlocksQuery};
 use bevy::prelude::*;
+use oif_sim::simulation::structure_state::{Structure, StructureId, StructureState};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::game::blocks::BlockKind;
 use crate::game::simulation::stats::SimulationStepStats;
 use crate::game::state::{
-    BuilderMode, GameMode, PlacementState, SimulationState, SolutionState, WorldEntryMode,
+    BuilderMode, PlacementState, SimulationState, SolutionState, WorldEntryMode,
 };
 use crate::game::systems::perf::{PerfScope, PerfStats};
-use crate::game::ui::UiNavigation;
 use crate::game::world::direction::Facing;
 use crate::game::world::grid::{TargetHit, WorldBlocks};
 use crate::shared::save::{SaveKind, SaveState};
 use oif_sim::SimulationControl;
-use oif_sim::blocks::{
-    MaterialBlockId, PaintMaterialId, StampMaterialId, material_catalog, paint_catalog,
-    scene_catalog, stamp_catalog,
-};
-use oif_sim::world::grid::{
-    BlockSettings, ConverterMode, GeneratorMode, GoalSettings, SignDisplay,
-};
+use oif_sim::blocks::BlockData;
+use oif_sim::world::grid::{BlockSettings, ConverterMode, GeneratorMode, SignDisplay};
+use std::cell::OnceCell;
 
-pub fn block_json(world: &oif_sim::WorldBlocks, pos: IVec3) -> Value {
+/// 坐标在调试协议里始终使用对象，避免引擎向量被序列化为数组。
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Position<T> {
+    x: T,
+    y: T,
+    z: T,
+}
+
+/// 从向量分量生成协议坐标。
+pub(super) fn position<T>([x, y, z]: [T; 3]) -> Position<T> {
+    Position { x, y, z }
+}
+
+/// 网格坐标使用整数。
+fn cell(p: IVec3) -> Position<i32> {
+    position(p.to_array())
+}
+
+/// 将批量网格坐标直接转换为协议列表。
+pub(super) fn cells<'a>(items: impl IntoIterator<Item = &'a IVec3>) -> Vec<Position<i32>> {
+    items.into_iter().copied().map(cell).collect()
+}
+
+/// 查询重叠层时优先返回实体方块。
+fn block_at(world: &WorldBlocks, pos: IVec3) -> Option<&BlockData> {
+    world
+        .blocks()
+        .get(&pos)
+        .or_else(|| world.system_blocks().get(&pos))
+}
+
+/// 序列化已校验的调试视图。
+fn view(data: impl Serialize) -> Value {
+    serde_json::to_value(data).expect("debug views contain JSON-compatible fields")
+}
+
+/// 结构摘要在单块和结构详情中按同样格式返回。
+#[derive(Serialize)]
+struct Summary {
+    id: u64,
+    kind: String,
+    anchored: bool,
+    size: usize,
+}
+
+/// 从实时结构提取只读摘要。
+fn summary(s: &Structure) -> Summary {
+    Summary {
+        id: s.id.0,
+        kind: format!("{:?}", s.kind),
+        anchored: s.is_anchored(),
+        size: s.positions.len(),
+    }
+}
+
+/// 坐标和重叠方块共用的身份信息。
+#[derive(Serialize)]
+struct BlockInfo {
+    kind: Option<String>,
+    id: Option<u64>,
+    facing: Option<Facing>,
+}
+
+/// 被推杆头占据的虚拟坐标可能没有真实方块，仍保留空字段。
+fn info(block: Option<&BlockData>) -> BlockInfo {
+    BlockInfo {
+        kind: block.map(|b| format!("{:?}", b.kind)),
+        id: block.map(|b| b.id.0),
+        facing: block.map(|b| b.facing),
+    }
+}
+
+/// 按指定层读取单个方块。
+pub fn block_json(world: &WorldBlocks, pos: IVec3) -> Value {
     block_json_with_structure(world, None, pos)
 }
 
-/// 方块调试信息；可选附带结构摘要
+/// 查询方块详情，附着物只从实体层反查，系统块可与实体重叠。
 pub fn block_json_with_structure(
-    world: &oif_sim::WorldBlocks,
-    structures: Option<&oif_sim::simulation::structure_state::StructureState>,
+    world: &WorldBlocks,
+    structures: Option<&StructureState>,
     pos: IVec3,
 ) -> Value {
-    let material_block = world.blocks().get(&pos).copied();
-    let system_block = world.system_blocks().get(&pos).copied();
+    block_detail(world, structures, pos, &Catalogs::default())
+}
 
-    let Some(block) = material_block.or(system_block) else {
+/// 批量查询共享本次请求的资源目录，单块读取也走同一条路径。
+fn block_detail(
+    world: &WorldBlocks,
+    structures: Option<&StructureState>,
+    pos: IVec3,
+    names: &Catalogs,
+) -> Value {
+    let solid = world.blocks().get(&pos);
+    let system = world.system_blocks().get(&pos);
+    let Some(block) = solid.or(system) else {
         return Value::Null;
     };
-
-    let layer = if material_block.is_some() {
-        block_layer(block.kind)
-    } else {
-        "system"
-    };
     let id = block.id;
-
-    let paints: Vec<Value> = world
+    let locate = |id| {
+        world
+            .blocks()
+            .iter()
+            .find(|(_, b)| b.id == id)
+            .map(|(p, _)| cell(*p))
+    };
+    let paints: Vec<_> = world
         .material_paints()
         .iter()
         .filter(|(face, _)| face.block == id)
-        .map(|(face, paint)| {
-            json!({
-                "normal": pos_json(face.normal),
-                "paint": paint_string_id(*paint),
-            })
-        })
+        .map(|(face, paint)| json!({ "normal": cell(face.normal), "paint": names.paint(*paint) }))
         .collect();
-
-    let attached_stamps: Vec<Value> = world
+    let attached_stamps: Vec<_> = world
         .material_stamps()
         .iter()
         .filter(|(face, _)| face.block == id)
         .map(|(face, stamp)| {
             json!({
-                "pos": pos_json(pos + face.normal),
-                "stamp": stamp_string_id(*stamp),
-                "parent_face_normal": pos_json(face.normal),
+                "pos": cell(pos + face.normal), "stamp": names.stamp(*stamp),
+                "parent_face_normal": cell(face.normal),
             })
         })
         .collect();
-
     let attachment = world.factory_attachments().get(&id).map(|att| {
-        let parent_pos = world
-            .blocks()
-            .iter()
-            .find(|(_, b)| b.id == att.parent)
-            .map(|(p, _)| pos_json(*p));
         json!({
-            "parent_id": att.parent.0,
-            "parent_pos": parent_pos,
-            "parent_face_normal": pos_json(att.parent_face_normal),
+            "parent_id": att.parent.0, "parent_pos": locate(att.parent),
+            "parent_face_normal": cell(att.parent_face_normal),
         })
     });
-
-    let welds: Vec<Value> = world
+    let welds: Vec<_> = world
         .material_welds()
         .iter()
-        .filter_map(|weld| {
-            let other = weld.other(id)?;
-            let other_pos = world
-                .blocks()
-                .iter()
-                .find(|(_, b)| b.id == other)
-                .map(|(p, _)| pos_json(*p));
-            Some(json!({
-                "other_id": other.0,
-                "other_pos": other_pos,
-            }))
-        })
+        .filter_map(|weld| weld.other(id))
+        .map(|other| json!({ "other_id": other.0, "other_pos": locate(other) }))
         .collect();
-
-    let wire_panels: Vec<Value> = world
+    let wire_panels: Vec<_> = world
         .wire_face_panels()
         .iter()
         .filter(|face| face.block == id)
-        .map(|face| json!({ "normal": pos_json(face.normal) }))
+        .map(|face| json!({ "normal": cell(face.normal) }))
         .collect();
-
-    let settings = world
-        .block_settings()
-        .get(&pos)
-        .map(block_settings_json)
-        .unwrap_or(Value::Null);
-
-    let acceptor_id = world.acceptor_id_at(pos).map(|id| id.0);
-    let acceptor_count = acceptor_id.and_then(|aid| {
-        structures.and_then(|state| {
-            state
-                .acceptor_structures()
+    let acceptor_id = world.acceptor_id_at(pos);
+    let count = structures
+        .and_then(|s| {
+            s.acceptor_structures()
                 .iter()
-                .find(|a| a.id.0 == aid)
-                .map(|a| a.count)
+                .find(|a| Some(a.id) == acceptor_id)
         })
-    });
-
-    let structure_summary = structures.and_then(|state| {
-        let id = state.id_at(pos)?;
-        let structure = state.get(id)?;
-        Some(json!({
-            "id": id.0,
-            "kind": format!("{:?}", structure.kind),
-            "anchored": structure.is_anchored(),
-            "size": structure.positions.len(),
-        }))
-    });
-
+        .map(|a| a.count);
+    let structure = structures.and_then(|s| s.get(s.id_at(pos)?)).map(summary);
     json!({
-        "layer": layer,
-        "kind": format!("{:?}", block.kind),
-        "kind_detail": kind_detail(block.kind),
-        "facing": format!("{:?}", block.facing),
-        "yaw": block.facing.yaw(),
-        "id": id.0,
+        "layer": if solid.is_some() { block_layer(block.kind) } else { "system" },
+        "kind": format!("{:?}", block.kind), "kind_detail": names.kind_detail(block.kind),
+        "facing": block.facing, "yaw": block.facing.yaw(), "id": id.0,
         "directional": block.kind.is_directional(),
-        "paints": paints,
-        "attached_stamps": attached_stamps,
-        "attachment": attachment,
-        "welds": welds,
-        "wire_panels": wire_panels,
-        "settings": settings,
-        "acceptor_id": acceptor_id,
-        "acceptor_count": acceptor_count,
-        "structure": structure_summary,
-        "system_overlap": material_block.is_some().then(|| system_block.map(|sys| json!({
-            "kind": format!("{:?}", sys.kind),
-            "facing": format!("{:?}", sys.facing),
-            "id": sys.id.0,
-        }))).flatten(),
+        "paints": paints, "attached_stamps": attached_stamps, "attachment": attachment,
+        "welds": welds, "wire_panels": wire_panels,
+        "settings": world.block_settings().get(&pos).map(|s| settings_view(names, s)),
+        "acceptor_id": acceptor_id.map(|a| a.0), "acceptor_count": count,
+        "structure": structure, "system_overlap": solid.and(system).map(|sys| info(Some(sys))),
     })
 }
 
-/// 结构完整调试信息（成员方块 + 可移动性）
+/// 结构成员的坐标和可缺省的方块标识。
+#[derive(Serialize)]
+struct Member {
+    pos: Position<i32>,
+    #[serde(flatten)]
+    block: BlockInfo,
+}
+
+/// 直接按整数坐标排序，序列化时再展开摘要和成员。
 pub fn structure_json(
-    world: &oif_sim::WorldBlocks,
-    structures: &oif_sim::simulation::structure_state::StructureState,
-    id: oif_sim::simulation::structure_state::StructureId,
+    world: &WorldBlocks,
+    structures: &StructureState,
+    id: StructureId,
 ) -> Option<Value> {
-    let structure = structures.get(id)?;
-    let mut blocks: Vec<Value> = structure
+    let s = structures.get(id)?;
+    let mut blocks: Vec<_> = s
         .positions
         .iter()
-        .map(|pos| {
-            let block = world
-                .blocks()
-                .get(pos)
-                .or_else(|| world.system_blocks().get(pos));
-            json!({
-                "pos": pos_json(*pos),
-                "kind": block.map(|b| format!("{:?}", b.kind)),
-                "id": block.map(|b| b.id.0),
-                "facing": block.map(|b| format!("{:?}", b.facing)),
-            })
+        .map(|p| Member {
+            pos: cell(*p),
+            block: info(block_at(world, *p)),
         })
         .collect();
-    blocks.sort_by_key(|value| {
-        let pos = value.get("pos").cloned().unwrap_or(Value::Null);
-        (
-            pos.get("x").and_then(|v| v.as_i64()).unwrap_or(0),
-            pos.get("y").and_then(|v| v.as_i64()).unwrap_or(0),
-            pos.get("z").and_then(|v| v.as_i64()).unwrap_or(0),
-        )
-    });
-    Some(json!({
-        "id": id.0,
-        "kind": format!("{:?}", structure.kind),
-        "anchored": structure.is_anchored(),
-        "size": structure.positions.len(),
-        "blocks": blocks,
-        "head_of": structure
-            .head_of
+    blocks.sort_by_key(|b| b.pos);
+    let mut data = view(summary(s));
+    data["blocks"] = view(blocks);
+    data["head_of"] = view(
+        s.head_of
             .iter()
             .map(|(body, head)| json!({ "body": body.0, "head": head }))
             .collect::<Vec<_>>(),
-        "deform_groups": structure
-            .deform_groups
-            .iter()
-            .map(|group| {
-                json!({
-                    "actions": group
-                        .actions
-                        .iter()
-                        .map(|(id, forward)| json!({ "body": id.0, "forward": forward }))
-                        .collect::<Vec<_>>(),
-                    "nodes": group.nodes.as_ref(),
-                })
-            })
-            .collect::<Vec<_>>(),
-    }))
+    );
+    data["deform_groups"] = view(s.deform_groups.iter().map(|group| json!({
+        "actions": group.actions.iter().map(|(id, forward)| json!({ "body": id.0, "forward": forward })).collect::<Vec<_>>(),
+        "nodes": group.nodes.as_ref(),
+    })).collect::<Vec<_>>());
+    Some(data)
 }
 
 /// 按坐标 / 方块 ID / 结构 ID 解析结构查询
 pub fn resolve_structure_query(
-    world: &oif_sim::WorldBlocks,
-    structures: &mut oif_sim::simulation::structure_state::StructureState,
-    x: Option<i32>,
-    y: Option<i32>,
-    z: Option<i32>,
-    block_id: Option<u64>,
+    world: &WorldBlocks,
+    structures: &mut StructureState,
+    query: BlockQuery,
     structure_id: Option<u64>,
 ) -> Result<Value, String> {
     if structures.is_empty() && !world.blocks().is_empty() {
@@ -233,22 +232,16 @@ pub fn resolve_structure_query(
     }
 
     let id = if let Some(structure_id) = structure_id {
-        oif_sim::simulation::structure_state::StructureId(structure_id)
-    } else if let Some(block_id) = block_id {
-        let pos = world
-            .blocks()
-            .iter()
-            .chain(world.system_blocks().iter())
-            .find(|(_, block)| block.id.0 == block_id)
-            .map(|(pos, _)| *pos)
-            .ok_or_else(|| format!("no block with id={block_id}"))?;
+        StructureId(structure_id)
+    } else if let Some(block_id) = query.id {
+        let pos = query.resolve(world)?;
         structures.id_at(pos).ok_or_else(|| {
             format!(
                 "block id={block_id} at ({}, {}, {}) has no structure",
                 pos.x, pos.y, pos.z
             )
         })?
-    } else if let (Some(x), Some(y), Some(z)) = (x, y, z) {
+    } else if let [Some(x), Some(y), Some(z)] = query.coords {
         let pos = IVec3::new(x, y, z);
         structures
             .id_at(pos)
@@ -260,92 +253,58 @@ pub fn resolve_structure_query(
     structure_json(world, structures, id).ok_or_else(|| format!("structure id={} not found", id.0))
 }
 
-/// 按方块 ID 查找坐标
-pub fn find_block_pos(world: &oif_sim::WorldBlocks, block_id: u64) -> Option<IVec3> {
-    world
-        .blocks()
-        .iter()
-        .chain(world.system_blocks().iter())
-        .find(|(_, block)| block.id.0 == block_id)
-        .map(|(pos, _)| *pos)
-}
-
-/// 解析坐标或方块 ID 为格子位置
-pub fn resolve_pos_query(
-    world: &oif_sim::WorldBlocks,
-    x: Option<i32>,
-    y: Option<i32>,
-    z: Option<i32>,
-    block_id: Option<u64>,
-) -> Result<IVec3, String> {
-    if let Some(block_id) = block_id {
-        return find_block_pos(world, block_id)
-            .ok_or_else(|| format!("no block with id={block_id}"));
-    }
-    if let (Some(x), Some(y), Some(z)) = (x, y, z) {
-        return Ok(IVec3::new(x, y, z));
-    }
-    Err("requires ?x=&y=&z= or ?id=".into())
-}
-
-/// 按方块种类、范围或距离查询世界中的方块实例
-pub fn blocks_json(
-    world: &WorldBlocks,
-    structures: &oif_sim::simulation::structure_state::StructureState,
-    query: super::protocol::BlocksQuery,
-) -> String {
-    match filtered_blocks(world, structures, query) {
-        Ok(blocks) => super::protocol::json_ok(blocks),
-        Err(error) => super::protocol::json_error(&error),
+impl BlockQuery {
+    /// 方块编号优先，跨实体层与系统层查找。
+    pub(super) fn resolve(&self, world: &WorldBlocks) -> Result<IVec3, String> {
+        if let Some(id) = self.id {
+            return world
+                .blocks()
+                .iter()
+                .chain(world.system_blocks())
+                .find_map(|(pos, block)| (block.id.0 == id).then_some(*pos))
+                .ok_or_else(|| format!("no block with id={id}"));
+        }
+        match self.coords {
+            [Some(x), Some(y), Some(z)] => Ok(IVec3::new(x, y, z)),
+            _ => Err("requires ?x=&y=&z= or ?id=".into()),
+        }
     }
 }
 
 /// 校验方块种类和范围，并生成符合条件的实例列表。
-fn filtered_blocks(
+pub(super) fn filtered_blocks(
     world: &WorldBlocks,
-    structures: &oif_sim::simulation::structure_state::StructureState,
-    query: super::protocol::BlocksQuery,
+    structures: &StructureState,
+    query: BlocksQuery,
 ) -> Result<Value, String> {
-    let super::protocol::BlocksQuery {
-        kind,
-        x,
-        y,
-        z,
-        x1,
-        y1,
-        z1,
-        radius,
-        limit,
-    } = query;
-    let kind = kind
-        .map(|name| {
-            super::world_ops::parse_block_kind_exact(&name)
-                .ok_or_else(|| format!("unknown block kind `{name}`"))
-        })
+    let kind = query
+        .kind
+        .as_deref()
+        .map(super::world_ops::required_kind)
         .transpose()?;
-    let structures = Some(structures);
-    let center = match (x, y, z) {
-        (Some(x), Some(y), Some(z)) => Some(IVec3::new(x, y, z)),
-        (None, None, None) => None,
+    let radius = query.radius;
+    let center = match query.start {
+        [Some(x), Some(y), Some(z)] => Some(IVec3::new(x, y, z)),
+        [None, None, None] => None,
         _ => return Err("blocks query requires x, y and z together".into()),
     };
-    let range = match (center, x1, y1, z1) {
-        (Some(start), Some(x1), Some(y1), Some(z1)) => {
+    let range = match (center, query.end) {
+        (Some(start), [Some(x1), Some(y1), Some(z1)]) => {
             let end = IVec3::new(x1, y1, z1);
             Some((start.min(end), start.max(end)))
         }
-        (Some(_), None, None, None) | (None, None, None, None) => None,
+        (_, [None, None, None]) => None,
         _ => return Err("blocks range requires x1, y1 and z1 together with x, y and z".into()),
     };
     let radius_squared = match radius {
         Some(value) if value < 0 => return Err("blocks radius cannot be negative".into()),
-        Some(value) => Some(i64::from(value) * i64::from(value)),
+        Some(value) => Some(i128::from(value).pow(2)),
         None => None,
     };
     if radius_squared.is_some() && center.is_none() {
         return Err("blocks radius requires x, y and z".into());
     }
-    let limit = limit.clamp(1, 1000);
+    let limit = query.limit.clamp(1, 1000);
 
     let mut matches = world
         .blocks()
@@ -355,51 +314,37 @@ fn filtered_blocks(
             if kind.is_some_and(|wanted| wanted != block.kind) {
                 return None;
             }
-            if let Some((min, max)) = range
-                && ((*pos).x < min.x
-                    || (*pos).y < min.y
-                    || (*pos).z < min.z
-                    || (*pos).x > max.x
-                    || (*pos).y > max.y
-                    || (*pos).z > max.z)
-            {
+            if range.is_some_and(|(min, max)| pos.cmplt(min).any() || pos.cmpgt(max).any()) {
                 return None;
             }
             let distance_squared = center.map(|origin| {
-                let delta = *pos - origin;
-                i64::from(delta.x) * i64::from(delta.x)
-                    + i64::from(delta.y) * i64::from(delta.y)
-                    + i64::from(delta.z) * i64::from(delta.z)
+                pos.to_array()
+                    .into_iter()
+                    .zip(origin.to_array())
+                    .map(|(a, b)| (i128::from(a) - i128::from(b)).pow(2))
+                    .sum::<i128>()
             });
-            if radius_squared.is_some_and(|max_distance| {
-                distance_squared.map_or(true, |distance| distance > max_distance)
-            }) {
+            if radius_squared
+                .zip(distance_squared)
+                .is_some_and(|(max, d)| d > max)
+            {
                 return None;
             }
             Some((*pos, distance_squared, block.id.0))
         })
         .collect::<Vec<_>>();
 
-    matches.sort_by_key(|(pos, distance_squared, id)| {
-        (
-            distance_squared.unwrap_or(i64::MAX),
-            pos.x,
-            pos.y,
-            pos.z,
-            *id,
-        )
-    });
+    matches.sort_by_key(|(pos, distance, id)| (*distance, pos.to_array(), *id));
     let matched = matches.len();
+    let names = Catalogs::default();
     let blocks = matches
         .into_iter()
         .take(limit)
         .map(|(pos, distance_squared, _)| {
-            let mut block = block_json_with_structure(world, structures, pos);
-            if let Some(object) = block.as_object_mut() {
-                object.insert("pos".into(), pos_json(pos));
-                if let Some(distance_squared) = distance_squared {
-                    object.insert("distance".into(), json!((distance_squared as f64).sqrt()));
-                }
+            let mut block = block_detail(world, Some(structures), pos, &names);
+            block["pos"] = pos_json(pos);
+            if let Some(distance) = distance_squared {
+                block["distance"] = ((distance as f64).sqrt()).into();
             }
             block
         })
@@ -417,104 +362,113 @@ fn filtered_blocks(
     }))
 }
 
-/// 电力网络调试 JSON
+/// 电力网络不存在时，分量为空且两类成员均为空列表。
+#[derive(Serialize)]
+struct PowerView {
+    pos: Position<i32>,
+    component_id: Option<usize>,
+    powered: bool,
+    wires: Vec<Position<i32>>,
+    devices: Vec<Position<i32>>,
+}
+
+/// 直接转换信号缓存中的连通分量。
 pub fn power_query_json(
     cache: &mut oif_sim::simulation::signals::SignalNetworkCache,
-    world: &oif_sim::WorldBlocks,
+    world: &WorldBlocks,
     pos: IVec3,
 ) -> Value {
-    match cache.query_power_at(world, pos) {
-        Some(query) => json!({
-            "pos": pos_json(pos),
-            "component_id": query.component.0,
-            "powered": query.powered,
-            "wires": query.wires.iter().map(|p| pos_json(*p)).collect::<Vec<_>>(),
-            "devices": query.devices.iter().map(|p| pos_json(*p)).collect::<Vec<_>>(),
-        }),
-        None => json!({
-            "pos": pos_json(pos),
-            "component_id": null,
-            "powered": false,
-            "wires": [],
-            "devices": [],
-        }),
-    }
-}
-
-/// 验收结构列表；有 StructureState 用其 count，否则从世界列出且 count=0
-pub fn acceptors_json(
-    world: &oif_sim::WorldBlocks,
-    structures: &oif_sim::simulation::structure_state::StructureState,
-) -> Value {
-    let list: Vec<Value> = if !structures.acceptor_structures().is_empty() {
-        let mut items: Vec<_> = structures.acceptor_structures().iter().collect();
-        items.sort_by_key(|a| a.id.0);
-        items
-            .into_iter()
-            .map(|a| {
-                let mut positions: Vec<_> = a.positions.iter().copied().collect();
-                positions.sort_by_key(|p| (p.x, p.y, p.z));
-                json!({
-                    "id": a.id.0,
-                    "positions": positions.iter().map(|p| pos_json(*p)).collect::<Vec<_>>(),
-                    "count": a.count,
-                })
-            })
-            .collect()
-    } else {
-        world
-            .stored_acceptor_structures()
-            .iter()
-            .map(|a| {
-                json!({
-                    "id": a.id.0,
-                    "positions": a.positions.iter().map(|p| pos_json(*p)).collect::<Vec<_>>(),
-                    "count": 0,
-                })
-            })
-            .collect()
-    };
-    json!(list)
-}
-
-/// 玩家条目：相机位置 + 准星目标
-pub fn player_entry_json(position: Vec3, look_target: Value) -> Value {
-    json!({
-        "position": {
-            "x": position.x,
-            "y": position.y,
-            "z": position.z,
-        },
-        "look_target": look_target,
+    let query = cache.query_power_at(world, pos);
+    view(PowerView {
+        pos: cell(pos),
+        component_id: query.as_ref().map(|q| q.component.0),
+        powered: query.as_ref().is_some_and(|q| q.powered),
+        wires: cells(query.iter().flat_map(|q| &q.wires)),
+        devices: cells(query.iter().flat_map(|q| &q.devices)),
     })
 }
 
-/// 单回合模拟耗时采样 JSON
-pub fn sim_turn_stats_json(stats: &oif_sim::simulation::stats::SimulationStepStats) -> Value {
-    if !stats.has_sample {
-        return Value::Null;
+/// 验收结构在模拟前后共用同一协议。
+#[derive(Serialize)]
+struct AcceptorView {
+    id: u64,
+    positions: Vec<Position<i32>>,
+    count: u32,
+}
+
+/// 模拟中按稳定顺序输出实时进度，否则保持存档中的原始顺序。
+pub fn acceptors_json(world: &WorldBlocks, structures: &StructureState) -> Value {
+    let live = structures.acceptor_structures();
+    if live.is_empty() {
+        return view(
+            world
+                .stored_acceptor_structures()
+                .iter()
+                .map(|a| AcceptorView {
+                    id: a.id.0,
+                    positions: cells(&a.positions),
+                    count: 0,
+                })
+                .collect::<Vec<_>>(),
+        );
     }
-    json!({
-        "total_ms": stats.total_ms,
-        "prep_ms": stats.prep_ms,
-        "gravity_ms": stats.gravity_ms,
-        "deform_prepare_ms": stats.deform_prepare_ms,
-        "signal_ms": stats.signal_ms,
-        "marker_before_move_ms": stats.marker_before_move_ms,
-        "movement_mark_ms": stats.movement_mark_ms,
-        "movement_execute_ms": stats.movement_execute_ms,
-        "marker_after_move_ms": stats.marker_after_move_ms,
-        "behavior_ms": stats.behavior_ms,
-        "signal_refresh_ms": stats.signal_refresh_ms,
-        "render_rebuild_ms": stats.render_rebuild_ms,
-        "render_anim_ms": stats.render_anim_ms,
-        "render_teleport_ms": stats.render_teleport_ms,
-        "render_collect_ms": stats.render_collect_ms,
-        "render_refresh_ms": stats.render_refresh_ms,
-        "render_scene_ms": stats.render_scene_ms,
-        "render_fill_ms": stats.render_fill_ms,
-        "render_fx_ms": stats.render_fx_ms,
-    })
+    let mut items: Vec<_> = live
+        .iter()
+        .map(|a| {
+            let mut positions: Vec<_> = cells(&a.positions);
+            positions.sort_unstable();
+            AcceptorView {
+                id: a.id.0,
+                positions,
+                count: a.count,
+            }
+        })
+        .collect();
+    items.sort_by_key(|a| a.id);
+    view(items)
+}
+
+/// 玩家条目使用世界坐标及准星目标。
+pub fn player_entry_json(pos: Vec3, look_target: Value) -> Value {
+    json!({ "position": position(pos.to_array()), "look_target": look_target })
+}
+
+/// 声明调试端可读取的计时项，既不暴露内部标记也不逐项手写映射。
+macro_rules! timing_view {
+    (simulation { $($stage:ident),+ } render { $($render:ident),+ }) => { paste::paste! {
+        /// 单回合公开耗时快照，保留原协议中的毫秒后缀。
+        #[derive(Serialize)]
+        struct TurnTimings { total_ms: f64, $([<$stage _ms>]: f64,)+ $($render: f64),+ }
+
+        /// 无样本时保留空值，区别于耗时为零的回合。
+        pub fn sim_turn_stats_json(stats: &SimulationStepStats) -> Value {
+            view(stats.has_sample.then(|| TurnTimings {
+                total_ms: stats.total_ms, $([<$stage _ms>]: stats.[<$stage _ms>],)+ $($render: stats.$render),+
+            }))
+        }
+
+        /// 批量运行只累计阶段耗时，分位数另存每轮的总耗时。
+        #[derive(Default, Serialize)]
+        pub(super) struct StageTimings { $($stage: f64),+ }
+
+        impl StageTimings {
+            /// 每轮模拟完成后就地累加。
+            pub(super) fn add(&mut self, stats: &SimulationStepStats) {
+                $(self.$stage += stats.[<$stage _ms>];)+
+            }
+            /// 按实际执行轮数计算各阶段的平均耗时。
+            pub(super) fn means(self, count: f64) -> Self {
+                Self { $($stage: self.$stage / count),+ }
+            }
+        }
+    }};
+}
+
+timing_view! {
+    simulation { prep, gravity, deform_prepare, signal, marker_before_move, movement_mark,
+                 movement_execute, marker_after_move, behavior, signal_refresh }
+    render { render_rebuild_ms, render_anim_ms, render_teleport_ms, render_collect_ms,
+             render_refresh_ms, render_scene_ms, render_fill_ms, render_fx_ms }
 }
 
 /// 无头 /perf：load_ms + 最近回合，无帧计时
@@ -529,107 +483,139 @@ pub fn headless_perf_json(
     })
 }
 
-fn kind_detail(kind: BlockKind) -> Value {
-    match kind {
-        BlockKind::Material(id) => json!({
-            "type": "material",
-            "string_id": material_string_id(id),
-        }),
-        BlockKind::Stamp(id) => json!({
-            "type": "stamp",
-            "string_id": stamp_string_id(id),
-        }),
-        BlockKind::Scene(id) => json!({
-            "type": "scene",
-            "string_id": scene_catalog().string_id(id).unwrap_or("?"),
-        }),
-        _ => json!({ "type": "block" }),
+/// 目录接口返回整份快照，每次查询按需读取各类目录一次，仅在当前请求内共享以便下次看到新安装的资源包。
+#[derive(Default)]
+struct Catalogs {
+    material: OnceCell<oif_sim::blocks::MaterialBlockCatalog>,
+    stamp: OnceCell<oif_sim::blocks::StampMaterialCatalog>,
+    paint: OnceCell<oif_sim::blocks::PaintMaterialCatalog>,
+    scene: OnceCell<oif_sim::blocks::SceneBlockCatalog>,
+}
+
+impl Catalogs {
+    /// 返回材料方块的稳定资源标识，缺失时保留协议问号占位。
+    fn material(&self, id: oif_sim::blocks::MaterialBlockId) -> &str {
+        self.material
+            .get_or_init(oif_sim::blocks::material_catalog)
+            .string_id(id)
+            .unwrap_or("?")
+    }
+
+    /// 返回印花材料的稳定资源标识，缺失时保留协议问号占位。
+    fn stamp(&self, id: oif_sim::blocks::StampMaterialId) -> &str {
+        self.stamp
+            .get_or_init(oif_sim::blocks::stamp_catalog)
+            .string_id(id)
+            .unwrap_or("?")
+    }
+
+    /// 返回涂料的稳定资源标识，缺失时保留协议问号占位。
+    fn paint(&self, id: oif_sim::blocks::PaintMaterialId) -> &str {
+        self.paint
+            .get_or_init(oif_sim::blocks::paint_catalog)
+            .string_id(id)
+            .unwrap_or("?")
+    }
+
+    /// 返回场景方块的稳定资源标识，缺失时保留协议问号占位。
+    fn scene(&self, id: oif_sim::blocks::SceneBlockId) -> &str {
+        self.scene
+            .get_or_init(oif_sim::blocks::scene_catalog)
+            .string_id(id)
+            .unwrap_or("?")
     }
 }
 
-fn material_string_id(id: MaterialBlockId) -> String {
-    material_catalog().string_id(id).unwrap_or("?").to_string()
+/// 无资源标识的普通块只输出类型。
+#[derive(Serialize)]
+#[serde(tag = "type", content = "string_id", rename_all = "snake_case")]
+enum KindDetail<'a> {
+    Material(&'a str),
+    Stamp(&'a str),
+    Scene(&'a str),
+    Block,
 }
 
-fn stamp_string_id(id: StampMaterialId) -> String {
-    stamp_catalog().string_id(id).unwrap_or("?").to_string()
-}
-
-fn paint_string_id(id: PaintMaterialId) -> String {
-    paint_catalog().string_id(id).unwrap_or("?").to_string()
-}
-
-fn block_settings_json(settings: &BlockSettings) -> Value {
-    match settings {
-        BlockSettings::Generator(s) => json!({
-            "type": "generator",
-            "mode": match s.mode {
-                GeneratorMode::Period { period, offset } => json!({
-                    "kind": "period",
-                    "period": period,
-                    "offset": offset,
-                }),
-                GeneratorMode::Link { anchor } => json!({
-                    "kind": "link",
-                    "anchor": anchor.map(pos_json),
-                }),
-            },
-            "material": material_string_id(s.material),
-            "facing": format!("{:?}", s.facing),
-            "yaw": s.facing.yaw(),
-        }),
-        BlockSettings::Goal(s) => goal_settings_json(s),
-        BlockSettings::Stamper(s) => json!({
-            "type": "stamper",
-            "stamp": stamp_string_id(s.stamp),
-        }),
-        BlockSettings::Roller(s) => json!({
-            "type": "roller",
-            "paint": paint_string_id(s.paint),
-        }),
-        BlockSettings::Converter(s) => json!({
-            "type": "converter",
-            "mode": match s.mode {
-                ConverterMode::AnyInput => "any_input",
-                ConverterMode::SpecificInput => "specific_input",
-            },
-            "input": material_string_id(s.input),
-            "output": material_string_id(s.output),
-        }),
-        BlockSettings::Teleport(s) => json!({
-            "type": "teleport",
-            "name": s.name,
-            "pair": s.pair.map(pos_json),
-        }),
-        BlockSettings::Sign(s) => json!({
-            "type": "sign",
-            "text": s.text,
-            "display": match s.display {
-                Some(SignDisplay::Material(id)) => json!({
-                    "kind": "material",
-                    "id": material_string_id(id),
-                }),
-                Some(SignDisplay::Stamp(id)) => json!({
-                    "kind": "stamp",
-                    "id": stamp_string_id(id),
-                }),
-                None => Value::Null,
-            },
-        }),
+impl Catalogs {
+    /// 将资源方块的内部数字句柄转换为调试标识。
+    fn kind_detail(&self, kind: BlockKind) -> KindDetail<'_> {
+        match kind {
+            BlockKind::Material(id) => KindDetail::Material(self.material(id)),
+            BlockKind::Stamp(id) => KindDetail::Stamp(self.stamp(id)),
+            BlockKind::Scene(id) => KindDetail::Scene(self.scene(id)),
+            _ => KindDetail::Block,
+        }
     }
 }
 
-fn goal_settings_json(s: &GoalSettings) -> Value {
-    json!({
-        "type": "goal",
-        "material": material_string_id(s.material),
-        "facing": format!("{:?}", s.facing),
-        "yaw": s.facing.yaw(),
-        "stamps": s.stamps.map(|slot| slot.map(stamp_string_id)),
-        "paints": s.paints.map(|slot| slot.map(paint_string_id)),
-    })
+/// 周期和联动发生器只返回对应模式的字段。
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Trigger {
+    Period { period: u64, offset: u64 },
+    Link { anchor: Option<Position<i32>> },
 }
 
+/// 告示牌图标以类别和资源名编码。
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+enum Icon<'a> {
+    Material(&'a str),
+    Stamp(&'a str),
+}
+
+/// 每种设置只声明一次字段类型和来源，坐标、资源名统一转换后再序列化。
+macro_rules! settings_view {
+    ($names:ident; $($kind:ident($s:ident) { $($name:ident: $ty:ty = $value:expr),+ $(,)? }),+ $(,)?) => {
+        /// 设置详情借用原始文本，避免构造中间 JSON 对象。
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum SettingsView<'a> { $($kind { $($name: $ty),+ }),+ }
+
+        /// 按设置种类转换为调试协议视图。
+        fn settings_view<'a>($names: &'a Catalogs, settings: &'a BlockSettings) -> SettingsView<'a> {
+            match settings {
+                $(BlockSettings::$kind($s) => SettingsView::$kind { $($name: $value),+ }),+
+            }
+        }
+    };
+}
+
+settings_view! { names;
+    Generator(s) {
+        mode: Trigger = match s.mode {
+            GeneratorMode::Period { period, offset } => Trigger::Period { period, offset },
+            GeneratorMode::Link { anchor } => Trigger::Link { anchor: anchor.map(cell) },
+        },
+        material: &'a str = names.material(s.material),
+        facing: Facing = s.facing, yaw: f32 = s.facing.yaw(),
+    },
+    Goal(s) {
+        material: &'a str = names.material(s.material),
+        facing: Facing = s.facing, yaw: f32 = s.facing.yaw(),
+        stamps: [Option<&'a str>; 4] = s.stamps.map(|slot| slot.map(|id| names.stamp(id))),
+        paints: [Option<&'a str>; 4] = s.paints.map(|slot| slot.map(|id| names.paint(id))),
+    },
+    Stamper(s) { stamp: &'a str = names.stamp(s.stamp) },
+    Roller(s) { paint: &'a str = names.paint(s.paint) },
+    Converter(s) {
+        mode: &'static str = match s.mode {
+            ConverterMode::AnyInput => "any_input",
+            ConverterMode::SpecificInput => "specific_input",
+        },
+        input: &'a str = names.material(s.input), output: &'a str = names.material(s.output),
+    },
+    Teleport(s) { name: &'a str = &s.name, pair: Option<Position<i32>> = s.pair.map(cell) },
+    Sign(s) {
+        text: Option<&'a str> = s.text.as_deref(),
+        display: Option<Icon<'a>> = s.display.map(|icon| match icon {
+            SignDisplay::Material(id) => Icon::Material(names.material(id)),
+            SignDisplay::Stamp(id) => Icon::Stamp(names.stamp(id)),
+        }),
+    },
+}
+
+/// 返回方块所在的调试查询层。
 pub fn block_layer(kind: BlockKind) -> &'static str {
     if kind.is_scene() {
         "scene"
@@ -645,7 +631,7 @@ pub fn block_layer(kind: BlockKind) -> &'static str {
 }
 
 pub fn pos_json(pos: IVec3) -> Value {
-    json!({ "x": pos.x, "y": pos.y, "z": pos.z })
+    view(cell(pos))
 }
 
 pub fn target_hit_json(world: &WorldBlocks, hit: &TargetHit) -> Value {
@@ -668,35 +654,72 @@ pub fn cursor_target_json(placement: &PlacementState, world: &WorldBlocks) -> Va
 pub fn sim_phase_label(simulation: &SimulationState, animating: bool) -> &'static str {
     if !simulation.is_active() {
         "idle"
-    } else if animating {
-        "between_turns"
-    } else if simulation.running {
+    } else if simulation.running && !animating {
         "running"
     } else {
         "between_turns"
     }
 }
 
+/// 控制面采用相同的状态语义，宿主特有的字段只在相应端出现。
+#[derive(Serialize)]
+struct SimulationView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    builder_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accumulator: Option<f32>,
+    active: bool,
+    running: bool,
+    step_requested: bool,
+    turn: u64,
+    speed: f32,
+    sim_phase: &'static str,
+}
+
+/// 对外保持已有建造模式拼写。
+pub(super) fn builder_label(mode: BuilderMode) -> &'static str {
+    match mode {
+        BuilderMode::Edit => "Edit",
+        BuilderMode::Play => "Play",
+    }
+}
+
+/// 两个入口复用控制面，只有客户端需要动画和插值信息。
+fn control_view(c: &SimulationControl, builder: Option<BuilderMode>, animating: bool) -> Value {
+    view(SimulationView {
+        mode: builder.is_none().then_some("headless"),
+        builder_mode: builder.map(builder_label),
+        accumulator: builder.map(|_| c.accumulator),
+        active: c.is_active(),
+        running: c.running,
+        step_requested: c.step_requested,
+        turn: c.turn,
+        speed: c.speed,
+        sim_phase: sim_phase_label(c, animating),
+    })
+}
+
+/// 返回客户端当前模拟状态。
 pub fn simulation_status_json(
     simulation: &SimulationState,
     builder_mode: BuilderMode,
     animating: bool,
 ) -> Value {
-    json!({
-        "builder_mode": match builder_mode {
-            BuilderMode::Edit => "Edit",
-            BuilderMode::Play => "Play",
-        },
-        "active": simulation.is_active(),
-        "running": simulation.running,
-        "step_requested": simulation.step_requested,
-        "turn": simulation.turn,
-        "speed": simulation.speed,
-        "sim_phase": sim_phase_label(simulation, animating),
-        "accumulator": simulation.accumulator,
-    })
+    control_view(simulation, Some(builder_mode), animating)
 }
 
+/// 与存档入口和会话状态共用稳定协议名。
+pub(super) fn entry_label(entry: WorldEntryMode) -> &'static str {
+    match entry {
+        WorldEntryMode::EditPuzzle => "edit_puzzle",
+        WorldEntryMode::PlaySolution => "play_solution",
+        WorldEntryMode::Free => "free",
+    }
+}
+
+/// 当前存档及其退出保存要求。
 pub fn save_status_json(save_state: &SaveState, solution_state: &SolutionState) -> Value {
     let Some(slot) = save_state.current.as_ref() else {
         return Value::Null;
@@ -709,55 +732,10 @@ pub fn save_status_json(save_state: &SaveState, solution_state: &SolutionState) 
             SaveKind::Free => "free",
             SaveKind::Solution => "solution",
         },
-        "entry": match solution_state.entry {
-            WorldEntryMode::EditPuzzle => "edit_puzzle",
-            WorldEntryMode::PlaySolution => "play_solution",
-            WorldEntryMode::Free => "free",
-        },
+        "entry": entry_label(solution_state.entry),
         "puzzle_id": solution_state.puzzle_id,
         "dirty": solution_state.has_unsaved_changes(),
         "exit_requires_save": solution_state.has_unsaved_changes(),
-    })
-}
-
-/// 嵌入式客户端完整 /status（主菜单与 Playing 均可）
-pub fn embedded_status_json(
-    mode: GameMode,
-    builder_mode: BuilderMode,
-    ui_navigation: &UiNavigation,
-    simulation: &SimulationState,
-    save_state: &SaveState,
-    solution_state: &SolutionState,
-    render_ready: bool,
-    animating: bool,
-    cursor: Value,
-) -> Value {
-    let in_world = mode == GameMode::Playing;
-    json!({
-        "ok": true,
-        "mode": "embedded",
-        "in_world": in_world,
-        "game_mode": match mode {
-            GameMode::StartMenu => "start_menu",
-            GameMode::Playing => "playing",
-        },
-        "builder_mode": match builder_mode {
-            BuilderMode::Edit => "Edit",
-            BuilderMode::Play => "Play",
-        },
-        "world_entry": match solution_state.entry {
-            WorldEntryMode::EditPuzzle => "edit_puzzle",
-            WorldEntryMode::PlaySolution => "play_solution",
-            WorldEntryMode::Free => "free",
-        },
-        "paused": ui_navigation.is_paused(),
-        "inventory_open": ui_navigation.is_inventory_open(),
-        "active_play": ui_navigation.active_play(),
-        "ui_blocks_gameplay": ui_navigation.blocks_gameplay(),
-        "render_ready": render_ready,
-        "save": save_status_json(save_state, solution_state),
-        "simulation": simulation_status_json(simulation, builder_mode, animating),
-        "cursor": cursor,
     })
 }
 
@@ -767,13 +745,6 @@ pub fn headless_status_json(
     current_save: Option<&str>,
     dirty: bool,
 ) -> Value {
-    let phase = if !control.is_active() {
-        "idle"
-    } else if control.running {
-        "running"
-    } else {
-        "between_turns"
-    };
     json!({
         "ok": true,
         "mode": "headless",
@@ -793,38 +764,17 @@ pub fn headless_status_json(
             "dirty": dirty,
             "exit_requires_save": dirty,
         })),
-        "simulation": {
-            "mode": "headless",
-            "active": control.is_active(),
-            "running": control.running,
-            "step_requested": control.step_requested,
-            "turn": control.turn,
-            "speed": control.speed,
-            "sim_phase": phase,
-        },
+        "simulation": session_status_json(control),
         "cursor": null,
     })
 }
 
+/// 返回无头会话当前模拟状态。
 pub fn session_status_json(control: &SimulationControl) -> Value {
-    let phase = if !control.is_active() {
-        "idle"
-    } else if control.running {
-        "running"
-    } else {
-        "between_turns"
-    };
-    json!({
-        "mode": "headless",
-        "active": control.is_active(),
-        "running": control.running,
-        "step_requested": control.step_requested,
-        "turn": control.turn,
-        "speed": control.speed,
-        "sim_phase": phase,
-    })
+    control_view(control, None, false)
 }
 
+/// 记录帧耗时和窗口状态，供嵌入式性能查询使用。
 pub fn perf_stats_json(
     fps: f64,
     perf: &PerfStats,
@@ -862,10 +812,7 @@ pub fn perf_stats_json(
             "scopes": scopes,
             "blocks": block_count,
             "entities": entity_count,
-            "builder_mode": match builder_mode {
-                BuilderMode::Edit => "Edit",
-                BuilderMode::Play => "Play",
-            },
+            "builder_mode": builder_label(builder_mode),
             "simulation_active": simulation.is_active(),
             "window": window.map(|window| json!({
                 "focused": window.focused,
@@ -876,48 +823,7 @@ pub fn perf_stats_json(
                 "physical_height": window.physical_height(),
                 "scale_factor": window.scale_factor(),
             })),
-            "player": player.map(|pos| json!({
-                "x": pos.x,
-                "y": pos.y,
-                "z": pos.z,
-            })),
+            "player": player.map(|p| position(p.to_array())),
         },
     })
-}
-
-pub fn facing_label(facing: Facing) -> &'static str {
-    match facing {
-        Facing::North => "N",
-        Facing::East => "E",
-        Facing::South => "S",
-        Facing::West => "W",
-    }
-}
-
-pub fn target_status_line(placement: &PlacementState, world: &WorldBlocks) -> String {
-    let Some(hit) = placement.target.as_ref() else {
-        return "Target: —".into();
-    };
-    let place_at = hit.pos + hit.normal;
-    let block_label = world
-        .blocks()
-        .get(&hit.pos)
-        .map(|block| format!("{:?}", block.kind))
-        .or_else(|| {
-            world
-                .system_blocks()
-                .get(&hit.pos)
-                .map(|block| format!("{:?}", block.kind))
-        })
-        .unwrap_or_else(|| "Scene".into());
-    let facing = world
-        .blocks()
-        .get(&hit.pos)
-        .or_else(|| world.system_blocks().get(&hit.pos))
-        .map(|block| facing_label(block.facing))
-        .unwrap_or("-");
-    format!(
-        "Target: ({}, {}, {}) {} [{facing}]   Place: ({}, {}, {})",
-        hit.pos.x, hit.pos.y, hit.pos.z, block_label, place_at.x, place_at.y, place_at.z
-    )
 }

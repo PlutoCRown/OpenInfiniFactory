@@ -21,171 +21,86 @@ impl VirtualControlTransform {
             scale,
         }
     }
-
-    pub const fn identity() -> Self {
-        Self::new(0.0, 0.0, 1.0)
-    }
 }
 
-/// 虚拟遥感全部控件布局（锚点固定，仅存 offset/scale）
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct VirtualControlsLayout {
-    pub joystick: VirtualControlTransform,
-    pub jump: VirtualControlTransform,
-    pub place: VirtualControlTransform,
-    pub delete: VirtualControlTransform,
-    pub pause: VirtualControlTransform,
-    pub simulate: VirtualControlTransform,
-    pub sim_pause: VirtualControlTransform,
-    pub sim_fast: VirtualControlTransform,
-    pub sim_step: VirtualControlTransform,
-    pub rotate: VirtualControlTransform,
-    pub alternate: VirtualControlTransform,
-    pub block_config: VirtualControlTransform,
-    #[serde(default = "default_virtual_inventory")]
-    pub inventory: VirtualControlTransform,
-    #[serde(default = "default_virtual_pick")]
-    pub pick: VirtualControlTransform,
+/// 控件布局、锚点、显示名、短标签和参考尺寸由同一张表生成，配置字段继续使用蛇形命名。
+macro_rules! virtual_controls {
+    ($($(#[$attr:meta])* $id:ident @ $anchor:ident ($x:literal, $y:literal, $scale:literal) => $key:literal, $short:literal, $size:literal),* $(,)?) => { paste::paste! {
+        /// 虚拟控件布局只保存偏移和缩放。
+        #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+        pub struct VirtualControlsLayout { $($(#[$attr])* pub [<$id:snake>]: VirtualControlTransform),* }
+
+        impl Default for VirtualControlsLayout {
+            /// 旧布局缺少新控件时沿用默认值。
+            fn default() -> Self { Self::DEFAULT }
+        }
+
+        impl VirtualControlsLayout {
+            /// 初始触控位置，以参考短边为单位。
+            pub const DEFAULT: Self = Self {
+                $([<$id:snake>]: VirtualControlTransform::new($x, $y, $scale)),*
+            };
+
+            /// 读取控件相对于锚点的变换。
+            pub fn transform(&self, id: VirtualControlId) -> VirtualControlTransform {
+                match id { $(VirtualControlId::$id => self.[<$id:snake>]),* }
+            }
+
+            /// 保存布局编辑器中修改的变换。
+            pub fn set_transform(&mut self, id: VirtualControlId, transform: VirtualControlTransform) {
+                match id { $(VirtualControlId::$id => self.[<$id:snake>] = transform),* }
+            }
+        }
+
+        /// 控件标识决定固定锚点和翻译键。
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+        pub enum VirtualControlId { $($id),* }
+
+        impl VirtualControlId {
+            /// 按布局编辑器中的顺序列出全部控件。
+            pub const ALL: &[Self] = &[$(Self::$id),*];
+            /// 返回控件的固定屏幕锚点。
+            pub fn anchor(self) -> VirtualControlAnchor {
+                match self { $(Self::$id => VirtualControlAnchor::$anchor),* }
+            }
+            /// 返回按钮上的短标签和参考边长，游玩和布局预览共用。
+            pub fn appearance(self) -> (&'static str, f32) {
+                match self { $(Self::$id => ($short, $size)),* }
+            }
+            /// 返回控件名称的翻译键。
+            pub fn label_key(self) -> &'static str {
+                match self { $(Self::$id => $key),* }
+            }
+        }
+    }};
 }
 
+// 位置和缩放保留玩家手调布局，模拟开始与暂停共用位置。
+virtual_controls! {
+    Joystick @ BottomLeft (75.1875, 75.1875, 1.8123217) => "virtual.joystick", "", 120.0,
+    Jump @ BottomRight (41.4327, 242.987, 1.4673486) => "action.jump_or_fly_up", "virtual.short.jump", 72.0,
+    Place @ BottomRight (174.2844, 160.9637, 1.4673486) => "action.place", "virtual.short.place", 72.0,
+    Delete @ BottomRight (247.7921, 23.2175, 1.4673486) => "action.delete", "virtual.short.delete", 72.0,
+    Pause @ TopRight (24.0, 24.0, 1.5) => "action.pause", "virtual.short.pause", 56.0,
+    Simulate @ TopRight (110.0, 24.0, 1.5) => "action.simulate", "virtual.short.simulate", 56.0,
+    SimPause @ TopRight (110.0, 24.0, 1.5) => "virtual.sim_pause", "virtual.short.sim_pause", 56.0,
+    SimFast @ TopRight (196.0, 24.0, 1.5) => "action.simulation_fast", "virtual.short.sim_fast", 56.0,
+    SimStep @ TopRight (282.0, 24.0, 1.5) => "action.simulation_step", "virtual.short.sim_step", 56.0,
+    Rotate @ TopRightColumn (24.0, 196.0, 1.5) => "action.rotate_or_rollback", "R", 56.0,
+    Alternate @ TopRightColumn (24.0, 110.0, 1.5) => "action.alternate", "C", 56.0,
+    #[serde(default = "default_virtual_inventory")] Inventory @ TopRightColumn (24.0, 282.0, 1.5) => "action.inventory", "E", 56.0,
+    #[serde(default = "default_virtual_pick")] Pick @ BottomCenter (150.0, 282.0, 1.5) => "action.pick", "virtual.short.pick", 72.0,
+    BlockConfig @ BottomCenter (58.625, 268.75, 1.5) => "virtual.block_config", "virtual.short.config", 56.0,
+}
+
+/// 仅旧布局缺少的背包按钮使用默认位置。
 fn default_virtual_inventory() -> VirtualControlTransform {
-    VirtualControlTransform::new(24.0, 282.0, 1.5)
+    VirtualControlsLayout::DEFAULT.inventory
 }
 
-/// 选取按钮的默认位置
+/// 仅旧布局缺少的选取按钮使用默认位置。
 fn default_virtual_pick() -> VirtualControlTransform {
-    VirtualControlTransform::new(150.0, 282.0, 1.5)
-}
-
-impl VirtualControlsLayout {
-    pub const DEFAULT: Self = Self {
-        // 基于玩家手调布局校准：摇杆等距；右下三角同尺寸圆弧；右上/右侧齐边等距
-        // 方向摇杆保持原尺寸；右下三键在旧尺寸上 ×1.2；其余按钮 ×1.5。
-        joystick: VirtualControlTransform::new(75.1875, 75.1875, 1.8123217),
-        jump: VirtualControlTransform::new(41.4327, 242.987, 1.4673486),
-        place: VirtualControlTransform::new(174.2844, 160.9637, 1.4673486),
-        delete: VirtualControlTransform::new(247.7921, 23.2175, 1.4673486),
-        pause: VirtualControlTransform::new(24.0, 24.0, 1.5),
-        simulate: VirtualControlTransform::new(110.0, 24.0, 1.5),
-        sim_pause: VirtualControlTransform::new(110.0, 24.0, 1.5),
-        sim_fast: VirtualControlTransform::new(196.0, 24.0, 1.5),
-        sim_step: VirtualControlTransform::new(282.0, 24.0, 1.5),
-        rotate: VirtualControlTransform::new(24.0, 196.0, 1.5),
-        alternate: VirtualControlTransform::new(24.0, 110.0, 1.5),
-        block_config: VirtualControlTransform::new(58.625, 268.75, 1.5),
-        inventory: VirtualControlTransform::new(24.0, 282.0, 1.5),
-        pick: VirtualControlTransform::new(150.0, 282.0, 1.5),
-    };
-
-    pub fn transform(&self, id: VirtualControlId) -> VirtualControlTransform {
-        match id {
-            VirtualControlId::Joystick => self.joystick,
-            VirtualControlId::Jump => self.jump,
-            VirtualControlId::Place => self.place,
-            VirtualControlId::Delete => self.delete,
-            VirtualControlId::Pause => self.pause,
-            VirtualControlId::Simulate => self.simulate,
-            VirtualControlId::SimPause => self.sim_pause,
-            VirtualControlId::SimFast => self.sim_fast,
-            VirtualControlId::SimStep => self.sim_step,
-            VirtualControlId::Rotate => self.rotate,
-            VirtualControlId::Alternate => self.alternate,
-            VirtualControlId::BlockConfig => self.block_config,
-            VirtualControlId::Inventory => self.inventory,
-            VirtualControlId::Pick => self.pick,
-        }
-    }
-
-    pub fn set_transform(&mut self, id: VirtualControlId, transform: VirtualControlTransform) {
-        match id {
-            VirtualControlId::Joystick => self.joystick = transform,
-            VirtualControlId::Jump => self.jump = transform,
-            VirtualControlId::Place => self.place = transform,
-            VirtualControlId::Delete => self.delete = transform,
-            VirtualControlId::Pause => self.pause = transform,
-            VirtualControlId::Simulate => self.simulate = transform,
-            VirtualControlId::SimPause => self.sim_pause = transform,
-            VirtualControlId::SimFast => self.sim_fast = transform,
-            VirtualControlId::SimStep => self.sim_step = transform,
-            VirtualControlId::Rotate => self.rotate = transform,
-            VirtualControlId::Alternate => self.alternate = transform,
-            VirtualControlId::BlockConfig => self.block_config = transform,
-            VirtualControlId::Inventory => self.inventory = transform,
-            VirtualControlId::Pick => self.pick = transform,
-        }
-    }
-}
-
-/// 虚拟遥感控件标识（锚点种类固定）
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum VirtualControlId {
-    Joystick,
-    Jump,
-    Place,
-    Delete,
-    Pause,
-    Simulate,
-    SimPause,
-    SimFast,
-    SimStep,
-    Rotate,
-    Alternate,
-    BlockConfig,
-    Inventory,
-    Pick,
-}
-
-impl VirtualControlId {
-    pub const ALL: &[Self] = &[
-        Self::Joystick,
-        Self::Jump,
-        Self::Place,
-        Self::Delete,
-        Self::Pause,
-        Self::Simulate,
-        Self::SimPause,
-        Self::SimFast,
-        Self::SimStep,
-        Self::Rotate,
-        Self::Alternate,
-        Self::BlockConfig,
-        Self::Inventory,
-        Self::Pick,
-    ];
-
-    pub fn anchor(self) -> VirtualControlAnchor {
-        match self {
-            Self::Joystick => VirtualControlAnchor::BottomLeft,
-            Self::Jump | Self::Place | Self::Delete => VirtualControlAnchor::BottomRight,
-            Self::Pause | Self::Simulate | Self::SimPause | Self::SimFast | Self::SimStep => {
-                VirtualControlAnchor::TopRight
-            }
-            Self::Rotate | Self::Alternate | Self::Inventory => {
-                VirtualControlAnchor::TopRightColumn
-            }
-            Self::BlockConfig => VirtualControlAnchor::BottomCenter,
-            Self::Pick => VirtualControlAnchor::BottomCenter,
-        }
-    }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Joystick => "virtual.joystick",
-            Self::Jump => "action.jump_or_fly_up",
-            Self::Place => "action.place",
-            Self::Delete => "action.delete",
-            Self::Pause => "action.pause",
-            Self::Simulate => "action.simulate",
-            Self::SimPause => "virtual.sim_pause",
-            Self::SimFast => "action.simulation_fast",
-            Self::SimStep => "action.simulation_step",
-            Self::Rotate => "action.rotate_or_rollback",
-            Self::Alternate => "action.alternate",
-            Self::BlockConfig => "virtual.block_config",
-            Self::Inventory => "action.inventory",
-            Self::Pick => "action.pick",
-        }
-    }
+    VirtualControlsLayout::DEFAULT.pick
 }
 
 /// 虚拟控件屏幕锚点（不可在设置中更改）

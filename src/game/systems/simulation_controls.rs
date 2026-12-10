@@ -45,7 +45,6 @@ pub fn simulation_controls(
     if *deps.builder_mode != BuilderMode::Play
         || *deps.mode.get() != GameMode::Playing
         || !deps.ui_navigation.active_play()
-        || deps.ui_navigation.blocks_gameplay()
     {
         return;
     }

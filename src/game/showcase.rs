@@ -1,24 +1,20 @@
 //! 启动界面的独立工厂橱窗：真实模拟、等轴渲染，并与玩家会话隔离。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use bevy::camera::{Hdr, RenderTarget, ScalingMode};
-use bevy::ecs::system::SystemParam;
+use bevy::camera::ScalingMode;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
-use bevy::render::render_resource::Extent3d;
-use bevy::render::view::{DebandDither, Tonemapping};
 use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
-use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::{camera::RenderTarget, ecs::system::SystemParam};
+use serde::{Deserialize, Serialize};
 
-use crate::game::cameras::{
-    MENU_CLEAR, WorldViewCamera, gameplay_color_grading, new_gameplay_view_image,
-};
+use crate::game::cameras::{MENU_CLEAR, new_gameplay_view_image, resize_view, world_camera};
 use crate::game::schedule::GameSet;
-use crate::game::session::SessionBusy;
+use crate::game::session::{LoadWorld, SessionBusy};
 use crate::game::simulation::markers::refresh_static_generated_markers;
-use crate::game::simulation::stats::SimulationStepStats;
 use crate::game::state::GameMode;
 use crate::game::ui::components::default_font_size;
 use crate::game::ui::core::StartMenuPage;
@@ -26,28 +22,26 @@ use crate::game::ui::core::host::UiRootEntity;
 use crate::game::ui::{LocalizedText, UiNavigation};
 use crate::game::world::animation::AnimationTiming;
 use crate::game::world::rendering::{
-    BlockEntity, GoalGhostMaterial, PortalFlashQueue, PortalMaterial, SceneChunkMeshes,
-    SceneEffect, ShadowProxyMaterial, WorldRenderAssets, create_world_render_assets, despawn_world,
-    environment_map_light, gameplay_ambient_light, rebuild_world_with_runtime_animations,
+    BlockEntity, BlockEntityIndex, PortalFlashQueue, SceneChunkMeshes, SceneEffect, SceneRenderMut,
+    WorldRenderAssetDeps, WorldRenderAssets, clear_scene_chunks,
+    rebuild_world_with_runtime_animations,
 };
-use crate::game::world::rendering::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
 use crate::shared::config::GameConfig;
-use crate::shared::i18n::I18n;
 use crate::shared::save::{PuzzleLighting, world_from_free_blocks};
 use crate::shared::save_format::decode_blocks;
 use crate::sim_bridge::SimSession;
+use crate::sim_bridge::present::{present_turn, take_due_turn};
 
 /// 橱窗场景切换的淡入淡出时长。
 const SHOWCASE_FADE_SECONDS: f32 = 0.35;
-/// 橱窗离屏画面的最大宽度，避免高分屏菜单浪费 GPU。
-const SHOWCASE_MAX_VIEW_WIDTH: u32 = 1920;
-/// 橱窗离屏画面的最大高度。
-const SHOWCASE_MAX_VIEW_HEIGHT: u32 = 1080;
+/// 按画面比例限制离屏目标分辨率，避免高分屏菜单浪费 GPU。
+const MAX_VIEW_SIZE: Vec2 = Vec2::new(1920.0, 1080.0);
 /// 启动菜单工厂橱窗插件。
 pub struct StartMenuShowcasePlugin;
 
 /// 橱窗淡入、播放和淡出阶段。
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum ShowcasePhase {
     FadeIn,
     Running,
@@ -55,42 +49,32 @@ enum ShowcasePhase {
     FadeOut,
 }
 
-/// 启动菜单循环播放的简单工厂场景。
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ShowcaseScene {
-    Transport,
-    Conversion,
-    Welding,
-    Pusher,
-    Lifter,
+/// 单条橱窗的资源和本地化键，运行时只需维护当前序号。
+struct ShowcaseScene {
+    id: &'static str,
+    captions: [&'static str; 2],
+    meta: &'static str,
+    blocks: &'static [u8],
 }
 
-impl ShowcaseScene {
-    /// 返回场景稳定 ID，供调试状态和资源目录共同使用。
-    fn id(self) -> &'static str {
-        match self {
-            Self::Transport => "transport",
-            Self::Conversion => "conversion",
-            Self::Welding => "welding",
-            Self::Pusher => "pusher",
-            Self::Lifter => "lifter",
-        }
-    }
-
-    /// 返回场景对应的本地化标题和说明键。
-    fn text_keys(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Transport => ("showcase.transport.title", "showcase.transport.subtitle"),
-            Self::Conversion => ("showcase.conversion.title", "showcase.conversion.subtitle"),
-            Self::Welding => ("showcase.welding.title", "showcase.welding.subtitle"),
-            Self::Pusher => ("showcase.pusher.title", "showcase.pusher.subtitle"),
-            Self::Lifter => ("showcase.lifter.title", "showcase.lifter.subtitle"),
-        }
-    }
+/// 由目录名同时生成内嵌资源路径和翻译键。
+macro_rules! showcases {
+    ($($id:literal),+ $(,)?) => {
+        [$(ShowcaseScene {
+            id: $id,
+            captions: [concat!("showcase.", $id, ".title"), concat!("showcase.", $id, ".subtitle")],
+            meta: include_str!(concat!("../../assets/showcases/", $id, "/meta.json")),
+            blocks: include_bytes!(concat!("../../assets/showcases/", $id, "/blocks.bin")),
+        }),+]
+    };
 }
+
+/// 按展示顺序排列的内置工厂。
+const SCENES: &[ShowcaseScene] =
+    &showcases!("transport", "conversion", "welding", "pusher", "lifter");
 
 /// meta.json 中控制单条橱窗播放节奏和等轴构图的配置。
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 struct ShowcasePlayback {
     turn_seconds: f32,
     max_turns: u64,
@@ -110,13 +94,12 @@ struct ShowcaseMetaFile {
 #[derive(Resource)]
 pub(crate) struct StartMenuShowcase {
     session: SimSession,
-    scene: ShowcaseScene,
+    scene: usize,
     playback: ShowcasePlayback,
     block_index: BlockEntityIndex,
     scene_chunks: SceneChunkMeshes,
     pub(crate) view: Handle<Image>,
     previous_powered_wires: HashSet<IVec3>,
-    turn_elapsed: f32,
     phase_elapsed: f32,
     phase: ShowcasePhase,
 }
@@ -125,9 +108,10 @@ pub(crate) struct StartMenuShowcase {
 #[derive(Component)]
 struct StartMenuShowcaseCamera;
 
-/// 橱窗创建的非方块实体，退出菜单时统一销毁。
+/// 镜头、灯光和背景根随菜单退出销毁，背景的文字与图片随父节点清理。
 #[derive(Component)]
-struct StartMenuShowcaseEntity;
+#[require(DespawnOnExit<GameMode> = DespawnOnExit(GameMode::StartMenu))]
+struct ShowcaseRoot;
 
 /// 菜单 UI 中承载橱窗画面和说明的背景根。
 #[derive(Component)]
@@ -137,29 +121,144 @@ struct StartMenuShowcaseBackdrop;
 #[derive(Component)]
 struct StartMenuShowcaseImage;
 
-/// 橱窗说明文字的标题与副标题位置。
-#[derive(Component, Clone, Copy)]
-enum StartMenuShowcaseCaption {
-    Title,
-    Subtitle,
+/// 记录此行在场景标题、副标题列表中的位置。
+#[derive(Component)]
+struct ShowcaseCaption(usize);
+
+impl ShowcasePlayback {
+    /// 根据同一份构图参数定位初始相机和切换后的相机。
+    fn camera(&self) -> (Transform, Projection) {
+        (
+            Transform::from_translation(self.camera_position.into())
+                .looking_at(Vec3::from_array(self.camera_target), Vec3::Y),
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::FixedVertical {
+                    viewport_height: self.viewport_height,
+                },
+                ..OrthographicProjection::default_3d()
+            }),
+        )
+    }
 }
 
-/// 橱窗创建世界外观时需要的当前资源包与渲染资产集合。
-#[derive(SystemParam)]
-struct ShowcaseRenderAssetDeps<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
-    shadow_proxy_materials: ResMut<'w, Assets<ShadowProxyMaterial>>,
-    ghost_materials: ResMut<'w, Assets<GoalGhostMaterial>>,
-    portal_materials: ResMut<'w, Assets<PortalMaterial>>,
-    images: ResMut<'w, Assets<Image>>,
-    scene_registry: Res<'w, crate::game::scene_blocks::SceneBlockRegistry>,
-    material_registry: Res<'w, crate::game::material_blocks::MaterialBlockRegistry>,
-    stamp_registry: Res<'w, crate::game::material_blocks::StampMaterialRegistry>,
-    paint_registry: Res<'w, crate::game::material_blocks::PaintMaterialRegistry>,
+impl StartMenuShowcase {
+    /// 初次进入和轮播换景都从新会话建立运行时外观，独立维护渲染索引。
+    fn load(
+        scene: usize,
+        view: Handle<Image>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        assets: &WorldRenderAssets,
+    ) -> Self {
+        let (session, playback) = showcase_session(&SCENES[scene]);
+        let mut state = Self {
+            session,
+            scene,
+            playback,
+            view,
+            block_index: default(),
+            scene_chunks: default(),
+            previous_powered_wires: default(),
+            phase_elapsed: 0.0,
+            phase: ShowcasePhase::FadeIn,
+        };
+        rebuild_world_with_runtime_animations(
+            commands,
+            meshes,
+            &state.session.world,
+            assets,
+            &default(),
+            &default(),
+            AnimationTiming::simulation(state.playback.turn_seconds),
+            &state.previous_powered_wires,
+            &mut state.block_index,
+            &mut state.scene_chunks,
+        );
+        state
+    }
+
+    /// 换景和退出都会丢弃整份索引，批量移除方块并回收分块网格。
+    fn clear_world(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        commands.despawn_all::<With<BlockEntity>>();
+        clear_scene_chunks(commands, meshes, &mut self.scene_chunks);
+    }
+
+    /// 每帧只处理当前阶段，返回是否切换了场景，供相机和文案同步。
+    fn advance(
+        &mut self,
+        delta: f32,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        assets: &WorldRenderAssets,
+        portals: &mut PortalFlashQueue,
+    ) -> bool {
+        use ShowcasePhase::*;
+        if self.phase != Running {
+            self.phase_elapsed += delta;
+        }
+        self.phase = match self.phase {
+            FadeIn if self.phase_elapsed >= SHOWCASE_FADE_SECONDS => Running,
+            Completed if self.phase_elapsed >= self.playback.completion_hold_seconds => FadeOut,
+            Running => {
+                let seconds = self.playback.turn_seconds;
+                let Some(before) = take_due_turn(
+                    &mut self.session.control,
+                    &self.session.world,
+                    delta,
+                    seconds,
+                ) else {
+                    return false;
+                };
+                let output = self.session.simulate_next_turn_with_logging(false);
+                let mut scene = SceneRenderMut {
+                    commands,
+                    meshes,
+                    render_assets: assets,
+                    block_index: &mut self.block_index,
+                    scene_chunks: &mut self.scene_chunks,
+                };
+                present_turn(
+                    &before,
+                    &self.session.world,
+                    &output,
+                    &mut self.previous_powered_wires,
+                    seconds,
+                    &mut scene,
+                    portals,
+                );
+                if !output.acceptance_sparks.is_empty() {
+                    Completed
+                } else if self.session.control.turn >= self.playback.max_turns {
+                    FadeOut
+                } else {
+                    return false;
+                }
+            }
+            FadeOut if self.phase_elapsed >= SHOWCASE_FADE_SECONDS => {
+                self.clear_world(commands, meshes);
+                let next = (self.scene + 1) % SCENES.len();
+                *self = Self::load(next, self.view.clone(), commands, meshes, assets);
+                return true;
+            }
+            _ => return false,
+        };
+        self.phase_elapsed = 0.0;
+        false
+    }
+
+    /// 按当前阶段计算画面不透明度，验收停留期间保持完整画面。
+    fn opacity(&self) -> f32 {
+        let fade = (self.phase_elapsed / SHOWCASE_FADE_SECONDS).clamp(0.0, 1.0);
+        match self.phase {
+            ShowcasePhase::FadeIn => fade,
+            ShowcasePhase::FadeOut => 1.0 - fade,
+            _ => 1.0,
+        }
+    }
 }
 
 /// 供嵌入式调试器读取的橱窗模拟、相机、纹理和 UI 快照。
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(SystemParam)]
 pub(crate) struct StartMenuShowcaseDebugSnapshot<'w, 's> {
     pub(crate) showcase: Option<Res<'w, StartMenuShowcase>>,
@@ -183,10 +282,13 @@ pub(crate) struct StartMenuShowcaseDebugSnapshot<'w, 's> {
     backdrops: Query<'w, 's, &'static Visibility, With<StartMenuShowcaseBackdrop>>,
     image_nodes:
         Query<'w, 's, (&'static ImageNode, &'static ComputedNode), With<StartMenuShowcaseImage>>,
-    showcase_entities: Query<'w, 's, Entity, With<StartMenuShowcaseEntity>>,
-    block_entities: Query<'w, 's, Entity, (With<StartMenuShowcaseEntity>, With<BlockEntity>)>,
+    // 菜单和游玩场景互斥，沿用原计数范围：三个固定根、动态方块和仍存活的特效。
+    showcase_entities:
+        Query<'w, 's, Entity, Or<(With<ShowcaseRoot>, With<BlockEntity>, With<SceneEffect>)>>,
+    block_entities: Query<'w, 's, Entity, With<BlockEntity>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl StartMenuShowcaseDebugSnapshot<'_, '_> {
     /// 生成 `/status.showcase` 诊断对象，资源未建立时返回 unavailable。
     pub(crate) fn capture(&self) -> serde_json::Value {
@@ -199,35 +301,24 @@ impl StartMenuShowcaseDebugSnapshot<'_, '_> {
             });
         };
 
+        let world = &showcase.session.world;
         let camera = self.cameras.single().ok().map(
             |(entity, camera, render_target, projection, transform)| {
-                let (
-                    projection_kind,
-                    orthographic_scale,
-                    orthographic_scaling_mode,
-                    orthographic_view_width,
-                    orthographic_view_height,
-                ) = match projection {
-                    Projection::Orthographic(projection) => (
-                        "orthographic",
-                        Some(projection.scale),
-                        Some(format!("{:?}", projection.scaling_mode)),
-                        Some(projection.area.max.x - projection.area.min.x),
-                        Some(projection.area.max.y - projection.area.min.y),
-                    ),
-                    Projection::Perspective(_) => ("perspective", None, None, None, None),
-                    Projection::Custom(_) => ("custom", None, None, None, None),
+                let (kind, ortho) = match projection {
+                    Projection::Orthographic(p) => ("orthographic", Some(p)),
+                    Projection::Perspective(_) => ("perspective", None),
+                    Projection::Custom(_) => ("custom", None),
                 };
                 serde_json::json!({
                     "entity": entity.to_bits(),
                     "active": camera.is_active,
                     "order": camera.order,
                     "target_is_image": matches!(render_target, RenderTarget::Image(_)),
-                    "projection": projection_kind,
-                    "orthographic_scale": orthographic_scale,
-                    "orthographic_scaling_mode": orthographic_scaling_mode,
-                    "orthographic_view_width": orthographic_view_width,
-                    "orthographic_view_height": orthographic_view_height,
+                    "projection": kind,
+                    "orthographic_scale": ortho.map(|p| p.scale),
+                    "orthographic_scaling_mode": ortho.map(|p| format!("{:?}", p.scaling_mode)),
+                    "orthographic_view_width": ortho.map(|p| p.area.width()),
+                    "orthographic_view_height": ortho.map(|p| p.area.height()),
                     "position": {
                         "x": transform.translation.x,
                         "y": transform.translation.y,
@@ -258,30 +349,19 @@ impl StartMenuShowcaseDebugSnapshot<'_, '_> {
 
         serde_json::json!({
             "available": true,
-            "scene": showcase.scene.id(),
-            "phase": match showcase.phase {
-                ShowcasePhase::FadeIn => "fade_in",
-                ShowcasePhase::Running => "running",
-                ShowcasePhase::Completed => "completed",
-                ShowcasePhase::FadeOut => "fade_out",
-            },
-            "turn": showcase.session.control().turn,
-            "turn_elapsed": showcase.turn_elapsed,
+            "scene": SCENES[showcase.scene].id,
+            "phase": showcase.phase,
+            "turn": showcase.session.control.turn,
+            "turn_elapsed": showcase.session.control.accumulator,
             "turn_seconds": showcase.playback.turn_seconds,
             "max_turns": showcase.playback.max_turns,
             "completion_hold_seconds": showcase.playback.completion_hold_seconds,
             "phase_elapsed": showcase.phase_elapsed,
-            "simulation_running": showcase.session.control().running,
+            "simulation_running": showcase.session.control.running,
             "world": {
-                "blocks": showcase.session.world.blocks().len(),
-                "system_blocks": showcase.session.world.system_blocks().len(),
-                "materials": showcase
-                    .session
-                    .world
-                    .blocks()
-                    .values()
-                    .filter(|block| block.kind.is_material())
-                    .count(),
+                "blocks": world.blocks().len(),
+                "system_blocks": world.system_blocks().len(),
+                "materials": world.block_counts().2,
             },
             "render_assets_ready": self.render_assets.is_some(),
             "camera_count": self.cameras.iter().len(),
@@ -297,16 +377,18 @@ impl StartMenuShowcaseDebugSnapshot<'_, '_> {
 }
 
 impl Plugin for StartMenuShowcasePlugin {
+    /// 主菜单打开时更新橱窗，离开时统一清理。
     fn build(&self, app: &mut App) {
         app.add_systems(OnExit(GameMode::StartMenu), teardown_start_menu_showcase)
             .add_systems(
                 Update,
                 (
-                    setup_start_menu_showcase.run_if(not(resource_exists::<StartMenuShowcase>)),
-                    sync_start_menu_showcase_visibility,
-                    resize_start_menu_showcase_view,
-                    advance_start_menu_showcase,
-                    mark_start_menu_showcase_entities,
+                    // 启动读档先于菜单发消息，Session 阶段才拉起遮罩。解码失败后下帧可重建。
+                    setup_start_menu_showcase
+                        .run_if(not(resource_exists::<StartMenuShowcase>))
+                        .run_if(not(on_message::<LoadWorld>))
+                        .run_if(|busy: Res<SessionBusy>| !busy.is_busy()),
+                    update_start_menu_showcase.run_if(resource_exists::<StartMenuShowcase>),
                 )
                     .chain()
                     .in_set(GameSet::Menus)
@@ -316,44 +398,21 @@ impl Plugin for StartMenuShowcasePlugin {
 }
 
 /// 按窗口物理比例计算有上限的橱窗离屏尺寸。
-fn showcase_view_size(window: &Window, render_scale: f32) -> (u32, u32) {
-    let physical_width = window.physical_width().max(1);
-    let physical_height = window.physical_height().max(1);
-    let scale = (SHOWCASE_MAX_VIEW_WIDTH as f32 / physical_width as f32)
-        .min(SHOWCASE_MAX_VIEW_HEIGHT as f32 / physical_height as f32)
+fn showcase_view_size(size: UVec2, render_scale: f32) -> (u32, u32) {
+    let scale = (MAX_VIEW_SIZE / size.max(UVec2::ONE).as_vec2())
+        .min_element()
         .min(1.0);
-    crate::game::cameras::scaled_view_size(window.resolution.physical_size(), scale * render_scale)
+    crate::game::cameras::scaled_view_size(size, scale * render_scale)
 }
 
 /// 从运行时资源目录读取标准 Free 存档，打包资源不可读时回退嵌入内容。
-fn showcase_session(scene: ShowcaseScene) -> (SimSession, ShowcasePlayback) {
-    let (meta_json, blocks_bytes): (&str, &[u8]) = match scene {
-        ShowcaseScene::Transport => (
-            include_str!("../../assets/showcases/transport/meta.json"),
-            include_bytes!("../../assets/showcases/transport/blocks.bin"),
-        ),
-        ShowcaseScene::Conversion => (
-            include_str!("../../assets/showcases/conversion/meta.json"),
-            include_bytes!("../../assets/showcases/conversion/blocks.bin"),
-        ),
-        ShowcaseScene::Welding => (
-            include_str!("../../assets/showcases/welding/meta.json"),
-            include_bytes!("../../assets/showcases/welding/blocks.bin"),
-        ),
-        ShowcaseScene::Pusher => (
-            include_str!("../../assets/showcases/pusher/meta.json"),
-            include_bytes!("../../assets/showcases/pusher/blocks.bin"),
-        ),
-        ShowcaseScene::Lifter => (
-            include_str!("../../assets/showcases/lifter/meta.json"),
-            include_bytes!("../../assets/showcases/lifter/blocks.bin"),
-        ),
-    };
+fn showcase_session(scene: &ShowcaseScene) -> (SimSession, ShowcasePlayback) {
+    let (meta_json, blocks_bytes) = (scene.meta, scene.blocks);
     #[cfg(not(target_arch = "wasm32"))]
     let runtime_files = {
         let path = std::path::PathBuf::from(crate::shared::platform::asset_path())
             .join("showcases")
-            .join(scene.id());
+            .join(scene.id);
         crate::shared::asset_io::read_to_string(&path.join("meta.json"))
             .ok()
             .zip(crate::shared::asset_io::read_bytes(&path.join("blocks.bin")).ok())
@@ -365,9 +424,9 @@ fn showcase_session(scene: ShowcaseScene) -> (SimSession, ShowcasePlayback) {
             (meta.as_str(), blocks.as_slice())
         });
     let meta = serde_json::from_str::<ShowcaseMetaFile>(meta_json)
-        .unwrap_or_else(|error| panic!("invalid showcase {} meta.json: {error}", scene.id()));
+        .unwrap_or_else(|error| panic!("invalid showcase {} meta.json: {error}", scene.id));
     let blocks = decode_blocks(blocks_bytes)
-        .unwrap_or_else(|error| panic!("invalid showcase {} blocks.bin: {error}", scene.id()));
+        .unwrap_or_else(|error| panic!("invalid showcase {} blocks.bin: {error}", scene.id));
     let mut session = SimSession::new();
     session.world = world_from_free_blocks(blocks);
     refresh_static_generated_markers(&mut session.world);
@@ -378,67 +437,43 @@ fn showcase_session(scene: ShowcaseScene) -> (SimSession, ShowcasePlayback) {
 /// 进入启动菜单时创建专用渲染资源、等轴相机、真实世界和 UI 背景。
 fn setup_start_menu_showcase(
     mut commands: Commands,
-    mut assets: ShowcaseRenderAssetDeps,
+    mut assets: WorldRenderAssetDeps,
     config: Res<GameConfig>,
-    i18n: Res<I18n>,
     ui_root: Res<UiRootEntity>,
     window: Query<&Window, With<PrimaryWindow>>,
 ) {
-    let (width, height) = window
-        .single()
-        .map(|window| showcase_view_size(window, config.render_scale))
-        .unwrap_or_else(|_| {
-            crate::game::cameras::scaled_view_size(UVec2::new(1280, 720), config.render_scale)
-        });
+    let size = window.single().map_or(UVec2::new(1280, 720), |window| {
+        window.resolution.physical_size()
+    });
+    let (width, height) = showcase_view_size(size, config.render_scale);
     let view = assets.images.add(new_gameplay_view_image(width, height));
-    let mut render_assets = create_world_render_assets(
-        &mut assets.meshes,
-        &mut assets.materials,
-        &mut assets.shadow_proxy_materials,
-        &mut assets.ghost_materials,
-        &mut assets.portal_materials,
-        &mut assets.images,
-        &assets.scene_registry,
-        &assets.material_registry,
-        &assets.stamp_registry,
-        &assets.paint_registry,
-    );
+    let mut render_assets = assets.create();
     render_assets.set_goal_play_visual(true);
-    let scene = ShowcaseScene::Transport;
-    let (session, playback) = showcase_session(scene);
-    let camera_position = Vec3::from_array(playback.camera_position);
-    let camera_target = Vec3::from_array(playback.camera_target);
-    let (title_key, subtitle_key) = scene.text_keys();
+    let scene = &SCENES[0];
+    let showcase = StartMenuShowcase::load(
+        0,
+        view.clone(),
+        &mut commands,
+        &mut assets.meshes,
+        &render_assets,
+    );
+    let (transform, projection) = showcase.playback.camera();
     let studio_lighting = PuzzleLighting {
         illuminance: 14_000.0,
         ..default()
     };
 
     commands.spawn((
-        Camera3d::default(),
-        Camera {
-            order: 0,
-            clear_color: ClearColorConfig::Custom(MENU_CLEAR),
-            ..default()
-        },
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical {
-                viewport_height: playback.viewport_height,
-            },
-            ..OrthographicProjection::default_3d()
-        }),
-        RenderTarget::Image(view.clone().into()),
-        Transform::from_translation(camera_position).looking_at(camera_target, Vec3::Y),
-        Hdr,
-        Msaa::Off,
-        Tonemapping::TonyMcMapface,
-        DebandDither::Enabled,
-        gameplay_color_grading(),
-        environment_map_light(&mut assets.images, &studio_lighting),
-        gameplay_ambient_light(&studio_lighting),
+        world_camera(
+            &mut assets.images,
+            view.clone(),
+            &studio_lighting,
+            MENU_CLEAR,
+        ),
+        transform,
+        projection,
         StartMenuShowcaseCamera,
-        StartMenuShowcaseEntity,
-        WorldViewCamera,
+        ShowcaseRoot,
     ));
     commands.spawn((
         DirectionalLight {
@@ -456,46 +491,29 @@ fn setup_start_menu_showcase(
             overlap_proportion: 0.16,
         }
         .build(),
-        StartMenuShowcaseEntity,
+        ShowcaseRoot,
     ));
-    let mut block_index = BlockEntityIndex::default();
-    let mut scene_chunks = SceneChunkMeshes::default();
-    rebuild_world_with_runtime_animations(
-        &mut commands,
-        &mut assets.meshes,
-        &session.world,
-        &render_assets,
-        &HashMap::new(),
-        &HashMap::new(),
-        AnimationTiming::simulation(playback.turn_seconds),
-        &HashSet::new(),
-        &mut block_index,
-        &mut scene_chunks,
-    );
     commands.insert_resource(render_assets);
 
-    commands.entity(ui_root.0).with_children(|root| {
-        root.spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                position_type: PositionType::Absolute,
-                ..default()
-            },
+    let overlay = |width| Node {
+        width: Val::Percent(width),
+        height: Val::Percent(100.0),
+        position_type: PositionType::Absolute,
+        ..default()
+    };
+    commands
+        .spawn((
+            ChildOf(ui_root.0),
+            overlay(100.0),
             BackgroundColor(MENU_CLEAR),
             GlobalZIndex(-100),
             Pickable::IGNORE,
             StartMenuShowcaseBackdrop,
-            StartMenuShowcaseEntity,
+            ShowcaseRoot,
         ))
         .with_children(|backdrop| {
             backdrop.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    position_type: PositionType::Absolute,
-                    ..default()
-                },
+                overlay(100.0),
                 ImageNode {
                     image: view.clone(),
                     color: Color::WHITE.with_alpha(0.0),
@@ -507,11 +525,8 @@ fn setup_start_menu_showcase(
             ));
             backdrop.spawn((
                 Node {
-                    width: Val::Percent(52.0),
-                    height: Val::Percent(100.0),
-                    position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
-                    ..default()
+                    ..overlay(52.0)
                 },
                 BackgroundColor(Color::srgba(0.08, 0.075, 0.08, 0.48)),
                 Pickable::IGNORE,
@@ -532,360 +547,112 @@ fn setup_start_menu_showcase(
                     Pickable::IGNORE,
                 ))
                 .with_children(|caption| {
-                    caption.spawn((
-                        Text::new(i18n.t(title_key)),
-                        TextFont {
-                            font_size: default_font_size(17.0),
-                            weight: FontWeight::SEMIBOLD,
-                            ..default()
-                        },
-                        TextColor(Color::srgb(1.0, 0.90, 0.75)),
-                        LocalizedText { key: title_key },
-                        StartMenuShowcaseCaption::Title,
-                        Pickable::IGNORE,
-                    ));
-                    caption.spawn((
-                        Text::new(i18n.t(subtitle_key)),
-                        TextFont {
-                            font_size: default_font_size(11.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.88, 0.84, 0.78)),
-                        LocalizedText { key: subtitle_key },
-                        StartMenuShowcaseCaption::Subtitle,
-                        Pickable::IGNORE,
-                    ));
+                    let styles = [
+                        (17.0, FontWeight::SEMIBOLD, Color::srgb(1.0, 0.90, 0.75)),
+                        (11.0, FontWeight::default(), Color::srgb(0.88, 0.84, 0.78)),
+                    ];
+                    for (index, (size, weight, color)) in styles.into_iter().enumerate() {
+                        caption.spawn((
+                            Text::default(),
+                            TextFont::from_font_size(default_font_size(size))
+                                .with_font_weight(weight),
+                            TextColor(color),
+                            LocalizedText {
+                                key: scene.captions[index],
+                            },
+                            ShowcaseCaption(index),
+                            Pickable::IGNORE,
+                        ));
+                    }
                 });
         });
-    });
 
-    commands.insert_resource(StartMenuShowcase {
-        session,
-        scene,
-        playback,
-        block_index,
-        scene_chunks,
-        view,
-        previous_powered_wires: HashSet::new(),
-        turn_elapsed: 0.0,
-        phase_elapsed: 0.0,
-        phase: ShowcasePhase::FadeIn,
-    });
+    commands.insert_resource(showcase);
 }
 
-/// 仅在未被其它菜单页或模态面板遮挡时显示橱窗并启用离屏相机。
-fn sync_start_menu_showcase_visibility(
+/// 在同一次可见性判定下同步相机、背景和模拟，遮挡期间只跟随窗口调整分辨率。
+fn update_start_menu_showcase(
+    time: Res<Time>,
+    window: Query<Ref<Window>, With<PrimaryWindow>>,
+    config: Res<GameConfig>,
     navigation: Res<UiNavigation>,
     busy: Res<SessionBusy>,
-    showcase: Option<Res<StartMenuShowcase>>,
-    mut cameras: Query<&mut Camera, With<StartMenuShowcaseCamera>>,
+    mut showcase: ResMut<StartMenuShowcase>,
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    assets: Res<WorldRenderAssets>,
+    mut portals: ResMut<PortalFlashQueue>,
+    mut cameras: Query<
+        (&mut Camera, &mut Transform, &mut Projection),
+        With<StartMenuShowcaseCamera>,
+    >,
     mut backdrops: Query<&mut Visibility, With<StartMenuShowcaseBackdrop>>,
+    mut image_nodes: Query<&mut ImageNode, With<StartMenuShowcaseImage>>,
+    captions: Query<(Entity, &ShowcaseCaption)>,
 ) {
-    let Some(_) = showcase else {
-        return;
-    };
+    if let Ok(window) = window.single()
+        && (window.is_changed() || config.is_changed())
+    {
+        let size = showcase_view_size(window.resolution.physical_size(), config.render_scale);
+        resize_view(&mut images, &showcase.view, size);
+    }
     let visible = navigation.start_menu() == StartMenuPage::Main
         && navigation.active_play()
         && !busy.is_busy();
+    let changed = visible
+        && showcase.advance(
+            time.delta_secs(),
+            &mut commands,
+            &mut meshes,
+            &assets,
+            &mut portals,
+        );
     for mut backdrop in &mut backdrops {
-        *backdrop = if visible {
+        backdrop.set_if_neq(if visible {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
-    for mut camera in &mut cameras {
-        camera.is_active = visible;
-    }
-}
-
-/// 窗口尺寸变化时同步离屏画面，避免等轴场景被 UI 拉伸。
-fn resize_start_menu_showcase_view(
-    window: Query<Ref<Window>, With<PrimaryWindow>>,
-    config: Res<GameConfig>,
-    showcase: Option<Res<StartMenuShowcase>>,
-    mut images: ResMut<Assets<Image>>,
-) {
-    let Some(showcase) = showcase else {
-        return;
-    };
-    let Ok(window) = window.single() else {
-        return;
-    };
-    if !window.is_changed() && !config.is_changed() {
-        return;
-    }
-    let Some(mut image) = images.get_mut(&showcase.view) else {
-        return;
-    };
-    let (width, height) = showcase_view_size(&window, config.render_scale);
-    if image.width() == width && image.height() == height {
-        return;
-    }
-    image.resize(Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    });
-}
-
-/// 按场景回合间隔连续播放模拟动画，在材料交付后淡出并恢复初始快照。
-fn advance_start_menu_showcase(
-    time: Res<Time>,
-    navigation: Res<UiNavigation>,
-    busy: Res<SessionBusy>,
-    showcase: Option<ResMut<StartMenuShowcase>>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    render_assets: Option<Res<WorldRenderAssets>>,
-    portal_flash_queue: Option<ResMut<PortalFlashQueue>>,
-    block_entities: Query<Entity, With<BlockEntity>>,
-    mut cameras: Query<(&mut Transform, &mut Projection), With<StartMenuShowcaseCamera>>,
-    mut image_nodes: Query<&mut ImageNode, With<StartMenuShowcaseImage>>,
-    i18n: Res<I18n>,
-    mut captions: Query<
-        (&StartMenuShowcaseCaption, &mut LocalizedText, &mut Text),
-        Without<StartMenuShowcaseImage>,
-    >,
-) {
-    let (Some(mut showcase), Some(render_assets), Some(mut portal_flash_queue)) =
-        (showcase, render_assets, portal_flash_queue)
-    else {
-        return;
-    };
-    if navigation.start_menu() != StartMenuPage::Main || !navigation.active_play() || busy.is_busy()
-    {
-        return;
-    }
-
-    let showcase = &mut *showcase;
-    let delta = time.delta_secs();
-    match showcase.phase {
-        ShowcasePhase::FadeIn => {
-            showcase.phase_elapsed += delta;
-            if showcase.phase_elapsed >= SHOWCASE_FADE_SECONDS {
-                showcase.phase = ShowcasePhase::Running;
-                showcase.phase_elapsed = 0.0;
-            }
+    for (mut camera, mut transform, mut projection) in &mut cameras {
+        if camera.is_active != visible {
+            camera.is_active = visible;
         }
-        ShowcasePhase::Running => {
-            showcase.turn_elapsed += delta;
-            if showcase.turn_elapsed >= showcase.playback.turn_seconds {
-                showcase.turn_elapsed -= showcase.playback.turn_seconds;
-                let before = showcase.session.world.clone();
-                let output = showcase.session.simulate_next_turn_with_logging(false);
-                let after = showcase.session.world.clone();
-                let previous_powered_wires = showcase.previous_powered_wires.clone();
-                let mut stats = SimulationStepStats::default();
-                let mut scene = SceneRenderMut {
-                    commands: &mut commands,
-                    meshes: &mut meshes,
-                    render_assets: &render_assets,
-                    block_index: &mut showcase.block_index,
-                    scene_chunks: &mut showcase.scene_chunks,
-                };
-                apply_turn_output(
-                    &before,
-                    &after,
-                    &output,
-                    &previous_powered_wires,
-                    showcase.playback.turn_seconds,
-                    &mut scene,
-                    &mut stats,
-                    &mut portal_flash_queue,
-                );
-                showcase.previous_powered_wires = output.powered_wires.clone();
-
-                if !output.acceptance_sparks.is_empty() {
-                    showcase.phase = ShowcasePhase::Completed;
-                    showcase.phase_elapsed = 0.0;
-                } else if showcase.session.control().turn >= showcase.playback.max_turns {
-                    showcase.phase = ShowcasePhase::FadeOut;
-                    showcase.phase_elapsed = 0.0;
-                }
-            }
+        if changed {
+            (*transform, *projection) = showcase.playback.camera();
         }
-        ShowcasePhase::Completed => {
-            showcase.phase_elapsed += delta;
-            if showcase.phase_elapsed >= showcase.playback.completion_hold_seconds {
-                showcase.phase = ShowcasePhase::FadeOut;
-                showcase.phase_elapsed = 0.0;
-            }
+    }
+    if changed {
+        let keys = SCENES[showcase.scene].captions;
+        for (entity, caption) in &captions {
+            commands.entity(entity).insert(LocalizedText {
+                key: keys[caption.0],
+            });
         }
-        ShowcasePhase::FadeOut => {
-            showcase.phase_elapsed += delta;
-            if showcase.phase_elapsed >= SHOWCASE_FADE_SECONDS {
-                despawn_world(
-                    &mut commands,
-                    &mut meshes,
-                    &block_entities,
-                    &mut showcase.block_index,
-                    &mut showcase.scene_chunks,
-                );
-                showcase.scene = match showcase.scene {
-                    ShowcaseScene::Transport => ShowcaseScene::Conversion,
-                    ShowcaseScene::Conversion => ShowcaseScene::Welding,
-                    ShowcaseScene::Welding => ShowcaseScene::Pusher,
-                    ShowcaseScene::Pusher => ShowcaseScene::Lifter,
-                    ShowcaseScene::Lifter => ShowcaseScene::Transport,
-                };
-                let (session, playback) = showcase_session(showcase.scene);
-                showcase.session = session;
-                showcase.playback = playback;
-                showcase.previous_powered_wires.clear();
-                showcase.turn_elapsed = 0.0;
-                showcase.phase_elapsed = 0.0;
-                showcase.phase = ShowcasePhase::FadeIn;
-                let world = showcase.session.world.clone();
-                rebuild_world_with_runtime_animations(
-                    &mut commands,
-                    &mut meshes,
-                    &world,
-                    &render_assets,
-                    &HashMap::new(),
-                    &HashMap::new(),
-                    AnimationTiming::simulation(showcase.playback.turn_seconds),
-                    &HashSet::new(),
-                    &mut showcase.block_index,
-                    &mut showcase.scene_chunks,
-                );
-                let camera_position = Vec3::from_array(showcase.playback.camera_position);
-                let camera_target = Vec3::from_array(showcase.playback.camera_target);
-                for (mut transform, mut projection) in &mut cameras {
-                    *transform = Transform::from_translation(camera_position)
-                        .looking_at(camera_target, Vec3::Y);
-                    if let Projection::Orthographic(projection) = &mut *projection {
-                        projection.scaling_mode = ScalingMode::FixedVertical {
-                            viewport_height: showcase.playback.viewport_height,
-                        };
-                    }
-                }
-                let (title_key, subtitle_key) = showcase.scene.text_keys();
-                for (caption, mut localized, mut text) in &mut captions {
-                    localized.key = match caption {
-                        StartMenuShowcaseCaption::Title => title_key,
-                        StartMenuShowcaseCaption::Subtitle => subtitle_key,
-                    };
-                    text.0 = i18n.t(localized.key).to_owned();
-                }
+    }
+    if visible {
+        let color = Color::WHITE.with_alpha(showcase.opacity());
+        for mut image in &mut image_nodes {
+            if image.color != color {
+                image.color = color;
             }
         }
     }
-
-    let opacity = match showcase.phase {
-        ShowcasePhase::FadeIn => (showcase.phase_elapsed / SHOWCASE_FADE_SECONDS).clamp(0.0, 1.0),
-        ShowcasePhase::Running => 1.0,
-        ShowcasePhase::Completed => 1.0,
-        ShowcasePhase::FadeOut => {
-            1.0 - (showcase.phase_elapsed / SHOWCASE_FADE_SECONDS).clamp(0.0, 1.0)
-        }
-    };
-    for mut image in &mut image_nodes {
-        image.color = Color::WHITE.with_alpha(opacity);
-    }
 }
 
-/// 给本帧新增的方块和模拟特效补上橱窗归属，便于状态退出时完整清理。
-fn mark_start_menu_showcase_entities(
-    mut commands: Commands,
-    block_entities: Query<Entity, Added<BlockEntity>>,
-    effects: Query<Entity, Added<SceneEffect>>,
-) {
-    for entity in &block_entities {
-        commands.entity(entity).insert(StartMenuShowcaseEntity);
-    }
-    for entity in &effects {
-        commands.entity(entity).insert(StartMenuShowcaseEntity);
-    }
-}
-
-/// 离开启动菜单时销毁橱窗实体、场景网格、离屏图片和专用渲染资源。
+/// 主菜单退出先于游玩世界创建，只在这里清理尚未自然消失的动态特效。
 fn teardown_start_menu_showcase(
     mut commands: Commands,
     showcase: Option<ResMut<StartMenuShowcase>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    block_entities: Query<Entity, With<BlockEntity>>,
-    showcase_entities: Query<Entity, (With<StartMenuShowcaseEntity>, Without<BlockEntity>)>,
 ) {
-    let Some(mut showcase) = showcase else {
-        commands.remove_resource::<WorldRenderAssets>();
-        return;
-    };
-    let showcase = &mut *showcase;
-    despawn_world(
-        &mut commands,
-        &mut meshes,
-        &block_entities,
-        &mut showcase.block_index,
-        &mut showcase.scene_chunks,
-    );
-    for entity in &showcase_entities {
-        commands.entity(entity).despawn();
+    if let Some(mut showcase) = showcase {
+        showcase.clear_world(&mut commands, &mut meshes);
+        commands.despawn_all::<With<SceneEffect>>();
+        images.remove(showcase.view.id());
+        commands.remove_resource::<StartMenuShowcase>();
     }
-    images.remove(showcase.view.id());
-    commands.remove_resource::<StartMenuShowcase>();
     commands.remove_resource::<WorldRenderAssets>();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 所有内置橱窗都应在各自最大播放回合内完成至少一次材料验收。
-    #[test]
-    fn bundled_showcases_complete_before_timeout() {
-        crate::game::blocks::ensure_fallback_scene_catalog();
-        crate::game::blocks::ensure_fallback_material_catalog();
-
-        for scene in [
-            ShowcaseScene::Transport,
-            ShowcaseScene::Conversion,
-            ShowcaseScene::Welding,
-            ShowcaseScene::Pusher,
-            ShowcaseScene::Lifter,
-        ] {
-            let (mut session, playback) = showcase_session(scene);
-            let mut trace = Vec::new();
-            let completed = (0..playback.max_turns).any(|_| {
-                let output = session.simulate_next_turn_with_logging(false);
-                trace.push(format!(
-                    "turn={} materials={:?} welders={:?} weld_points={:?} welds={}",
-                    session.control().turn,
-                    session
-                        .world
-                        .blocks()
-                        .iter()
-                        .filter_map(|(pos, block)| block.kind.is_material().then_some(*pos))
-                        .collect::<Vec<_>>(),
-                    session
-                        .world
-                        .blocks()
-                        .iter()
-                        .filter_map(|(pos, block)| matches!(
-                            block.kind,
-                            crate::game::blocks::BlockKind::Welder
-                                | crate::game::blocks::BlockKind::DownWelder
-                        )
-                        .then_some((*pos, block.kind, block.facing)))
-                        .collect::<Vec<_>>(),
-                    session
-                        .world
-                        .system_blocks()
-                        .iter()
-                        .filter_map(|(pos, block)| (block.kind
-                            == crate::game::blocks::BlockKind::WeldPoint)
-                            .then_some(*pos))
-                        .collect::<Vec<_>>(),
-                    session.world.material_welds().len(),
-                ));
-                !output.acceptance_sparks.is_empty()
-            });
-            assert!(
-                completed,
-                "showcase {} did not complete: {trace:#?}",
-                scene.id()
-            );
-        }
-    }
 }

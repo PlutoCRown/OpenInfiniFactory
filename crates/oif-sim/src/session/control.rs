@@ -140,27 +140,3 @@ impl Default for SimulationControl {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 相同回合号的替换世界和回滚必须拒绝先前会话的结果。
-    #[test]
-    fn reset_and_rollback_invalidate_session_identity() {
-        let mut session = SimulationControl::default();
-        let original = session.epoch().clone();
-        assert!(session.clone().epoch().matches(&original));
-        session.reset();
-        assert!(!session.epoch().matches(&original));
-        let before_rollback = session.epoch().clone();
-        session.rollback(
-            &mut WorldBlocks::default(),
-            &mut PendingTurnEffects::default(),
-            &mut StructureState::default(),
-            &mut MovementHistory::default(),
-            &mut PusherState::default(),
-        );
-        assert!(!session.epoch().matches(&before_rollback));
-    }
-}

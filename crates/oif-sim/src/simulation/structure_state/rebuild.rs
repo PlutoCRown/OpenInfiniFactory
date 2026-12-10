@@ -1,9 +1,21 @@
 use super::{
-    AcceptorStructure, BlockId, GravitySupportContact, GridBounds, HashMap, HashSet, IVec3,
-    Structure, StructureId, StructureKind, StructureState, WorldBlocks, factory_faces_connect,
-    factory_structure, material_id_to_pos, material_structure_from, material_weld_neighbors,
-    signal_offsets,
+    AcceptorStructure, FACE_NORMALS, GravitySupportContact, GridBounds, HashMap, HashSet, IVec3,
+    MaterialGraph, Structure, StructureId, StructureKind, StructureState, WorldBlocks,
+    factory_faces_connect, factory_structure,
 };
+
+/// 成员身份一致时同时继承旧结构编号和支撑记录。
+type MaterialHistory = HashMap<Vec<u64>, (StructureId, Vec<GravitySupportContact>)>;
+
+/// 对材料成员身份排序，使重建后的结构可以沿用先前的编号和支撑。
+fn member_key(world: &WorldBlocks, positions: &HashSet<IVec3>) -> Vec<u64> {
+    let mut ids: Vec<_> = positions
+        .iter()
+        .filter_map(|pos| world.blocks.get(pos).map(|block| block.id.0))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
 
 impl StructureState {
     pub fn clear(&mut self) {
@@ -25,27 +37,12 @@ impl StructureState {
         StructureId(self.next_structure_id)
     }
 
-    /// 全量重建工厂连通、场景锚定、变形组、验收口与材料
-    pub fn rebuild_for_simulation(&mut self, world: &WorldBlocks) {
-        self.rebuild_for_simulation_mode(world, true);
-    }
-
     /// 游戏运行时重建结构，推杆 deform 延迟到结构首次实际动作
     pub fn rebuild_for_runtime(&mut self, world: &WorldBlocks) {
-        self.rebuild_for_simulation_mode(world, false);
-    }
-
-    /// 按需重建完整结构；模拟开局可延迟尚未动作的推杆 deform
-    fn rebuild_for_simulation_mode(&mut self, world: &WorldBlocks, rebuild_deform: bool) {
         *self = Self::default();
         self.append_factory_structures(world);
-        let factory_ids: Vec<_> = self.structures.keys().copied().collect();
-        self.refresh_factory_anchors(world, factory_ids);
-        if rebuild_deform {
-            self.rebuild_all_factory_deform(world);
-        }
         self.append_acceptor_structures(world);
-        self.append_material_structures(world, &HashMap::new(), &HashMap::new());
+        self.append_material_structures(world, MaterialHistory::new());
     }
 
     /// 开局轻量：已有工厂缓存则只刷新材料/验收口；否则全量重建
@@ -56,7 +53,7 @@ impl StructureState {
             .values()
             .any(|structure| structure.kind == StructureKind::Factory)
         {
-            self.rebuild_for_simulation_mode(world, false);
+            self.rebuild_for_runtime(world);
             return;
         }
         self.acceptor_structures.clear();
@@ -78,9 +75,9 @@ impl StructureState {
     pub fn rebuild_factory_for_debug(&mut self, world: &WorldBlocks) {
         self.retain_factory_only();
         self.append_factory_structures(world);
-        let factory_ids: Vec<_> = self.structures.keys().copied().collect();
-        self.refresh_factory_anchors(world, factory_ids);
-        self.rebuild_all_factory_deform(world);
+        for structure in self.structures.values_mut() {
+            structure.rebuild_deform(world);
+        }
     }
 
     /// 只在材料成员或连接变化时重建，保持静止/整体移动结构的运行历史
@@ -92,87 +89,58 @@ impl StructureState {
         {
             return;
         }
-        let mut previous_ids: HashMap<Vec<u64>, StructureId> = HashMap::new();
-        let mut previous_support: HashMap<StructureId, Vec<GravitySupportContact>> = HashMap::new();
-        for (id, structure) in &self.structures {
-            if structure.kind != StructureKind::Material {
-                continue;
+        let mut history = MaterialHistory::new();
+        for (&id, structure) in &mut self.structures {
+            if structure.kind == StructureKind::Material {
+                history.insert(
+                    member_key(world, &structure.positions),
+                    (id, std::mem::take(&mut structure.gravity_support)),
+                );
             }
-            let mut members: Vec<u64> = structure
-                .positions
-                .iter()
-                .filter_map(|pos| world.blocks.get(pos).map(|block| block.id.0))
-                .collect();
-            members.sort_unstable();
-            previous_ids.insert(members, *id);
-            previous_support.insert(*id, structure.gravity_support.clone());
         }
         self.retain_factory_only();
-        self.append_material_structures(world, &previous_ids, &previous_support);
+        self.append_material_structures(world, history);
     }
 
     /// 编辑变更：只拆/重建触及的材料连通，避免整图材料洪水
     fn apply_material_edit(&mut self, world: &WorldBlocks, changed: &HashSet<IVec3>) {
-        let mut stale_ids: HashSet<StructureId> = HashSet::new();
-        let mut seeds: HashSet<IVec3> = HashSet::new();
-        for &pos in changed {
-            if let Some(&id) = self.structure_by_pos.get(&pos) {
-                if self
-                    .structures
-                    .get(&id)
-                    .is_some_and(|structure| structure.kind == StructureKind::Material)
-                {
-                    stale_ids.insert(id);
-                }
-            }
-            if world.is_material_at(pos) {
-                seeds.insert(pos);
-            }
+        // 工厂或场景的独立编辑不必扫描材料和焊缝，删除格仍需核对编辑前的结构。
+        if changed.iter().all(|&pos| {
+            !world.is_material_at(pos) && self.kind_at(pos) != Some(StructureKind::Material)
+        }) {
+            self.material_topology = Some(world.material_topology.clone());
+            return;
         }
-
-        let id_to_pos = material_id_to_pos(world);
-        let weld_neighbors = material_weld_neighbors(world);
-        for &pos in changed {
-            let Some(block) = world
+        let graph = MaterialGraph::new(world);
+        let mut seeds = changed.clone();
+        for pos in changed {
+            if let Some(block) = world
                 .blocks
-                .get(&pos)
-                .filter(|block| block.kind.is_material() && !block.id.is_none())
-            else {
-                continue;
-            };
-            for &other_id in weld_neighbors.get(&block.id).into_iter().flatten() {
-                let Some(&other_pos) = id_to_pos.get(&other_id) else {
-                    continue;
-                };
-                seeds.insert(other_pos);
-                if let Some(&id) = self.structure_by_pos.get(&other_pos) {
-                    if self
-                        .structures
-                        .get(&id)
-                        .is_some_and(|structure| structure.kind == StructureKind::Material)
-                    {
-                        stale_ids.insert(id);
-                    }
-                }
+                .get(pos)
+                .filter(|b| b.kind.is_material() && !b.id.is_none())
+            {
+                seeds.extend(graph.adjacent(block.id));
             }
         }
+        // 删除的格子仍须参与旧结构的失效计算，但不能作为新结构起点。
+        let stale_ids: HashSet<_> = seeds
+            .iter()
+            .filter_map(|&pos| {
+                let structure = self.structure(pos)?;
+                (structure.kind == StructureKind::Material).then_some(structure.id)
+            })
+            .collect();
+        seeds.retain(|&pos| world.is_material_at(pos));
 
-        let mut previous_ids: HashMap<Vec<u64>, StructureId> = HashMap::new();
-        let mut previous_support: HashMap<StructureId, Vec<GravitySupportContact>> = HashMap::new();
+        let mut history = MaterialHistory::new();
         for id in stale_ids {
             let Some(structure) = self.structures.remove(&id) else {
                 continue;
             };
-            let mut members: Vec<u64> = structure
-                .positions
-                .iter()
-                .filter_map(|pos| world.blocks.get(pos).map(|block| block.id.0))
-                .collect();
-            members.sort_unstable();
+            let members = member_key(world, &structure.positions);
             if !members.is_empty() {
-                previous_ids.insert(members, id);
+                history.insert(members, (id, structure.gravity_support));
             }
-            previous_support.insert(id, structure.gravity_support.clone());
             for pos in &structure.positions {
                 self.structure_by_pos.remove(pos);
                 if world.is_material_at(*pos) {
@@ -181,23 +149,10 @@ impl StructureState {
             }
         }
 
-        if seeds.is_empty() {
-            self.material_topology = Some(world.material_topology.clone());
-            return;
-        }
-        let mut starts: Vec<IVec3> = seeds.into_iter().collect();
-        starts.sort_by_key(|pos| (pos.x, pos.y, pos.z));
-        self.append_material_at_starts(
-            world,
-            &starts,
-            &previous_ids,
-            &previous_support,
-            &id_to_pos,
-            &weld_neighbors,
-        );
-        self.material_topology = Some(world.material_topology.clone());
+        self.append_material_at_starts(world, seeds.into_iter().collect(), history, &graph);
     }
 
+    /// 清除旧材料分量并恢复工厂位置索引。
     fn retain_factory_only(&mut self) {
         self.material_topology = None;
         self.structures
@@ -210,15 +165,19 @@ impl StructureState {
         }
     }
 
+    /// 从主层选取工厂种子，完成连通分组后更新所有工厂锚定。
     fn append_factory_structures(&mut self, world: &WorldBlocks) {
-        let starts: Vec<IVec3> = world
+        let starts = world
             .blocks
             .iter()
-            .filter_map(|(pos, block)| block.kind.is_factory().then_some(*pos))
-            .collect();
+            .filter_map(|(&pos, block)| block.kind.is_factory().then_some(pos));
         self.append_connected_factory_structures(world, starts);
+        for structure in self.structures.values_mut() {
+            refresh_factory_anchors(world, structure);
+        }
     }
 
+    /// 从世界中恢复验收目标，重置当前模拟的计数。
     fn append_acceptor_structures(&mut self, world: &WorldBlocks) {
         for stored in &world.acceptor_structures {
             self.acceptor_structures.push(AcceptorStructure {
@@ -229,154 +188,89 @@ impl StructureState {
         }
     }
 
-    fn append_material_structures(
-        &mut self,
-        world: &WorldBlocks,
-        previous_ids: &HashMap<Vec<u64>, StructureId>,
-        previous_support: &HashMap<StructureId, Vec<GravitySupportContact>>,
-    ) {
-        let id_to_pos = material_id_to_pos(world);
-        let weld_neighbors = material_weld_neighbors(world);
-        let mut starts: Vec<IVec3> = world
-            .blocks
-            .iter()
-            .filter_map(|(pos, block)| block.kind.is_material().then_some(*pos))
-            .collect();
-        starts.sort_by_key(|pos| (pos.x, pos.y, pos.z));
-        self.append_material_at_starts(
-            world,
-            &starts,
-            previous_ids,
-            previous_support,
-            &id_to_pos,
-            &weld_neighbors,
-        );
-        self.material_topology = Some(world.material_topology.clone());
+    /// 索引材料身份的同时收集所有重建起点。
+    fn append_material_structures(&mut self, world: &WorldBlocks, history: MaterialHistory) {
+        let mut starts = Vec::with_capacity(world.material_count);
+        let graph = MaterialGraph::collect(world, |pos| starts.push(pos));
+        self.append_material_at_starts(world, starts, history, &graph);
     }
 
+    /// 全量和局部重建均按同一坐标顺序分配结构身份。
     fn append_material_at_starts(
         &mut self,
         world: &WorldBlocks,
-        starts: &[IVec3],
-        previous_ids: &HashMap<Vec<u64>, StructureId>,
-        previous_support: &HashMap<StructureId, Vec<GravitySupportContact>>,
-        id_to_pos: &HashMap<BlockId, IVec3>,
-        weld_neighbors: &HashMap<BlockId, Vec<BlockId>>,
+        mut starts: Vec<IVec3>,
+        mut history: MaterialHistory,
+        graph: &MaterialGraph,
     ) {
-        let mut handled = self
-            .structure_by_pos
-            .keys()
-            .copied()
-            .collect::<HashSet<_>>();
-
-        for &start in starts {
-            if handled.contains(&start) || !world.is_material_at(start) {
+        starts.sort_by_key(|pos| (pos.x, pos.y, pos.z));
+        for start in starts {
+            if self.structure_by_pos.contains_key(&start) {
                 continue;
             }
-            let positions = material_structure_from(world, start, id_to_pos, weld_neighbors);
-            let mut members: Vec<u64> = positions
-                .iter()
-                .filter_map(|pos| world.blocks.get(pos).map(|block| block.id.0))
-                .collect();
-            members.sort_unstable();
-            let id = previous_ids
-                .get(&members)
-                .copied()
-                .unwrap_or_else(|| self.alloc_id());
-            let gravity_support = previous_support.get(&id).cloned().unwrap_or_default();
-            for pos in &positions {
-                handled.insert(*pos);
-                self.structure_by_pos.insert(*pos, id);
-            }
-            self.structures.insert(
-                id,
-                Structure {
-                    id,
-                    kind: StructureKind::Material,
-                    bounds: GridBounds::from_positions(&positions),
-                    positions_by_id: positions
-                        .iter()
-                        .filter_map(|pos| world.blocks.get(pos).map(|block| (block.id, *pos)))
-                        .collect(),
-                    positions,
-                    gravity_support,
-                    head_of: HashMap::new(),
-                    deform_groups: Vec::new(),
-                    action_to_groups: HashMap::new(),
-                    anchored_members: HashSet::new(),
-                },
-            );
+            let positions = graph.component(world, start);
+            let previous = if history.is_empty() {
+                None
+            } else {
+                history.remove(&member_key(world, &positions))
+            };
+            let (id, support) = previous.unwrap_or_else(|| (self.alloc_id(), Vec::new()));
+            self.index_component(world, id, StructureKind::Material, positions, support);
         }
+        self.material_topology = Some(world.material_topology.clone());
     }
 
+    /// 新建材料或工厂结构，同时刷新位置索引、身份映射与包围盒。
+    fn index_component(
+        &mut self,
+        world: &WorldBlocks,
+        id: StructureId,
+        kind: StructureKind,
+        positions: HashSet<IVec3>,
+        gravity_support: Vec<GravitySupportContact>,
+    ) {
+        self.structure_by_pos
+            .extend(positions.iter().map(|&pos| (pos, id)));
+        self.structures.insert(
+            id,
+            Structure {
+                id,
+                kind,
+                bounds: GridBounds::from_positions(&positions),
+                positions_by_id: positions
+                    .iter()
+                    .filter_map(|pos| world.blocks.get(pos).map(|block| (block.id, *pos)))
+                    .collect(),
+                positions,
+                gravity_support,
+                head_of: HashMap::new(),
+                deform_groups: Vec::new(),
+                action_to_groups: HashMap::new(),
+                anchored_members: HashSet::new(),
+            },
+        );
+    }
+
+    /// 按稳定顺序从尚未登记的格子扩展工厂分量。
     fn append_connected_factory_structures(
         &mut self,
         world: &WorldBlocks,
         starts: impl IntoIterator<Item = IVec3>,
     ) {
-        let mut handled: HashSet<IVec3> = self.structure_by_pos.keys().copied().collect();
         let mut starts: Vec<IVec3> = starts
             .into_iter()
-            .filter(|pos| world.is_factory_at(*pos) && !handled.contains(pos))
+            .filter(|pos| !self.structure_by_pos.contains_key(pos))
             .collect();
         starts.sort_by_key(|pos| (pos.x, pos.y, pos.z));
 
         for start in starts {
-            if handled.contains(&start) || !world.is_factory_at(start) {
+            if self.structure_by_pos.contains_key(&start) {
                 continue;
             }
 
             let positions = factory_structure(world, start);
             let id = self.alloc_id();
-            for pos in &positions {
-                handled.insert(*pos);
-                self.structure_by_pos.insert(*pos, id);
-            }
-            self.structures.insert(
-                id,
-                Structure {
-                    id,
-                    kind: StructureKind::Factory,
-                    bounds: GridBounds::from_positions(&positions),
-                    positions_by_id: positions
-                        .iter()
-                        .filter_map(|pos| world.blocks.get(pos).map(|block| (block.id, *pos)))
-                        .collect(),
-                    positions,
-                    gravity_support: Vec::new(),
-                    head_of: HashMap::new(),
-                    deform_groups: Vec::new(),
-                    action_to_groups: HashMap::new(),
-                    anchored_members: HashSet::new(),
-                },
-            );
-        }
-    }
-
-    /// 记录通过双方可连接面固定到场景的成员，不跨独立结构传播
-    fn refresh_factory_anchors(
-        &mut self,
-        world: &WorldBlocks,
-        ids: impl IntoIterator<Item = StructureId>,
-    ) {
-        for id in ids {
-            let Some(structure) = self.structures.get_mut(&id) else {
-                continue;
-            };
-            if structure.kind != StructureKind::Factory {
-                continue;
-            }
-            structure.anchored_members = structure
-                .positions
-                .iter()
-                .copied()
-                .filter(|pos| {
-                    signal_offsets().into_iter().any(|offset| {
-                        let neighbor = *pos + offset;
-                        world.is_scene_at(neighbor) && factory_faces_connect(world, *pos, neighbor)
-                    })
-                })
-                .collect();
+            self.index_component(world, id, StructureKind::Factory, positions, Vec::new());
         }
     }
 
@@ -386,72 +280,50 @@ impl StructureState {
             return;
         }
 
-        let mut seed_positions: HashSet<IVec3> = HashSet::new();
-        let mut stale_ids: HashSet<StructureId> = HashSet::new();
-
+        let mut seed_positions = changed.clone();
+        let mut stale_ids = HashSet::new();
         for &pos in changed {
-            if let Some(id) = self.structure_by_pos.get(&pos).copied() {
-                if let Some(structure) = self.structures.get(&id) {
-                    if structure.kind == StructureKind::Factory {
-                        stale_ids.insert(id);
-                        seed_positions.extend(structure.positions.iter().copied());
-                    }
-                }
-            }
-            for offset in signal_offsets() {
-                let neighbor = pos + offset;
-                if let Some(id) = self.structure_by_pos.get(&neighbor).copied() {
-                    if let Some(structure) = self.structures.get(&id) {
-                        if structure.kind == StructureKind::Factory {
-                            stale_ids.insert(id);
-                            seed_positions.extend(structure.positions.iter().copied());
-                        }
-                    }
-                }
-            }
-            if world.is_factory_at(pos) {
-                seed_positions.insert(pos);
-            }
-        }
-
-        for id in &stale_ids {
-            if let Some(structure) = self.structures.remove(id) {
-                for pos in &structure.positions {
-                    self.structure_by_pos.remove(pos);
+            for candidate in std::iter::once(pos).chain(FACE_NORMALS.map(|d| pos + d)) {
+                if let Some(s) = self.structure(candidate)
+                    && s.kind == StructureKind::Factory
+                {
+                    stale_ids.insert(s.id);
                 }
             }
         }
-
-        let mut rebuild_seeds: Vec<IVec3> = seed_positions
+        for id in stale_ids {
+            if let Some(structure) = self.structures.remove(&id) {
+                for pos in structure.positions {
+                    self.structure_by_pos.remove(&pos);
+                    seed_positions.insert(pos);
+                }
+            }
+        }
+        let first_new = self.next_structure_id + 1;
+        let starts = seed_positions
             .into_iter()
-            .filter(|pos| world.is_factory_at(*pos) && !self.structure_by_pos.contains_key(pos))
-            .collect();
-        rebuild_seeds.sort_by_key(|pos| (pos.x, pos.y, pos.z));
-
-        let before_ids: HashSet<StructureId> = self.structures.keys().copied().collect();
-        self.append_connected_factory_structures(world, rebuild_seeds);
-        let new_ids: Vec<StructureId> = self
-            .structures
-            .keys()
-            .copied()
-            .filter(|id| !before_ids.contains(id))
-            .collect();
-
-        if !new_ids.is_empty() {
-            self.refresh_factory_anchors(world, new_ids.iter().copied());
+            .filter(|&pos| world.is_factory_at(pos));
+        self.append_connected_factory_structures(world, starts);
+        for id in first_new..=self.next_structure_id {
+            if let Some(structure) = self.structures.get_mut(&StructureId(id)) {
+                refresh_factory_anchors(world, structure);
+            }
         }
         self.apply_material_edit(world, changed);
     }
+}
 
-    fn rebuild_all_factory_deform(&mut self, world: &WorldBlocks) {
-        let ids: Vec<StructureId> = self
-            .structures
-            .iter()
-            .filter(|(_, s)| s.kind == StructureKind::Factory)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            self.rebuild_deform_for(world, id);
-        }
-    }
+/// 记录通过双方可连接面固定到场景的成员，不跨独立结构传播。
+fn refresh_factory_anchors(world: &WorldBlocks, structure: &mut Structure) {
+    structure.anchored_members = structure
+        .positions
+        .iter()
+        .copied()
+        .filter(|&pos| {
+            FACE_NORMALS.into_iter().any(|offset| {
+                let neighbor = pos + offset;
+                world.is_scene_at(neighbor) && factory_faces_connect(world, pos, neighbor)
+            })
+        })
+        .collect();
 }

@@ -3,8 +3,10 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+/// 程序化方块纹理的边长。
 pub const SIZE: u32 = 32;
 
+/// 逐像素生成可重复平铺的方块纹理。
 pub fn from_fn(pixel: impl Fn(u32, u32) -> [u8; 3]) -> Image {
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
 
@@ -32,6 +34,7 @@ pub fn from_fn(pixel: impl Fn(u32, u32) -> [u8; 3]) -> Image {
     image
 }
 
+/// 从平台中心向边缘渐变。
 pub fn platform_pixel(x: u32, y: u32) -> [u8; 3] {
     let center = (SIZE as f32 - 1.0) * 0.5;
     let dx = (x as f32 - center) / center.max(1.0);
@@ -42,39 +45,6 @@ pub fn platform_pixel(x: u32, y: u32) -> [u8; 3] {
     } else {
         let edge_t = ((t - 0.60) / 0.40).clamp(0.0, 1.0);
         lerp_rgb([110, 180, 216], [84, 141, 185], edge_t)
-    }
-}
-
-pub fn grass_pixel(x: u32, y: u32) -> [u8; 3] {
-    let noise = texture_noise(x, y, 197);
-    let fleck = ((x * 7 + y * 19 + noise as u32) % 31) < 4;
-    if fleck {
-        shade([93, 157, 58], noise, 30)
-    } else {
-        shade([66, 128, 45], noise, 22)
-    }
-}
-
-pub fn material_pixel(x: u32, y: u32, base: [u8; 3], seed: u32) -> [u8; 3] {
-    let noise = texture_noise(x, y, seed);
-    let fleck = ((x * 11 + y * 17 + noise as u32) % 29) < 3;
-    let band = (x + y + seed) % 9 == 0;
-    if fleck {
-        shade(base, noise, 38)
-    } else if band {
-        shade(base, noise, -22)
-    } else {
-        shade(base, noise, 18)
-    }
-}
-
-pub fn wood_pixel(x: u32, y: u32) -> [u8; 3] {
-    let noise = texture_noise(x, y, 211);
-    let grain = ((y * 5 + noise as u32 / 18) % 13) < 5;
-    if grain {
-        shade([174, 107, 49], noise, 22)
-    } else {
-        shade([126, 72, 32], noise, 18)
     }
 }
 
@@ -104,55 +74,19 @@ pub fn missing_texture_pixel(x: u32, y: u32) -> [u8; 3] {
 
 /// 缺失贴图 Image（Nearest + Repeat，避免糊成粉灰）
 pub fn missing_texture_image() -> Image {
-    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let [r, g, b] = missing_texture_pixel(x, y);
-            data.extend_from_slice(&[r, g, b, 255]);
-        }
-    }
-    let mut image = Image::new(
-        Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        label: Some("missing_texture".into()),
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        address_mode_w: ImageAddressMode::Repeat,
-        mag_filter: bevy::image::ImageFilterMode::Nearest,
-        min_filter: bevy::image::ImageFilterMode::Nearest,
-        mipmap_filter: bevy::image::ImageFilterMode::Nearest,
-        ..ImageSamplerDescriptor::default()
-    });
+    let mut image = from_fn(missing_texture_pixel);
+    let sampler = image.sampler.get_or_init_descriptor();
+    sampler.label = Some("missing_texture".into());
+    sampler.set_filter(bevy::image::ImageFilterMode::Nearest);
     image
 }
 
-pub fn bordered_wood_pixel(x: u32, y: u32) -> [u8; 3] {
-    let border = SIZE / 8;
-    if x < border || y < border || x >= SIZE - border || y >= SIZE - border {
-        let noise = texture_noise(x, y, 233);
-        shade([64, 45, 34], noise, 12)
-    } else {
-        wood_pixel(x, y)
-    }
-}
-
+/// 在两个颜色之间按通道插值。
 fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    [
-        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
-        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8,
-        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8,
-    ]
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
 }
 
+/// 根据坐标和种子生成稳定的噪声值。
 fn texture_noise(x: u32, y: u32, seed: u32) -> u8 {
     let mut value = x
         .wrapping_mul(73_856_093)
@@ -163,11 +97,8 @@ fn texture_noise(x: u32, y: u32, seed: u32) -> u8 {
     ((value ^ (value >> 16)) & 0xff) as u8
 }
 
+/// 按噪声统一调整三个颜色通道的亮度。
 fn shade(base: [u8; 3], noise: u8, amount: i16) -> [u8; 3] {
     let delta = (noise as i16 - 128) * amount / 128;
-    [
-        (base[0] as i16 + delta).clamp(0, 255) as u8,
-        (base[1] as i16 + delta).clamp(0, 255) as u8,
-        (base[2] as i16 + delta).clamp(0, 255) as u8,
-    ]
+    base.map(|value| (value as i16 + delta).clamp(0, 255) as u8)
 }

@@ -1,8 +1,7 @@
 use super::{
-    HashMap, HashSet, IVec3, MovementMark, StructureId, StructureMove, StructureState,
-    SuctionLinks, WorldBlocks, can_move_pusher_heads, expanded_move_structure,
-    hard_pusher_head_blocked_below, own_extended_heads, structure_id_gravity_grounded,
-    structure_supported_by_lifter,
+    HashMap, HashSet, IVec3, MovementMark, StructureFootprint, StructureId, StructureMove,
+    StructureState, SuctionLinks, WorldBlocks, expanded_move_structure,
+    structure_id_gravity_grounded, structure_supported_by_lifter,
 };
 
 /// 标记未被稳定支撑或抬升器托住的结构下落
@@ -35,12 +34,15 @@ pub(in crate::simulation) fn gravity_moves(
         };
         handled.extend(structure.iter().copied());
 
-        if structure_supported_by_lifter(world, &structure) {
+        let clear_support = |state: &mut StructureState| {
             for pos in &structure {
-                if let Some(sid) = structures.id_at(*pos) {
-                    structures.clear_gravity_support(sid);
+                if let Some(sid) = state.id_at(*pos) {
+                    state.clear_gravity_support(sid);
                 }
             }
+        };
+        if structure_supported_by_lifter(world, &structure) {
+            clear_support(structures);
             continue;
         }
         if structures.gravity_support_valid(id, world, hard_pusher_head_occupancy) {
@@ -61,8 +63,7 @@ pub(in crate::simulation) fn gravity_moves(
             continue;
         }
         // 整块结构一起下落；不可拆开，否则焊接材料会被撕开并丢掉焊缝
-        let own = own_extended_heads(world, &structure, hard_pusher_head_occupancy);
-        if hard_pusher_head_blocked_below(world, &structure, hard_pusher_head_occupancy, &own) {
+        if StructureFootprint::new(world, &structure, hard_pusher_head_occupancy).blocked_below() {
             continue;
         }
         let Some(expanded) = expanded_move_structure(
@@ -75,19 +76,10 @@ pub(in crate::simulation) fn gravity_moves(
         ) else {
             continue;
         };
-        let own = own_extended_heads(world, &expanded, hard_pusher_head_occupancy);
-        if can_move_pusher_heads(
-            world,
-            &expanded,
-            IVec3::NEG_Y,
-            hard_pusher_head_occupancy,
-            &own,
-        ) {
-            for pos in &structure {
-                if let Some(sid) = structures.id_at(*pos) {
-                    structures.clear_gravity_support(sid);
-                }
-            }
+        if StructureFootprint::new(world, &expanded, hard_pusher_head_occupancy)
+            .can_translate(IVec3::NEG_Y)
+        {
+            clear_support(structures);
             moves.push(StructureMove::translate_marked(
                 id,
                 structure,

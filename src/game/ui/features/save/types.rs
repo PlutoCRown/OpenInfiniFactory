@@ -1,5 +1,9 @@
+use crate::shared::save::{SaveEntry, SaveKind, SaveSlot, SaveState};
+use bevy::prelude::*;
+use bevy::tasks::Task;
+
 /// 玩家存档列表的四种显示范围。
-#[derive(bevy::prelude::Component, Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Component, Clone, Copy, Default, Eq, PartialEq)]
 pub enum ArchiveFilter {
     #[default]
     All,
@@ -10,25 +14,29 @@ pub enum ArchiveFilter {
 
 impl ArchiveFilter {
     /// 玩家看到的关卡、自由世界或收藏存档。
-    pub fn includes(self, entry: &crate::shared::save::SaveEntry) -> bool {
-        use crate::shared::save::SaveKind;
-        match self {
+    pub fn worlds(self, state: &SaveState) -> impl Iterator<Item = &SaveEntry> {
+        state.top_level_worlds().filter(move |entry| match self {
             Self::All => true,
             Self::Puzzle => entry.kind == SaveKind::Puzzle,
             Self::Free => entry.kind == SaveKind::Free,
             Self::Favorite => entry.favorite,
-        }
+        })
     }
 }
 
 /// 行内编辑和删除直接针对本行方案。
-#[derive(bevy::prelude::Component)]
+#[derive(Component)]
 pub struct SolutionTool(pub String, pub SaveListAction);
 
-use bevy::prelude::*;
-use bevy::tasks::Task;
+/// 存档列表中可选择的两类条目。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveTarget {
+    World,
+    Solution,
+}
 
-#[derive(Component, Clone, Debug, Eq, PartialEq)]
+/// 由列表热区发出的动作，编辑和删除共用同一种目标。
+#[derive(Message, Component, Clone, Debug, Eq, PartialEq)]
 pub enum SaveListAction {
     NewPuzzle,
     NewFree,
@@ -41,95 +49,64 @@ pub enum SaveListAction {
     ToggleFavorite(String),
     /// 封面标题右侧：编辑当前选中谜题
     EditSelectedPuzzle,
-    /// 封面标题右侧：重命名当前选中顶层世界
-    RenameSelectedPuzzle,
-    /// 封面标题右侧：删除当前选中顶层世界
-    DeleteSelectedPuzzle,
-    /// 方案栏右侧：重命名当前选中方案
-    RenameSelectedSolution,
-    /// 方案栏右侧：删除当前选中方案
-    DeleteSelectedSolution,
+    Rename(SaveTarget),
+    Delete(SaveTarget),
     /// 页脚右：开始游戏（Free 或 Puzzle+方案）
     StartGame,
     Back,
 }
 
+/// 每个列表宿主保存自己上次渲染的行键，卸载时随节点释放。
+#[derive(Component, Default)]
+pub struct SaveRows<K: Send + Sync + 'static>(pub Vec<K>);
+
+/// 左侧列表按存档目录确定行身份。
+pub type SaveListPuzzleRows = SaveRows<String>;
+/// 方案完成状态改变时更新标记，末尾空项表示新建按钮。
+pub type SaveListSolutionRows = SaveRows<Option<(String, bool)>>;
+
+/// 选中自由世界时用提示替换方案区。
+#[derive(Component, PartialEq)]
+pub enum SaveSection {
+    Solutions,
+    FreeHint,
+}
+
+/// 随选中项或语言变化的存档页文本。
 #[derive(Component)]
-pub struct SaveListCloseButton;
+pub enum SaveLabel {
+    Title,
+    Preview,
+    Description,
+}
 
+/// 在预览区本身裁剪封面，透明占位不会改变子节点布局。
 #[derive(Component)]
-pub struct SaveListPanel;
-
-/// 左侧谜题列表行容器
-#[derive(Component, Clone, Copy)]
-pub struct SaveListPuzzleRows;
-
-/// 右下角方案横向网格容器
-#[derive(Component, Clone, Copy)]
-pub struct SaveListSolutionRows;
-
-/// 方案区（标题和横向方块），Free 选中时隐藏
-#[derive(Component)]
-pub struct SaveListSolutionSection;
-
-/// Free 选中时显示的中央提示
-#[derive(Component)]
-pub struct SaveListFreeHint;
-
-/// 封面展示宿主（裁剪区）
-#[derive(Component)]
+#[require(ImageNode)]
 pub struct SaveListCoverHost;
-
-/// 关卡目标和操作提示，在封面区域显示可滚动说明。
-#[derive(Component)]
-pub struct SaveListLevelDescription;
-
-/// 封面 ImageNode
-#[derive(Component)]
-pub struct SaveListCoverImage;
 
 /// 封面加载中提示
 #[derive(Component)]
 pub struct SaveListCoverLoading;
 
+/// 单个文本绑定只更新它在存档行中负责的字段。
 #[derive(Component)]
-pub struct SaveListTitleText;
+pub enum RowField {
+    Name,
+    Kind,
+    Meta,
+    Favorite,
+}
 
-/// 右侧封面上方显示当前存档名称的标题。
-#[derive(Component)]
-pub struct SaveListPreviewTitle;
-
-/// 存档行主标题（名字）
-#[derive(Component)]
-pub struct SaveListRowName;
-
-/// 左侧存档列表的纯平背景行
-#[derive(Component)]
-pub struct SaveListSaveRow;
-
-/// 存档行类型
-#[derive(Component)]
-pub struct SaveListRowKind;
-
-/// 存档行最近进入时间
-#[derive(Component)]
-pub struct SaveListRowMeta;
-
-/// 存档行收藏星标
-#[derive(Component)]
-pub struct SaveListFavoriteStar;
-
+/// 存档页挂载期间保留筛选和封面加载状态。
 #[derive(Resource, Default)]
 pub struct SaveListRenderState {
     pub filter: ArchiveFilter,
-    pub puzzle_keys: Vec<String>,
-    pub solution_keys: Vec<(String, bool)>,
-    /// 行重建后下一帧再刷按钮样式/标签
+    /// 首次挂载或筛选切换时刷新行内容。
     pub paint_buttons: bool,
-    /// 本帧刚重建过行（样式系统勿清 paint_buttons）
-    pub rows_rebuilt: bool,
-    /// 当前请求中的封面存档路径（storage_path），无选中时为 ""
-    pub cover_key: Option<String>,
-    /// 后台读盘/解码封面；(路径, 解码结果)
-    pub cover_task: Option<Task<(String, Option<Image>)>>,
+    /// 预览和进入世界时共用同一槽位及其已解码图片。
+    pub cover_slot: Option<SaveSlot>,
+    pub cover_image: Option<Handle<Image>>,
+    /// 始终只保留当前选中的解码任务。
+    pub cover_task: Option<Task<Option<Image>>>,
 }
