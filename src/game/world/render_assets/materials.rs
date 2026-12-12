@@ -93,7 +93,7 @@ pub(super) fn preview_model_material(material: StandardMaterial) -> StandardMate
     }
 }
 
-/// 漆面、碎片和熄灭的灯板共用不受光照影响的双面底材。
+/// 漆面和熄灭的灯板共用不受光照影响的双面底材。
 pub(super) fn flat_surface(base_color: Color, texture: Option<Handle<Image>>) -> StandardMaterial {
     StandardMaterial {
         base_color,
@@ -163,9 +163,16 @@ impl BlockVisual {
             } else {
                 source.base_color
             };
+            // 碎片沿用方块贴图和哑光表面，接收场景光照并保留透明裁切。
             self.debris = Some(materials.add(StandardMaterial {
+                base_color: color,
+                base_color_texture: texture,
                 alpha_mode: AlphaMode::Mask(0.2),
-                ..flat_surface(color, texture)
+                perceptual_roughness: 0.94,
+                reflectance: 0.10,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
             }));
         }
         self.occludes = kind.is_scene()
@@ -415,7 +422,7 @@ pub(super) fn factory_visual(
         _ => {
             let local_rotation = match kind {
                 B::ReverseConveyor => Quat::from_rotation_x(PI),
-                B::DownWelder => Quat::from_rotation_x(-FRAC_PI_2),
+                B::DownWelder | B::DownDetector => Quat::from_rotation_x(-FRAC_PI_2),
                 _ => Quat::IDENTITY,
             };
             FactoryVisual::Static {

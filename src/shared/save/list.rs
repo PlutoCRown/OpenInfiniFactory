@@ -1,29 +1,44 @@
 /// 列出当前集合全部顶层世界的目录名。
 pub use persistent_storage::list_saves;
 
-/// 读取所有可见槽位，按创建时间和显示名排序。
+/// 顶层存档按收藏、最近保存时间排列，谜题内的方案沿用创建时间顺序。
 pub fn list_save_entries() -> Vec<SaveEntry> {
-    let mut entries = Vec::new();
+    let mut worlds = Vec::new();
+    let mut solutions = Vec::new();
     for puzzle in persistent_storage::list_puzzles() {
-        let slot = SaveSlot::puzzle(&puzzle);
-        entries.push(entry_from_slot(slot, puzzle.clone()));
+        let world = entry_from_slot(SaveSlot::puzzle(&puzzle), puzzle.clone());
+        let mut latest = None;
         for solution in persistent_storage::list_solution_names(&puzzle) {
             let slot = SaveSlot::solution(&puzzle, &solution);
-            entries.push(entry_from_slot(slot, solution));
+            let entry = entry_from_slot(slot, solution);
+            latest = latest.max(entry.updated_at.or(entry.created_at));
+            solutions.push(entry);
         }
+        // 只借用方案时间排序，保留谜题本身的保存时间。
+        worlds.push((latest.or(world.updated_at).or(world.created_at), world));
     }
     for free in persistent_storage::list_frees() {
-        let slot = SaveSlot::free(&free);
-        entries.push(entry_from_slot(slot, free));
+        let world = entry_from_slot(SaveSlot::free(&free), free);
+        worlds.push((world.updated_at.or(world.created_at), world));
     }
-    // 创建时间新→旧；无时间戳的旧档排后面，再按名字
-    entries.sort_by(|a, b| {
+    worlds.sort_by(|(time_a, a), (time_b, b)| {
+        b.favorite
+            .cmp(&a.favorite)
+            .then(time_b.cmp(time_a))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.slot.puzzle.cmp(&b.slot.puzzle))
+    });
+    solutions.sort_by(|a, b| {
         b.created_at
             .cmp(&a.created_at)
             .then(a.name.cmp(&b.name))
             .then(a.slot.puzzle.cmp(&b.slot.puzzle))
     });
-    entries
+    worlds
+        .into_iter()
+        .map(|(_, world)| world)
+        .chain(solutions)
+        .collect()
 }
 
 /// 继续下一关时优先打开最近游玩的方案，尚未游玩的方案按创建时间选择。

@@ -2,8 +2,13 @@
 
 use bevy::camera::primitives::Aabb;
 use bevy::light::NotShadowCaster;
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, RenderPipelineDescriptor,
+    SpecializedMeshPipelineError,
+};
 use bevy::shader::ShaderRef;
 
 /// 注册焊点与焊机共用的电弧材质。
@@ -20,7 +25,7 @@ impl Plugin for WeldArcPlugin {
     }
 }
 
-/// 电弧以加色混合绘制固定白芯、暖黄光晕和偶发的火星。
+/// 电弧材质绘制连续的白芯、暖黄光晕和偶发的火星。
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 struct WeldArcMaterial {}
 
@@ -35,9 +40,35 @@ impl Material for WeldArcMaterial {
         Self::vertex_shader()
     }
 
-    /// 相接的光带在交点处叠加发光。
+    /// 光带在透明阶段绘制，着色器直接输出发光颜色。
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Add
+        AlphaMode::Premultiplied
+    }
+
+    /// 逐通道取最大值，让相邻半段的圆头和光晕重合时不重复增亮。
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = &mut descriptor.fragment
+            && let Some(Some(target)) = fragment.targets.first_mut()
+        {
+            target.blend = Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::One,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Max,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            });
+        }
+        Ok(())
     }
 
     /// 光带不写入几何预通道。

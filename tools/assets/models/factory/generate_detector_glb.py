@@ -30,7 +30,7 @@ from common.bpy_util import (
     join_objects,
     mesh_cube,
 )
-from common.factory_design import GEOMETRY, atlas_uv
+from common.factory_design import atlas_uv
 from common.factory_surface import make_atlas_material
 from common.power_port_geom import add_textured_block_port, make_power_port_material
 
@@ -63,7 +63,7 @@ SCREEN_Y = FRAME_FRONT - 0.001
 
 
 def build_body(mat: bpy.types.Material) -> bpy.types.Object:
-    """机壳前端上、下保留真实大圆角，背面轮廓采用小倒角。"""
+    """只在感应面上下做圆角，背面四条棱保持直角以贴合相邻方块。"""
     body = mesh_cube("Body", Vector((1, BODY_Y, 1)), Vector((0, BODY_Y_CENTER, 0)))
     apply_mat(body, mat)
     apply_transforms(body)
@@ -75,8 +75,6 @@ def build_body(mat: bpy.types.Material) -> bpy.types.Object:
         and abs(edge.verts[0].co.x - edge.verts[1].co.x) > 0.9
     ]
     bmesh.ops.bevel(mesh, geom=front_edges, offset=BODY_FRONT_RADIUS, segments=BODY_FRONT_SEGMENTS, profile=0.5, affect="EDGES")
-    back_edges = [edge for edge in mesh.edges if all(abs(vertex.co.y - BODY_Y_MIN) < 0.001 for vertex in edge.verts)]
-    bmesh.ops.bevel(mesh, geom=back_edges, offset=GEOMETRY.edge_bevel, segments=GEOMETRY.bevel_segments, affect="EDGES")
     mesh.to_mesh(body.data)
     mesh.free()
     body.data.update()

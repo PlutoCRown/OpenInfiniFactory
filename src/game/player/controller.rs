@@ -6,7 +6,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused};
 
 use crate::game::scene_blocks::SceneBlockRegistry;
 use crate::game::systems::gameplay::GameplayPlayGate;
-use crate::game::world::animation::{AnimatedBlock, SIMULATION_TURN_SECONDS};
+use crate::game::world::animation::{AnimatedBlock, conveyor_distance};
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::rendering::BlockEntity;
 
@@ -120,6 +120,40 @@ pub fn apply_pending_player_spawn(
     }
 }
 
+/// 回合提交后新动画会立即推进一帧，补上玩家移动阶段尚未出现的平移。
+pub(crate) fn follow_new_block_motion(
+    time: Res<Time>,
+    gate: GameplayPlayGate,
+    world: Res<WorldBlocks>,
+    registry: Res<SceneBlockRegistry>,
+    mut player: Query<(&FlyCamera, &mut Transform)>,
+    animated_blocks: Query<(&Transform, &BlockEntity, &AnimatedBlock), Without<FlyCamera>>,
+) {
+    if !gate.allows_active_play() || !gate.simulation.is_active() {
+        return;
+    }
+    let Ok((camera, mut transform)) = player.single_mut() else {
+        return;
+    };
+    if camera.flying {
+        return;
+    }
+    let mut scene = CollisionScene {
+        world: &world,
+        registry: &registry,
+        dynamic: Vec::new(),
+    };
+    // 复用实体时动画组件会被覆盖，不能用 Added 判断是否刚开始。
+    scene.sample_motion(
+        transform.translation,
+        time.delta_secs(),
+        animated_blocks
+            .iter()
+            .filter(|(_, _, motion)| motion.elapsed == 0.0),
+    );
+    scene.apply_motion(&mut transform.translation);
+}
+
 /// 依次结算平台推动、水平输入和垂直运动。
 pub(crate) fn camera_move(
     time: Res<Time>,
@@ -149,45 +183,11 @@ pub(crate) fn camera_move(
         dynamic: Vec::new(),
     };
     if simulation.is_active() {
-        let radius = Vec3::splat(2.5);
-        for (transform, entity, animation) in &animated_blocks {
-            let Some(delta) = animation.translation_delta(dt) else {
-                continue;
-            };
-            let min = transform.translation - Vec3::splat(0.5);
-            let max = transform.translation + Vec3::splat(0.5);
-            // 仅采样当前帧扫过玩家附近的有碰撞方块。
-            if max.max(max + delta).cmplt(*pos - radius).any()
-                || min.min(min + delta).cmpgt(*pos + radius).any()
-            {
-                continue;
-            }
-            let solid = |b: &BlockData| b.id == entity.id && b.kind.has_collision();
-            if world.blocks().get(&entity.pos).is_some_and(solid)
-                || world.blocks().values().any(solid)
-            {
-                scene.dynamic.push(DynamicBlockCollision {
-                    target: entity.pos,
-                    bounds: Bounds { min, max },
-                    delta,
-                });
-            }
-        }
+        scene.sample_motion(*pos, dt, &animated_blocks);
     }
     if !camera.flying {
-        // 承载与侧推共享移动前的探测位置，每种推动只取首个命中。
-        let body = Bounds::player(*pos);
-        let support = body.feet();
-        let carrier = scene.dynamic.iter().find(|b| support.intersects(b.bounds));
-        let push = scene
-            .dynamic
-            .iter()
-            .find(|b| body.intersects(b.bounds.shift(b.delta)));
-        for block in [carrier, push].into_iter().flatten() {
-            scene.sweep_aabb(pos, block.delta, false, false);
-        }
+        scene.apply_motion(pos);
         if simulation.running {
-            let duration = SIMULATION_TURN_SECONDS / simulation.speed.max(0.001);
             let feet = Bounds::player(*pos).feet();
             let conveyor = scene
                 .static_hits(feet, feet.min.y.floor() as i32 - 1)
@@ -197,7 +197,8 @@ pub(crate) fn camera_move(
                     _ => None,
                 });
             if let Some(dir) = conveyor {
-                scene.sweep_aabb(pos, dir.as_vec3() * (dt / duration).min(1.0), false, false);
+                let distance = conveyor_distance(dt, simulation.speed);
+                scene.sweep_aabb(pos, dir.as_vec3() * distance, false, false);
             }
         }
     }
@@ -454,6 +455,54 @@ struct CollisionScene<'a> {
 }
 
 impl CollisionScene<'_> {
+    /// 从动画当前姿态取样玩家附近的碰撞盒和本帧位移。
+    fn sample_motion<'a>(
+        &mut self,
+        pos: Vec3,
+        dt: f32,
+        animated_blocks: impl IntoIterator<Item = (&'a Transform, &'a BlockEntity, &'a AnimatedBlock)>,
+    ) {
+        let radius = Vec3::splat(2.5);
+        for (transform, entity, animation) in animated_blocks {
+            let Some(delta) = animation.translation_delta(dt) else {
+                continue;
+            };
+            let min = transform.translation - Vec3::splat(0.5);
+            let max = transform.translation + Vec3::splat(0.5);
+            // 仅采样当前帧扫过玩家附近的有碰撞方块。
+            if max.max(max + delta).cmplt(pos - radius).any()
+                || min.min(min + delta).cmpgt(pos + radius).any()
+            {
+                continue;
+            }
+            let solid = |b: &BlockData| b.id == entity.id && b.kind.has_collision();
+            if self.world.blocks().get(&entity.pos).is_some_and(solid)
+                || self.world.blocks().values().any(solid)
+            {
+                self.dynamic.push(DynamicBlockCollision {
+                    target: entity.pos,
+                    bounds: Bounds { min, max },
+                    delta,
+                });
+            }
+        }
+    }
+
+    /// 让玩家随脚下方块移动，并处理迎面推来的方块。
+    fn apply_motion(&self, pos: &mut Vec3) {
+        // 承载与侧推共享移动前的探测位置，每种推动只取首个命中。
+        let body = Bounds::player(*pos);
+        let support = body.feet();
+        let carrier = self.dynamic.iter().find(|b| support.intersects(b.bounds));
+        let push = self
+            .dynamic
+            .iter()
+            .find(|b| body.intersects(b.bounds.shift(b.delta)));
+        for block in [carrier, push].into_iter().flatten() {
+            self.sweep_aabb(pos, block.delta, false, false);
+        }
+    }
+
     /// 按 X、Y、Z 顺序查询相交静态格，跳过已经由动画接管的落点。
     fn static_hits(
         &self,

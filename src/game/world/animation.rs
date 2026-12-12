@@ -303,6 +303,12 @@ pub(crate) fn spin_drills(
     }
 }
 
+/// 玩家和皮带纹理共用每帧输送距离，每回合前进一格。
+pub(crate) fn conveyor_distance(dt: f32, speed: f32) -> f32 {
+    let duration = SIMULATION_TURN_SECONDS / speed.max(0.001);
+    (dt / duration).min(1.0) * crate::game::blocks::BLOCK_SIZE
+}
+
 /// 模拟运行时滚动传送带皮带 UV（独立系统，避免与运动实体的 Transform 查询冲突）
 pub(crate) fn scroll_conveyor_belts(
     time: Res<Time>,
@@ -318,15 +324,14 @@ pub(crate) fn scroll_conveyor_belts(
     if !simulation.running && !showcase_running {
         return;
     }
-    // 皮带动画的速度，数字越大，速度越慢。
-    const BELT_WORLD_PER_V: f32 = 1.21;
+    // Part_Belt 顶面长 0.62 格，V 从 1 降到 0.19389058，按模型的实际铺贴比例滚动。
+    const BELT_V_PER_UNIT: f32 = (1.0 - 0.19389058) / 0.62;
     let speed = if simulation.running {
-        simulation.speed.max(0.001)
+        simulation.speed
     } else {
         1.0
     };
-    let delta_v = time.delta_secs() * speed * (crate::game::blocks::BLOCK_SIZE / BELT_WORLD_PER_V)
-        / SIMULATION_TURN_SECONDS;
+    let delta_v = conveyor_distance(time.delta_secs(), speed) * BELT_V_PER_UNIT;
     let mut updated = std::collections::HashSet::new();
     for (handle, reflected) in &belts {
         let handle = ReflectionSource::original(reflected, &handle.0);

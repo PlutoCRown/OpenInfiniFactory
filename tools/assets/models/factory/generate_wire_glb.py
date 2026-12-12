@@ -187,12 +187,12 @@ def mesh_outward_quad(
     """单面片（法线朝 out），作通电灯条。"""
     a = out * radius + tangent * half_w
     b = out * radius - tangent * half_w
-    # 绕序使法线朝外
+    # 沿切线再沿 +Z 绕行，让单面灯条的正面朝向线臂外侧。
     verts = [
-        (a.x, a.y, z0),
         (b.x, b.y, z0),
-        (b.x, b.y, z1),
+        (a.x, a.y, z0),
         (a.x, a.y, z1),
+        (b.x, b.y, z1),
     ]
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(verts, [], [(0, 1, 2, 3)])

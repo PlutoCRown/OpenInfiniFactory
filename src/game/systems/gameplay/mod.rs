@@ -58,7 +58,9 @@ impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
         use crate::game::edit_history::{EditHistory, edit_history_input};
         use crate::game::input::{GameplayInputState, VirtualInput, gather_gameplay_input};
-        use crate::game::player::controller::{camera_look, camera_move, sync_cursor_grab};
+        use crate::game::player::controller::{
+            camera_look, camera_move, follow_new_block_motion, sync_cursor_grab,
+        };
         use crate::game::schedule::GameSet;
         app.init_resource::<crate::game::state::BuilderMode>()
             .init_resource::<crate::game::player::controller::MouseLookBaseline>()
@@ -102,6 +104,10 @@ impl Plugin for GameplayPlugin {
                 Update,
                 (
                     camera_move.in_set(GameSet::PlayerMove),
+                    follow_new_block_motion
+                        .after(GameSet::Presentation)
+                        .before(GameSet::View)
+                        .run_if(on_message::<crate::sim_bridge::TurnCommitted>),
                     (edit_history_input, clipboard_input)
                         .before(placement_input)
                         .in_set(GameSet::Placement),

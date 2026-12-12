@@ -26,9 +26,10 @@ pub(crate) enum EffectPath {
         radial: Vec3,
     },
     Debris {
-        origin: Vec3,
+        bottom: Vec3,
         velocity: Vec3,
         size: f32,
+        flight_time: f32,
     },
 }
 
@@ -39,10 +40,11 @@ pub(super) fn animate_effects(
     mut commands: Commands,
     mut effects: Query<(Entity, &mut Transform, &mut Visibility, &mut SceneEffect)>,
 ) {
-    let camera = camera
+    // 所有碎片与屏幕平行，避免逐片朝向相机位置时出现不同的倾角。
+    let billboard_rotation = camera
         .iter()
         .next()
-        .map_or(Vec3::ZERO, GlobalTransform::translation);
+        .map_or(Quat::IDENTITY, GlobalTransform::rotation);
     for (entity, mut pose, mut visibility, mut effect) in &mut effects {
         let previous = effect.elapsed.max(0.0);
         let finished = effect.tick(time.delta_secs());
@@ -74,19 +76,22 @@ pub(super) fn animate_effects(
                 pose.scale = Vec3::new(3.4 * fade, fade.sqrt(), 1.0) * 0.055;
             }
             EffectPath::Debris {
-                origin,
+                bottom,
                 velocity,
                 size,
+                flight_time,
             } => {
+                let flight = elapsed.min(flight_time);
+                let width = size * (fade / 0.3).min(1.0);
                 pose.translation =
-                    origin + velocity * elapsed - Vec3::Y * (9.0 * elapsed * elapsed);
-                let direction = (camera - pose.translation).normalize_or_zero();
-                if direction != Vec3::ZERO {
-                    pose.rotation = Quat::from_rotation_arc(Vec3::Z, direction);
+                    bottom + velocity * flight + Vec3::Y * (width * 0.5 - 9.0 * flight * flight);
+                pose.scale = Vec3::splat(width);
+                if elapsed > flight_time {
+                    // 落地后只向上轻弹一次，缩小时让碎片底边贴着地面。
+                    let bounce = (elapsed - flight_time).min(0.14);
+                    pose.translation.y += 9.0 * bounce * (0.14 - bounce);
                 }
-                if t > 0.7 {
-                    pose.scale = Vec3::splat(size * (fade / 0.3));
-                }
+                pose.rotation = billboard_rotation;
             }
         }
     }
@@ -140,14 +145,15 @@ fn laser_beam_segment(beam: &LaserBeam) -> (Vec3, Vec3) {
     (start, end)
 }
 
-/// 计算碎片下降时第一次穿过现有实体格顶面的时间。
-fn debris_lifetime(world: &WorldBlocks, origin: Vec3, velocity: Vec3) -> f32 {
-    const MAX_LIFETIME: f32 = 0.72;
+/// 计算碎片底边首次落在实体格顶面的时间，悬空时让碎片自然消散。
+fn debris_landing_time(
+    world: &WorldBlocks,
+    origin: Vec3,
+    velocity: Vec3,
+    limit: f32,
+) -> Option<f32> {
     let highest = world_to_grid(origin + Vec3::Y * (velocity.y * velocity.y / 36.0)).y;
-    let lowest = world_to_grid(
-        origin + velocity * MAX_LIFETIME - Vec3::Y * (9.0 * MAX_LIFETIME * MAX_LIFETIME),
-    )
-    .y;
+    let lowest = world_to_grid(origin + velocity * limit - Vec3::Y * (9.0 * limit * limit)).y;
     for y in (lowest..=highest).rev() {
         let surface = y as f32 + 1.0;
         let discriminant = velocity.y * velocity.y + 36.0 * (origin.y - surface);
@@ -155,7 +161,7 @@ fn debris_lifetime(world: &WorldBlocks, origin: Vec3, velocity: Vec3) -> f32 {
             continue;
         }
         let time = (velocity.y + discriminant.sqrt()) / 18.0;
-        if !(0.0..MAX_LIFETIME).contains(&time) {
+        if !(0.0..limit).contains(&time) {
             continue;
         }
         let mut cell = world_to_grid(origin + velocity * time);
@@ -165,10 +171,10 @@ fn debris_lifetime(world: &WorldBlocks, origin: Vec3, velocity: Vec3) -> f32 {
             .get(&cell)
             .is_some_and(|block| block.kind.has_collision())
         {
-            return time;
+            return Some(time);
         }
     }
-    MAX_LIFETIME
+    None
 }
 
 /// 统一挂载瞬时特效。只有焊接火星等到运动结束，其余特效随回合开始。
@@ -200,8 +206,9 @@ pub(super) fn spawn_turn_effects(
         ));
     };
 
-    // 焊接沿接缝法平面飞散，距离决定每颗火星的寿命。
-    const COUNT: i32 = 12;
+    // 焊接火星沿接缝平面飞散，单独缩放飞溅距离以保持原有的消散节奏。
+    const COUNT: i32 = 36;
+    const DISTANCE_SCALE: f32 = 2.0;
     const SPEED: f32 = 5.55;
     for &(a, b) in sampled_bursts(&output.weld_sparks) {
         let wa = grid_to_world(a);
@@ -228,19 +235,19 @@ pub(super) fn spawn_turn_effects(
                 + axis * ((i as f32 * 2.4).sin() * 0.24))
                 .normalize();
             let rotation = Quat::from_rotation_arc(Vec3::X, dir);
-            let target_radius = 0.45 + ((i as f32 * 2.13).sin() * 0.5 + 0.5) * 0.78;
+            let base_radius = 0.45 + ((i as f32 * 2.13).sin() * 0.5 + 0.5) * 0.78;
             let pose = Transform::from_translation(origin)
                 .with_rotation(rotation)
                 .with_scale(Vec3::ZERO);
             let path = EffectPath::Burst {
                 origin,
-                radial: dir * target_radius,
+                radial: dir * (base_radius * DISTANCE_SCALE),
             };
             emit(
                 &assets.weld_quad,
                 &assets.weld_burst_material,
                 (pose, path),
-                target_radius / SPEED,
+                base_radius / SPEED,
             );
         }
     }
@@ -275,32 +282,49 @@ pub(super) fn spawn_turn_effects(
             );
         }
     }
-    // 碎片按原方块纹理选取图块，在首次碰撞前收尾。
+    // 每格按 4×4×4 分层取样，大批破碎时在同回合的方块间均分粒子预算。
+    const DEBRIS_BUDGET: usize = 1024;
+    let burst_count = output.break_debris.len().clamp(1, MAX_BURSTS_PER_TURN);
+    let debris_count = (DEBRIS_BUDGET / burst_count).min(64);
     for item in sampled_bursts(&output.break_debris) {
         let origin = grid_to_world(item.pos);
         let material = assets.break_debris_material(item.kind);
-        let seed = (item.pos.x.wrapping_mul(73856093)
+        // 混入回合编号，让同一位置连续破碎时的消散顺序也有变化。
+        let mut seed = (item.pos.x.wrapping_mul(73856093)
             ^ item.pos.y.wrapping_mul(19349663)
-            ^ item.pos.z.wrapping_mul(83492791)) as u32;
-        for i in 0..8u32 {
-            let n = seed.wrapping_add(i.wrapping_mul(2654435761));
-            let fx = ((n >> 3) & 255) as f32 / 255.0;
-            let fy = ((n >> 11) & 255) as f32 / 255.0;
-            let fz = ((n >> 19) & 255) as f32 / 255.0;
-            let position = origin + Vec3::new(fx - 0.5, fy * 0.6 + 0.05, fz - 0.5) * 0.7;
-            let velocity = Vec3::new((fx - 0.5) * 2.8, 1.1 + fy * 1.9, (fz - 0.5) * 2.8);
-            let size = 0.09 + ((n >> 7) & 7) as f32 * 0.011;
-            let pose = Transform::from_translation(position).with_scale(Vec3::splat(size));
+            ^ item.pos.z.wrapping_mul(83492791)) as u32
+            ^ (output.turn as u32).wrapping_mul(2654435761);
+        let mut random = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        for i in 0..debris_count {
+            // 用与 64 互质的步长交错遍历各层，减量时也能覆盖整个方块。
+            let cell = i * 37 % 64;
+            let grid = Vec3::new((cell % 4) as f32, (cell / 4 % 4) as f32, (cell / 16) as f32);
+            let jitter = Vec3::new(random(), random(), random()) - Vec3::splat(0.5);
+            let offset = (grid - Vec3::splat(1.5)) * 0.25 + jitter * 0.1;
+            let position = origin + offset;
+            let velocity = offset * (1.8 + random() * 1.8) + Vec3::Y * (1.6 + random() * 1.4);
+            let size = 0.055 + random() * 0.095;
+            let limit = 0.85 + random() * 0.65;
+            let bottom = position - Vec3::Y * (size * 0.5);
+            let landing = debris_landing_time(world, bottom, velocity, limit);
+            let linger = 0.35 + random() * 0.85;
+            let lifetime = landing.map_or(limit, |time| time + linger);
+            // 首次采样相机姿态后再显示，避免生成帧短暂露出侧面。
+            let pose = Transform::from_translation(position).with_scale(Vec3::ZERO);
             let path = EffectPath::Debris {
-                origin: position,
+                bottom,
                 velocity,
                 size,
+                flight_time: landing.unwrap_or(limit),
             };
             emit(
-                &assets.debris_quads[(n & 15) as usize],
+                &assets.debris_quads[(random() * 16.0) as usize],
                 &material,
                 (pose, path),
-                debris_lifetime(world, position, velocity),
+                lifetime,
             );
         }
     }
