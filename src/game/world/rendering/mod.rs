@@ -1,12 +1,15 @@
 //! 世界渲染：场景实体、方块生成、预览与特效
 
 mod block_icons;
+/// 在系统块的透明外壳下绘制折射。
+mod block_refraction;
 mod components;
 /// 解析立方体的连接纹理面，并刷新动态材料。
 pub(crate) mod connected_texture;
 mod connectors;
 pub(crate) mod depth_bias;
 mod directional_shadows;
+pub(crate) use block_refraction::BlockRefraction;
 /// 按透明绘制顺序叠加程序化天空和编辑框。
 mod view_layers;
 pub(crate) mod world_texture;
@@ -111,6 +114,7 @@ impl Plugin for WorldRenderingPlugin {
                 frame_ready::SceneReadinessPlugin,
                 view_layers::ViewLayersPlugin,
                 MaterialPlugin::<GoalGhostMaterial>::default(),
+                MaterialPlugin::<BlockRefraction>::default(),
                 MaterialPlugin::<PortalMaterial>::default(),
                 weld_arc::WeldArcPlugin,
                 MaterialPlugin::<ShadowProxyMaterial>::default(),
@@ -163,7 +167,11 @@ impl Plugin for WorldRenderingPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (reflections::sync_reflections, sync_ssao_settings)
+                (
+                    reflections::sync_reflections,
+                    block_refraction::sync_transmission,
+                    sync_ssao_settings,
+                )
                     .chain()
                     .after(VisibilitySystems::VisibilityPropagate),
             );

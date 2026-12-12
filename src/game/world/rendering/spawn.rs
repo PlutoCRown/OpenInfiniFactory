@@ -220,7 +220,6 @@ fn spawn_connectors(
     pos: IVec3,
     data: BlockData,
     material: &Handle<StandardMaterial>,
-    icon: bool,
     preview: bool,
 ) {
     let Some(behavior) = connectors(data) else {
@@ -269,11 +268,29 @@ fn spawn_connectors(
         if panel {
             panels |= 1 << face;
         }
-        if !factory {
+    }
+    if factory {
+        spawn_factory_wire_core(parent, assets, preview);
+    }
+    // 孤立电线默认展开六臂，单侧接通时补齐对面，缺少模型时也遵循同一规则。
+    if wire && arms == 0 {
+        arms = 0b11_1111;
+    } else if wire && arms.count_ones() == 1 {
+        arms |= 1 << (arms.trailing_zeros() ^ 1);
+    }
+    // 灯板和短臂取自同一个局部面，模型与回退电线共用灯板挂载。
+    for (face, normal) in offsets.into_iter().enumerate() {
+        if arms & (1 << face) == 0 {
+            continue;
+        }
+        let panel = panels & (1 << face) != 0;
+        if factory {
+            spawn_factory_wire_arm(parent, assets, face, preview, powered, panel);
+        } else {
             let scale = if panel { 0.8 } else { 1.0 };
-            let axis = local.as_vec3();
+            let axis = normal.as_vec3();
             parent.spawn((
-                Mesh3d(assets.wire_connector_mesh(local)),
+                Mesh3d(assets.wire_connector_mesh(normal)),
                 MeshMaterial3d(if wire {
                     material.clone()
                 } else {
@@ -282,30 +299,6 @@ fn spawn_connectors(
                 Transform::from_translation(axis * (0.174 * scale))
                     .with_scale(Vec3::ONE - axis.abs() * (1.0 - scale)),
             ));
-        }
-    }
-    if factory {
-        spawn_factory_wire_core(parent, assets, preview);
-        // 孤立电线和图标六臂全显；仅一侧连通时补齐对面。吸盘只显示实际连通面。
-        if wire && (arms == 0 || icon) {
-            arms = 0b11_1111;
-        } else if wire && arms.count_ones() == 1 {
-            arms |= 1 << (arms.trailing_zeros() ^ 1);
-        }
-    } else if wire && arms == 0 {
-        parent.spawn((
-            Mesh3d(assets.wire_node.clone()),
-            MeshMaterial3d(material.clone()),
-        ));
-    }
-    if !factory && panels == 0 {
-        return;
-    }
-    // 灯板和短臂取自同一个局部面，模型与回退电线共用灯板挂载。
-    for (face, normal) in offsets.into_iter().enumerate() {
-        let panel = panels & (1 << face) != 0;
-        if factory && arms & (1 << face) != 0 {
-            spawn_factory_wire_arm(parent, assets, face, preview, powered, panel);
         }
         if panel {
             let surface = if powered {
@@ -360,7 +353,7 @@ pub(crate) fn spawn_block_model(
     pos: IVec3,
     data: BlockData,
     opts: SpawnBlockOpts<'_>,
-) {
+) -> Entity {
     let SpawnBlockOpts {
         material,
         animation,
@@ -374,17 +367,16 @@ pub(crate) fn spawn_block_model(
         SpawnMode::Icon { layer, .. } => Some(*layer),
         _ => None,
     };
-    let with_block_entity = matches!(mode, SpawnMode::World { .. });
+    // 烘焙按已放置的独立方块处理，只有坐标和相机图层不同。
+    let placed = matches!(mode, SpawnMode::World { .. } | SpawnMode::Icon { .. });
     let connected = assets.connected_texture(data.kind);
     let world_texture = assets.world_texture(data.kind);
     let is_material = data.kind.is_material();
     let oriented_material = is_material && (connected.is_some() || world_texture.is_some());
     // 游玩态验收器的外观和朝向都由目标材料决定。
-    let goal_settings = (data.kind == BlockKind::Goal
-        && assets.goal_play_visual == Some(true)
-        && !is_preview
-        && icon_layer.is_none())
-    .then(|| world.goal_settings(pos));
+    let goal_settings =
+        (data.kind == BlockKind::Goal && assets.goal_play_visual == Some(true) && !is_preview)
+            .then(|| world.goal_settings(pos));
     let ghost = goal_settings.and_then(|s| {
         s.material
             .map(|id| BlockData::new(BlockKind::Material(id), s.facing))
@@ -419,7 +411,7 @@ pub(crate) fn spawn_block_model(
         commands
             .entity(*old)
             .try_insert((block, transform, animated));
-        return;
+        return *old;
     }
 
     let mut entity = commands.spawn((transform, Visibility::default()));
@@ -450,7 +442,7 @@ pub(crate) fn spawn_block_model(
         entity.insert(animated);
     }
 
-    let connected_material = connected.filter(|_| with_block_entity && is_material);
+    let connected_material = connected.filter(|_| placed && is_material);
     let tiles = connected_material.map(|texture| {
         if animation.is_some() {
             texture.isolated
@@ -506,9 +498,7 @@ pub(crate) fn spawn_block_model(
             } else {
                 meshes.add(texture.mesh_for(tiles))
             }
-        } else if icon_layer.is_none()
-            && let Some(uvs) = assets.scene_face_uvs(data.kind)
-        {
+        } else if let Some(uvs) = assets.scene_face_uvs(data.kind) {
             meshes.add(scene_block_mesh(pos, world, assets, uvs))
         } else {
             assets.goal_ghost_mesh(data.kind)
@@ -521,7 +511,6 @@ pub(crate) fn spawn_block_model(
 
     // 连纹材料的网格由图集刷新系统管理；放置预览使用独立的静态模板。
     if !children_only
-        && icon_layer.is_none()
         && connected_material.is_none()
         && (is_preview || is_material || data.kind.is_transparent())
     {
@@ -531,7 +520,7 @@ pub(crate) fn spawn_block_model(
         });
     }
 
-    if world_texture.is_some() && with_block_entity && is_material {
+    if world_texture.is_some() && placed && is_material {
         entity.insert(super::world_texture::WorldTexturePose(
             sample_pos,
             sample_facing,
@@ -551,29 +540,15 @@ pub(crate) fn spawn_block_model(
                 data.id,
                 pusher_animation,
                 timing.duration,
-                icon_layer.is_some(),
                 is_preview,
             );
         }
         match data.kind {
-            BlockKind::Sign => {
-                spawn_sign_visual(parent, assets, world, pos, data, icon_layer, is_preview)
-            }
-            BlockKind::Teleport => {
-                spawn_teleport_visual(parent, assets, pos, icon_layer, is_preview)
-            }
+            BlockKind::Sign => spawn_sign_visual(parent, assets, world, pos, data, is_preview),
+            BlockKind::Teleport => spawn_teleport_visual(parent, assets, pos, is_preview),
             _ => {}
         }
-        spawn_connectors(
-            parent,
-            assets,
-            world,
-            pos,
-            data,
-            &material,
-            icon_layer.is_some(),
-            is_preview,
-        );
+        spawn_connectors(parent, assets, world, pos, data, &material, is_preview);
         if is_material {
             // 按方块身份直接探测六个面，避免每个材料都扫描整张漆面表。
             let face = |normal| MaterialFace::new(data.id, normal);
@@ -611,7 +586,28 @@ pub(crate) fn spawn_block_model(
                 AttachmentView::Ghost,
             );
         }
-        if show_generator_preview && ghost.is_none() && with_block_entity {
+        // 传送门始终折射，生成和验收外壳仅在编辑态折射。安卓保留不透明系统壳。
+        let refracts = match data.kind {
+            BlockKind::Teleport => true,
+            BlockKind::Generator | BlockKind::Goal => {
+                !cfg!(target_os = "android") && assets.goal_play_visual == Some(false)
+            }
+            _ => false,
+        };
+        if placed
+            && refracts
+            && let Some(surface) = &assets.block_refraction
+        {
+            parent.spawn((
+                Mesh3d(assets.block_mesh(data.kind)),
+                MeshMaterial3d(surface.clone()),
+                super::JoiningBlock {
+                    kind: data.kind,
+                    preview: false,
+                },
+            ));
+        }
+        if show_generator_preview && ghost.is_none() && placed {
             spawn_selected_material_preview(parent, assets, world, pos, data.kind);
         }
     });
@@ -622,9 +618,10 @@ pub(crate) fn spawn_block_model(
     }
     // 预览与已放置的传送带都跳过阴影投射，传送带仍接收周围物体的阴影。
     let conveyor = matches!(data.kind, BlockKind::Conveyor | BlockKind::ReverseConveyor);
-    if is_preview || pending_generated_preview || (with_block_entity && conveyor) {
+    if is_preview || pending_generated_preview || (placed && conveyor) {
         entity.insert_recursive::<Children>(NotShadowCaster);
-    } else if with_block_entity && !assets.scene_casts_shadows(data.kind) {
+    } else if placed && !assets.scene_casts_shadows(data.kind) {
         entity.insert(NotShadowCaster);
     }
+    entity.id()
 }

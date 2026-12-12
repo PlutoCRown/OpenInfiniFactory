@@ -37,10 +37,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let intensity = stripe * (0.62 + 0.38 * stripe);
     let dark = material.base_color.rgb * 1.65;
     let light = material.flow_color.rgb * 12.2;
-    let rgb = exp2(mix(log2(dark), log2(light), intensity))
+    // 仅让亮纹顶端逐渐降到原来的七成，保留中间调和传送瞬间的反馈。
+    let highlight_scale = 1.0 - 0.30 * smoothstep(0.6, 1.0, intensity);
+    let rgb = exp2(mix(log2(dark), log2(light), intensity)) * highlight_scale
             + vec3<f32>(4.0, 1.3, 6.0) * flash;
-    // 图标烘焙使用不透明底色，沿用场景的亮带和自发光。
-    let flow_alpha = max(material.base_color.a, material.flow_color.a);
-    let alpha = mix(material.base_color.a, flow_alpha, 0.5 + 0.5 * stripe);
+    // 暗带沿用底色透光率，亮带只向流光的不透明度靠近一半。
+    let alpha = mix(material.base_color.a, material.flow_color.a, 0.5 * stripe);
     return vec4<f32>(rgb, mix(alpha, 1.0, flash));
 }

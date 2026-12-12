@@ -135,6 +135,7 @@ impl Plugin for ViewLayersPlugin {
                 (
                     draw_procedural_sky
                         .after(main_opaque_pass_3d)
+                        .before(bevy::pbr::main_transmissive_pass_3d)
                         .before(main_transparent_pass_3d),
                     draw_edit_bounds.after(main_transparent_pass_3d),
                 )

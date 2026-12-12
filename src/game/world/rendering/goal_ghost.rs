@@ -17,7 +17,7 @@ use super::SceneChunkMeshes;
 use super::scene_render::{SceneRenderMut, VisualFrame};
 use crate::game::blocks::BlockKind;
 
-/// 模式切换只替换系统层验收器，保留同格材料、工厂动画和静态分块。
+/// 模式切换只替换生成器和验收器外壳，保留同格材料、工厂动画和静态分块。
 pub(super) fn sync_goal_play_visual_on_builder_mode(
     mode: Res<State<GameMode>>,
     builder_mode: Res<BuilderMode>,
@@ -52,7 +52,7 @@ pub(super) fn sync_goal_play_visual_on_builder_mode(
     let animations = default();
     let frame = VisualFrame::editing(&world, &animations);
     for (&pos, &data) in world.system_blocks() {
-        if data.kind == BlockKind::Goal {
+        if matches!(data.kind, BlockKind::Generator | BlockKind::Goal) {
             scene.despawn_at(BlockEntityLayer::System, pos);
             frame.spawn(&mut scene, pos, data);
         }

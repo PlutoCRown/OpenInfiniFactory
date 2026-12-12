@@ -19,7 +19,7 @@ sys.path.insert(0, str(_TOOLS))
 from common.bpy_util import clear_scene
 from common.paths import REPO_ROOT
 
-# 两套烘焙器共用的工厂图标构图，焦点高度相对方块本体中心。
+# 两套烘焙器共用的图标留白和小物件缩放上限。
 ICON_FRAMING = json.loads((_TOOLS / "common/factory_icon_framing.json").read_text())
 
 
@@ -69,8 +69,12 @@ def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_
         for obj in bpy.context.scene.objects:
             if obj.parent is None:
                 obj.matrix_world = rotation @ obj.matrix_world
-    # 包围盒用于完整模型预览；有独立图标取景配置时以本体格为准。
-    points = [obj.matrix_world @ Vector(corner) for obj in bpy.context.scene.objects if obj.type == "MESH" for corner in obj.bound_box]
+    # 图标按实际顶点取景，普通审阅图沿用包围盒。
+    points = []
+    for obj in bpy.context.scene.objects:
+        if obj.type == "MESH":
+            vertices = (v.co for v in obj.data.vertices) if icon else obj.bound_box
+            points.extend(obj.matrix_world @ Vector(v) for v in vertices)
     lower = Vector(tuple(min(point[axis] for point in points) for axis in range(3)))
     upper = Vector(tuple(max(point[axis] for point in points) for axis in range(3)))
     stamp = source.parent.parent.name == "stamp_materials"
@@ -103,15 +107,12 @@ def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_
     camera = bpy.data.objects.new("FactoryPreviewCamera", camera_data)
     bpy.context.collection.objects.link(camera)
     center = Vector((0, 0.45 if extended else 0, 0))
-    framing = ICON_FRAMING.get(source.parent.name) if icon and source.parent.parent.name == "factory_blocks" else None
-    if framing:
-        center = Vector((0, 0, framing["center_height"]))
-    elif large_model:
+    if large_model:
         center = (lower + upper) * 0.5
     camera.location = center + Vector((0, 0, 7) if top_view else (3.2, 5.0, 3.1))
-    if icon and not stamp:
-        # 传送带保留从箭头同侧观察的朝向；三轴绝对值相等。
-        camera.location = center + Vector((-4 if source.parent.name == "conveyor" else 4, 4, 4))
+    if icon:
+        # 对齐游戏里方块朝南时的等轴视角，Blender 使用 Z 轴向上。
+        camera.location = center + Vector((-4, 4, 4))
     if front_view:
         camera.location = center + Vector((0, 7, 0))
     if side_view:
@@ -125,15 +126,21 @@ def render_model(source: Path, target: Path, *, extended: bool, icon: bool, top_
     camera_data.ortho_scale = 2.5 if extended else (1.8 if icon else 1.85)
     if top_view or front_view or side_view or bottom_view:
         camera_data.ortho_scale = 1.45
-    if framing:
-        camera_data.ortho_scale = framing["ortho_size"]
-    elif large_model:
+    if icon or large_model:
         orientation = camera.rotation_euler.to_quaternion()
         right = orientation @ Vector((1, 0, 0))
         up = orientation @ Vector((0, 1, 0))
-        width = max(point.dot(right) for point in points) - min(point.dot(right) for point in points)
-        height = max(point.dot(up) for point in points) - min(point.dot(up) for point in points)
-        camera_data.ortho_scale = max(width, height) * 1.15
+        extent = 0.0
+        for axis in (right, up):
+            coords = [(point - center).dot(axis) for point in points]
+            low, high = min(coords), max(coords)
+            extent = max(extent, high - low)
+            if icon:
+                camera.location += axis * ((low + high) * 0.5)
+        if icon:
+            camera_data.ortho_scale = max(extent * ICON_FRAMING["padding"], ICON_FRAMING["min_size"])
+        else:
+            camera_data.ortho_scale = extent * 1.15
     scene.camera = camera
     target.parent.mkdir(parents=True, exist_ok=True)
     scene.render.filepath = str(target)
@@ -162,7 +169,7 @@ def main() -> None:
         if not (root / "model.glb").is_file():
             parser.error(f"缺少 {root / 'model.glb'}")
         if args.icons_only or args.bake_icons:
-            render_model(root / "model.glb", root / "icon.png", extended=False, icon=True, front_view=args.asset_type == "stamp")
+            render_model(root / "model.glb", root / "icon.png", extended=False, icon=True)
             if args.asset_type == "factory" and kind == "conveyor":
                 render_model(root / "model.glb", root / "icon_reverse.png", extended=False, icon=True, reverse_conveyor=True)
             if args.downward_variant or (args.asset_type == "factory" and kind in ("detector", "welder")):

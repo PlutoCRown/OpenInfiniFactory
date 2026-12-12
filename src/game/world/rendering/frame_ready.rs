@@ -1,6 +1,8 @@
 //! 主世界与渲染世界共用的首帧回执，按场景替换独立追踪。
 
-use super::{BlockIconAssets, GoalGhostMaterial, PortalMaterial, ShadowProxyMaterial};
+use super::{
+    BlockIconAssets, BlockRefraction, GoalGhostMaterial, PortalMaterial, ShadowProxyMaterial,
+};
 use bevy::asset::{AssetId, UntypedAssetId};
 use bevy::camera::RenderTarget;
 use bevy::core_pipeline::{
@@ -109,6 +111,7 @@ fn capture_scene_frame_assets(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<GoalGhostMaterial>>,
+        Option<&MeshMaterial3d<BlockRefraction>>,
         Option<&MeshMaterial3d<PortalMaterial>>,
         Option<&MeshMaterial3d<ShadowProxyMaterial>>,
     )>,
@@ -145,10 +148,13 @@ fn capture_scene_frame_assets(
         }
         // UI 遮罩只等待自身纹理和绘制通道，菜单橱窗的动态 mesh 不属于它。
         if world_camera.is_some() {
-            for (mesh, standard, ghost, portal, shadow) in &meshes {
+            for (mesh, standard, ghost, refraction, portal, shadow) in &meshes {
                 assets.meshes.push(mesh.id());
                 assets.materials.extend(standard.map(|m| m.id().untyped()));
                 assets.materials.extend(ghost.map(|m| m.id().untyped()));
+                assets
+                    .materials
+                    .extend(refraction.map(|m| m.id().untyped()));
                 assets.materials.extend(portal.map(|m| m.id().untyped()));
                 assets.materials.extend(shadow.map(|m| m.id().untyped()));
             }

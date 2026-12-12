@@ -2,13 +2,11 @@
 
 use std::f32::consts::PI;
 
-use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
 use crate::game::blocks::{BlockData, BlockKind, SignMesh};
 use crate::game::world::grid::{SignDisplay, WorldBlocks};
 use crate::game::world::render_assets::WorldRenderAssets;
-use crate::game::world::rendering::BlockIconRenderEntity;
 
 /// 板高
 const BOARD_H: f32 = 0.6;
@@ -32,12 +30,10 @@ pub fn spawn_sign_visual(
     world: &WorldBlocks,
     pos: IVec3,
     data: BlockData,
-    icon_layer: Option<&RenderLayers>,
     preview: bool,
 ) {
     let mount = sign_mount_normal(world, pos, data).unwrap_or(IVec3::Y);
-    // bake/离屏 icon 一律立杆样式；世界里按贴面
-    let standing = icon_layer.is_some() || mount.y != 0;
+    let standing = mount.y != 0;
     let board_translation = if standing {
         Vec3::new(0.0, STANDING_BOARD_Y, 0.0)
     } else {
@@ -50,14 +46,13 @@ pub fn spawn_sign_visual(
         SignMesh::Board,
         board_translation,
         Vec3::ONE,
-        icon_layer,
         preview,
     );
 
     if standing {
         // 杆从格底撑到板底；天花板附着时朝上
         let board_bottom = STANDING_BOARD_Y - BOARD_H * 0.5;
-        let (pole_y, pole_h) = if mount.y > 0 || icon_layer.is_some() {
+        let (pole_y, pole_h) = if mount.y > 0 {
             let bottom = -0.5;
             let h = (board_bottom - bottom).max(0.08);
             (bottom + h * 0.5, h)
@@ -73,7 +68,6 @@ pub fn spawn_sign_visual(
             SignMesh::Pole,
             Vec3::new(0.0, pole_y, 0.0),
             Vec3::new(1.0, pole_h / POLE_MESH_H, 1.0),
-            icon_layer,
             preview,
         );
     }
@@ -98,14 +92,11 @@ pub fn spawn_sign_visual(
         scale: Vec3::new(ICON_SIZE, ICON_SIZE, 1.0),
     };
 
-    let mut child = parent.spawn((
+    parent.spawn((
         Mesh3d(assets.sign_icon_mesh()),
         MeshMaterial3d(material),
         icon_tf,
     ));
-    if let Some(icon_layer) = icon_layer {
-        child.insert((icon_layer.clone(), BlockIconRenderEntity));
-    }
 }
 
 /// 生成带木材贴图的零件
@@ -115,10 +106,9 @@ fn spawn_wood_part(
     mesh: SignMesh,
     translation: Vec3,
     scale: Vec3,
-    icon_layer: Option<&RenderLayers>,
     preview: bool,
 ) {
-    let mut child = parent.spawn((
+    parent.spawn((
         Mesh3d(assets.sign_mesh(mesh)),
         MeshMaterial3d(if preview {
             assets.sign_wood_preview_material()
@@ -131,9 +121,6 @@ fn spawn_wood_part(
             ..default()
         },
     ));
-    if let Some(icon_layer) = icon_layer {
-        child.insert((icon_layer.clone(), BlockIconRenderEntity));
-    }
 }
 
 /// 推断告示贴面法线（优先附着表，否则与 rebuild 同序几何推断）

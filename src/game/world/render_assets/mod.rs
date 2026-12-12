@@ -9,8 +9,8 @@ use bevy::prelude::*;
 
 use super::procedural_textures;
 use super::rendering::{
-    GoalGhostMaterial, PortalMaterial, ShadowProxyMaterial, connected_texture::ConnectedTexture,
-    world_texture::WorldTexture,
+    BlockRefraction, GoalGhostMaterial, PortalMaterial, ShadowProxyMaterial,
+    connected_texture::ConnectedTexture, world_texture::WorldTexture,
 };
 
 use crate::game::blocks::{
@@ -49,7 +49,6 @@ struct BlockVisual {
 pub struct WorldRenderAssets {
     pub(crate) block: Handle<Mesh>,
     node: Handle<Mesh>,
-    pub(crate) wire_node: Handle<Mesh>,
     pub(crate) face_mark: Handle<Mesh>,
     /// 灯面板 mesh（factory_blocks/light_panel/model.glb，板心已烘焙）
     pub(crate) light_panel: Handle<Mesh>,
@@ -68,6 +67,8 @@ pub struct WorldRenderAssets {
     has_connected_materials: bool,
     /// 当前是否用游玩态验收器外观（由 BuilderMode 驱动）
     pub(crate) goal_play_visual: Option<bool>,
+    /// 安装折射通道的场景共用一份材质。
+    pub(crate) block_refraction: Option<Handle<BlockRefraction>>,
     /// 验收目标及附件按原材质共用水波预览。
     goal_ghosts: HashMap<AssetId<StandardMaterial>, Handle<GoalGhostMaterial>>,
     /// 传送门流动材质（模板；实体 spawn 后会 uniquify）
@@ -253,7 +254,6 @@ impl WorldRenderAssets {
                 meshes.add(mesh)
             },
             node: meshes.add(Cuboid::from_size(Vec3::splat(BLOCK_SIZE * 0.38))),
-            wire_node: meshes.add(Cuboid::from_size(Vec3::splat(BLOCK_SIZE * 0.304))),
             // 漆：零厚度面片（+Y 法线），spawn 时按附着法线旋转
             face_mark: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.49))),
             light_panel,
@@ -273,6 +273,7 @@ impl WorldRenderAssets {
             visuals,
             has_connected_materials,
             goal_play_visual: None,
+            block_refraction: None,
             goal_ghosts: default(),
             portal_material: Handle::default(),
             face_mark_materials,

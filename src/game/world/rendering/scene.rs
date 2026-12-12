@@ -6,6 +6,7 @@ use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityL
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 
+use super::BlockRefraction;
 use super::components::{AimFaceHighlight, GameplayScene};
 use super::depth_bias;
 use super::goal_ghost::GoalGhostMaterial;
@@ -22,6 +23,7 @@ pub(crate) struct WorldRenderAssetDeps<'w> {
     materials: ResMut<'w, Assets<StandardMaterial>>,
     shadow_proxy_materials: ResMut<'w, Assets<ShadowProxyMaterial>>,
     ghost_materials: ResMut<'w, Assets<GoalGhostMaterial>>,
+    refractions: ResMut<'w, Assets<BlockRefraction>>,
     portal_materials: ResMut<'w, Assets<PortalMaterial>>,
     pub(crate) images: ResMut<'w, Assets<Image>>,
     scene_registry: Res<'w, crate::game::scene_blocks::SceneBlockRegistry>,
@@ -84,7 +86,10 @@ pub(crate) fn setup_scene(
         GameplayScene,
     ));
 
-    commands.insert_resource(assets.create());
+    // 世界主相机读取折射背景，菜单橱窗无需此材质。
+    let mut world_assets = assets.create();
+    world_assets.block_refraction = Some(assets.refractions.add(BlockRefraction {}));
+    commands.insert_resource(world_assets);
     // 安卓使用不透明高亮并通过几何偏移避开共面，其他平台使用透明叠层。
     let (base_color, alpha_mode, depth_bias) = if cfg!(target_os = "android") {
         (Color::srgb(0.22, 0.58, 0.88), AlphaMode::Opaque, 0.0)

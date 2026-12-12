@@ -132,12 +132,73 @@ pub fn setup_block_icons(
 /// 为原生烘焙工具统一设置工作层、灯光、正交相机和透明渲染目标。
 #[cfg(all(feature = "native-tools", not(target_arch = "wasm32")))]
 pub(crate) mod bake {
-    use super::super::{BlockIconRenderEntity, BlockIconRenderRoot};
+    use super::super::{BlockIconRenderEntity, BlockIconRenderRoot, ShadowProxyMaterial};
     use bevy::{
         camera::{RenderTarget, ScalingMode, visibility::RenderLayers},
         prelude::*,
         render::render_resource::TextureFormat,
     };
+
+    /// 每台相机只测量自己的模型及子零件。
+    #[derive(Component)]
+    pub(crate) struct IconSubject(Entity);
+
+    /// 与 Blender 共用相同的留白和小物件缩放上限。
+    #[derive(serde::Deserialize)]
+    struct Framing {
+        padding: f32,
+        min_size: f32,
+    }
+
+    /// 首次变换传播后按可见网格在相机平面上的范围居中，忽略只投影的代理网格。
+    pub(crate) fn fit_cameras(
+        mut cameras: Query<(&IconSubject, &mut Transform, &mut Projection), Added<IconSubject>>,
+        parts: Query<(&Mesh3d, &GlobalTransform), Without<MeshMaterial3d<ShadowProxyMaterial>>>,
+        children: Query<&Children>,
+        meshes: Res<Assets<Mesh>>,
+    ) {
+        if cameras.is_empty() {
+            return;
+        }
+        let framing: Framing = serde_json::from_str(include_str!(
+            "../../../../tools/assets/common/factory_icon_framing.json"
+        ))
+        .expect("图标取景配置格式错误");
+        for (subject, mut camera, mut projection) in &mut cameras {
+            let Projection::Orthographic(lens) = &mut *projection else {
+                continue;
+            };
+            let mut bounds = Rect::EMPTY;
+            let to_view = camera.compute_affine().inverse();
+            for entity in std::iter::once(subject.0).chain(children.iter_descendants(subject.0)) {
+                let Ok((handle, transform)) = parts.get(entity) else {
+                    continue;
+                };
+                let Some(positions) = meshes
+                    .get(handle)
+                    .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                    .and_then(|a| a.as_float3())
+                else {
+                    continue;
+                };
+                let local_to_view = to_view * transform.affine();
+                for &point in positions {
+                    bounds =
+                        bounds.union_point(local_to_view.transform_point3(point.into()).truncate());
+                }
+            }
+            if bounds.is_empty() {
+                continue;
+            }
+            let shift = camera.rotation * bounds.center().extend(0.0);
+            camera.translation += shift;
+            let size = (bounds.size().max_element() * framing.padding).max(framing.min_size);
+            lens.scaling_mode = ScalingMode::Fixed {
+                width: size,
+                height: size,
+            };
+        }
+    }
 
     /// 所有烘焙目标共享同一光源和专用图层。
     pub fn lighting(commands: &mut Commands) -> RenderLayers {
@@ -164,7 +225,7 @@ pub(crate) mod bake {
         icon_layer: &RenderLayers,
         pixels: u32,
         origin: Vec3,
-        (offset, size): (Vec3, f32),
+        root: Entity,
     ) -> Handle<Image> {
         let image_handle = images.add(Image::new_target_texture(
             pixels,
@@ -174,20 +235,16 @@ pub(crate) mod bake {
         ));
         commands.spawn((
             Camera3d::default(),
+            IconSubject(root),
+            bevy::pbr::ScreenSpaceTransmission::default(),
             Camera {
                 order: -2,
                 clear_color: Color::NONE.into(),
                 ..default()
             },
             RenderTarget::Image(image_handle.clone().into()),
-            Projection::Orthographic(OrthographicProjection {
-                scaling_mode: ScalingMode::Fixed {
-                    width: size,
-                    height: size,
-                },
-                ..OrthographicProjection::default_3d()
-            }),
-            Transform::from_translation(origin + offset).looking_at(origin, Vec3::Y),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+            Transform::from_translation(origin + Vec3::splat(2.8)).looking_at(origin, Vec3::Y),
             AmbientLight {
                 color: Color::WHITE,
                 brightness: 520.0,

@@ -43,18 +43,13 @@ pub fn spawn_model_parts(
     block_id: BlockId,
     pusher_animation: Option<PusherMotion>,
     duration: f32,
-    icon: bool,
     preview: bool,
 ) {
     let Some(visual) = assets.factory_visual(kind) else {
         return;
     };
-    let live = !preview && !icon;
     let spawn = |parent: &mut ChildSpawnerCommands, parts: &[FactoryPartHandles], pose| {
         spawn_parts(parent, parts, pose, preview, |child, part| {
-            if icon {
-                return;
-            }
             if kind.is_transparent() {
                 child.insert(JoiningBlock { kind, preview });
             }
@@ -114,7 +109,7 @@ pub fn spawn_model_parts(
             Visibility::default(),
         ));
         if kind == BlockKind::Drill {
-            if live {
+            if !preview {
                 root.insert(SpinningDrillHead);
             }
         } else if let Some(animation) =
@@ -132,7 +127,7 @@ pub fn spawn_model_parts(
         root.with_children(|parent| spawn(parent, parts, default()));
     }
     // 钻头阴影由静止的立方体与低面数圆锥投射，避免随钻头旋转而抖动。
-    if live && kind == BlockKind::Drill {
+    if !preview && kind == BlockKind::Drill {
         let cone = Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
             .with_translation(Vec3::NEG_Z * BLOCK_SIZE);
         for (mesh, pose) in [

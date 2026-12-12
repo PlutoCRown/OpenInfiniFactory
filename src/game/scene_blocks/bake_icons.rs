@@ -1,8 +1,6 @@
 //! 开发工具：用与游戏相同的离屏相机把场景/材料/工厂方块 bake 成 icon.png
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
@@ -21,33 +19,14 @@ use crate::game::world::render_assets::WorldRenderAssets;
 use crate::game::world::rendering::icons::{bake, pack_icons};
 use crate::game::world::rendering::spawn::{SpawnBlockOpts, SpawnMode, spawn_block_model};
 use crate::game::world::rendering::{
-    BlockIconRenderEntity, BlockIconRenderRoot, PortalMaterial, ShadowProxyMaterial,
-    bakeable_block_icon_kinds, baked_block_icon_only_id, baked_block_icon_path,
-    light_panel_icon_path, selection_icon_path,
+    BlockIconRenderEntity, BlockIconRenderRoot, BlockRefraction, PortalMaterial,
+    ShadowProxyMaterial, bakeable_block_icon_kinds, baked_block_icon_only_id,
+    baked_block_icon_path, light_panel_icon_path, selection_icon_path,
 };
 use crate::shared::platform;
 
-/// 场景、材料和印花按固定角度和正交画幅取景。
-const PACK_VIEW: (Vec3, f32) = (Vec3::new(2.8, 2.2, 2.8), 1.55);
-/// 工厂图标沿三轴等分的体对角线观察，1.8 的画幅为单位方块留出透明边距。
-const FACTORY_ICON_VIEW: (Vec3, f32) = (Vec3::splat(2.8), 1.8);
 /// 预留加载和渲染管线预热时间。
 const FRAMES_BEFORE_CAPTURE: u8 = 4;
-
-/// 个别设备按本体格中心调整焦点高度和正交画幅，取景参数也供 Blender 烘焙使用。
-#[derive(serde::Deserialize)]
-struct FactoryIconFraming {
-    center_height: f32,
-    ortho_size: f32,
-}
-
-/// 从共享资源表读取需要单独取景的工厂方块。
-static FACTORY_FRAMING: LazyLock<HashMap<String, FactoryIconFraming>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../tools/assets/common/factory_icon_framing.json"
-    ))
-    .expect("工厂图标取景表格式错误")
-});
 
 /// bake 命令行配置
 #[derive(Clone, Debug, Resource)]
@@ -159,6 +138,10 @@ pub fn run(config: BakeSceneIconsConfig) {
     let size = config.size;
     App::new()
         .insert_resource(config)
+        // 所有模型共用固定帧间隔，动画按正常速度推进到同一拍摄时刻。
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ))
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -176,9 +159,16 @@ pub fn run(config: BakeSceneIconsConfig) {
                     ..default()
                 }),
         )
-        .add_plugins(MaterialPlugin::<PortalMaterial>::default())
-        .init_asset::<ShadowProxyMaterial>()
+        .add_plugins((
+            MaterialPlugin::<PortalMaterial>::default(),
+            MaterialPlugin::<BlockRefraction>::default(),
+            MaterialPlugin::<ShadowProxyMaterial>::default(),
+        ))
         .add_systems(Startup, setup_bake)
+        .add_systems(
+            PostUpdate,
+            bake::fit_cameras.after(TransformSystems::Propagate),
+        )
         .add_systems(Update, tick_bake_capture)
         .run();
 }
@@ -255,6 +245,7 @@ fn setup_bake(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut shadow_proxy_materials: ResMut<Assets<ShadowProxyMaterial>>,
     mut portal_materials: ResMut<Assets<PortalMaterial>>,
+    mut refractions: ResMut<Assets<BlockRefraction>>,
     config: Res<BakeSceneIconsConfig>,
 ) {
     let mut scenes = SceneBlockRegistry::default();
@@ -289,11 +280,8 @@ fn setup_bake(
         &paints,
     );
     assets.install_portal_material(&mut portal_materials);
-    // 图标使用固定相位和不透明的紫色底，避免浅色槽位透过螺旋。
-    if let Some(mut portal) = portal_materials.get_mut(&assets.portal_material_handle()) {
-        portal.uniform.base_color.w = 1.0;
-        portal.uniform.params.x = 0.0;
-    }
+    assets.set_goal_play_visual(false);
+    assets.block_refraction = Some(refractions.add(BlockRefraction {}));
     let layer = bake::lighting(&mut commands);
     let world = WorldBlocks::default();
     let mut targets = Vec::new();
@@ -301,7 +289,7 @@ fn setup_bake(
     for (subject, path) in bake_targets(&config, &scenes, &blocks, &stamps) {
         // 每个图标沿 X 轴错开，避免进入相邻相机的视野。
         let pos = Vec3::new(targets.len() as f32 * 4., -100., 0.);
-        let (center, view) = match subject {
+        let root = match subject {
             Subject::Block(kind) => {
                 let data = BlockData::new(kind, crate::game::world::direction::Facing::South);
                 let opts = SpawnBlockOpts {
@@ -322,40 +310,31 @@ fn setup_bake(
                     IVec3::ZERO,
                     data,
                     opts,
-                );
-                let mut view = PACK_VIEW;
-                let mut center = pos;
-                if let Some(id) = baked_block_icon_only_id(kind) {
-                    view = FACTORY_ICON_VIEW;
-                    if let Some(frame) = FACTORY_FRAMING.get(id) {
-                        center.y += frame.center_height;
-                        view.1 = frame.ortho_size;
-                    }
-                }
-                (center, view)
+                )
             }
             Subject::Tool(id) => {
                 let glb = path.with_file_name("model.glb");
                 let (mesh, material, offset) =
-                    match tool_model(id, &glb, &mut meshes, &mut materials, &mut images) {
+                    match tool_model(id, &glb, &assets, &mut meshes, &mut materials, &mut images) {
                         Ok(model) => model,
                         Err(err) => {
                             eprintln!("{id} icon glb: {err}");
                             continue;
                         }
                     };
-                commands.spawn((
-                    Mesh3d(mesh),
-                    MeshMaterial3d(material),
-                    Transform::from_translation(pos - offset),
-                    layer.clone(),
-                    BlockIconRenderEntity,
-                    BlockIconRenderRoot,
-                ));
-                (pos, FACTORY_ICON_VIEW)
+                commands
+                    .spawn((
+                        Mesh3d(mesh),
+                        MeshMaterial3d(material),
+                        Transform::from_translation(pos - offset),
+                        layer.clone(),
+                        BlockIconRenderEntity,
+                        BlockIconRenderRoot,
+                    ))
+                    .id()
             }
         };
-        let image = bake::camera(&mut commands, &mut images, &layer, size, center, view);
+        let image = bake::camera(&mut commands, &mut images, &layer, size, pos, root);
         targets.push((image, path));
     }
 
@@ -375,10 +354,11 @@ fn setup_bake(
     });
 }
 
-/// 选区保留模型材质，灯面板使用通电白色并将板心移到取景原点。
+/// 工具直接使用选区原模型或游戏中通电灯板的网格和材质。
 fn tool_model(
     id: &str,
     path: &Path,
+    assets: &WorldRenderAssets,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -387,17 +367,11 @@ fn tool_model(
         let model = super::load_scene_glb(path, meshes, materials, images)?;
         return Ok((model.mesh, model.material, Vec3::splat(0.5)));
     }
-    let model = super::load_factory_glb(path, meshes, materials, images)?
-        .pop()
-        .ok_or("no mesh")?;
-    let lit = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 0.9,
-        metallic: 0.0,
-        cull_mode: None,
-        ..default()
-    });
-    Ok((model.mesh, lit, Vec3::Y * 0.45))
+    Ok((
+        assets.light_panel_mesh(),
+        assets.light_panel_lit_material.clone(),
+        Vec3::Y * 0.45,
+    ))
 }
 
 /// 预热结束后只提交一次截图任务。
