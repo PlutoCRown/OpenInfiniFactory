@@ -426,7 +426,7 @@
   "save_settings.hotbar_hint": "点击下方的可用方块拿起，再点击上方快捷栏放入。",
   "help.light_direction": "XYZ 描述主光源方向，三个分量不能同时为零。",
   "help.generator_offset": "生成块在周期中的触发回合。偏移从 0 开始，必须小于周期。",
-  "help.render_scale": "调整三维场景的渲染分辨率，界面文字保持原有分辨率。",
+  "help.render_scale": "100% 时按窗口实际像素 1:1 渲染。降低倍率会减少三维场景的像素数量，界面文字保持原有分辨率。",
   "help.reflections": "让光滑表面反射当前画面中可见的物体。",
   "save_settings.environment": "环境",
   "save_settings.edit_filter": "编辑可用方块",

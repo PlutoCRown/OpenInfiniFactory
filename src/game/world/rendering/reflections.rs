@@ -4,6 +4,7 @@ use bevy::core_pipeline::prepass::DeferredPrepass;
 use bevy::material::OpaqueRendererMethod;
 use bevy::pbr::ScreenSpaceReflections;
 use bevy::prelude::*;
+use bevy::shader::{Shader, Source};
 use std::collections::HashMap;
 
 use super::{BlockEntity, scene_chunks::SceneChunkMesh};
@@ -135,9 +136,48 @@ pub(super) fn sync_reflections(
     }
     if !active {
         commands.entity(camera).insert(ScreenSpaceReflections {
-            linear_steps: 32,
+            // 光滑表面追踪屏幕反射，磨砂表面交给主光照的预过滤环境贴图。
+            max_perceptual_roughness: 0.28..0.36,
+            // 近景会覆盖大量像素，缩短每条反射射线的搜索并保留命中后的精细定位。
+            linear_steps: 8,
+            bisection_steps: 3,
             edge_fadeout: 0.01..0.08,
             ..default()
         });
     }
+}
+
+/// Bevy 0.20 的主光照已处理区间外的环境高光，反射通道可直接沿用原色。
+const SSR_SURFACE_FILTER: &str = r#"
+    if (frag_coord.z <= 0.0 ||
+        perceptual_roughness < ssr_settings.min_perceptual_roughness ||
+        perceptual_roughness > ssr_settings.max_perceptual_roughness) {
+        return fragment;
+    }
+"#;
+
+/// 在 Bevy 反射着色器读取粗糙度后跳过无反射像素，版本不匹配时保留原实现。
+pub(super) fn patch_ssr_surfaces(mut shaders: ResMut<Assets<Shader>>, mut finished: Local<bool>) {
+    if *finished {
+        return;
+    }
+    let Some((id, shader)) = shaders
+        .iter()
+        .find(|(_, shader)| shader.path.ends_with("/ssr.wesl"))
+    else {
+        return;
+    };
+    *finished = true;
+    let Source::Wesl(source) = &shader.source else {
+        warn!("SSR surface filter skipped: unexpected shader format");
+        return;
+    };
+    let anchor = "let perceptual_roughness = pbr_input.material.perceptual_roughness;";
+    if source.matches(anchor).count() != 1 {
+        warn!("SSR surface filter skipped: unexpected shader source");
+        return;
+    }
+    let patched = source.replacen(anchor, &format!("{anchor}{SSR_SURFACE_FILTER}"), 1);
+    shaders.get_mut(id).unwrap().source = Source::Wesl(patched.into());
+    info!("SSR surface filter installed");
 }

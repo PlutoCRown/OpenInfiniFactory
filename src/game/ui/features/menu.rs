@@ -10,9 +10,9 @@ use crate::game::input::GameplayInputState;
 use crate::game::session::{self, SessionBusy, puzzle_save_needs_confirm};
 use crate::game::state::{BuilderMode, GameMode, SolutionState, UiPanelId, WorldEntryMode};
 use crate::game::ui::components::{
-    ButtonKind, ButtonSkin, CONTROL_TEXT, default_font_size,
+    ButtonKind, ButtonSkin, CONTROL_TEXT, UiGlyph, UiIcon, default_font_size,
     form::{register_form_actions, show_if},
-    full_width_button, text,
+    full_width_button,
 };
 use crate::game::ui::core::host::{PlayingUiRootEntity, UiRootEntity, sync_view};
 use crate::game::ui::core::{StartMenuPage, UiMountState, UiNavigation};
@@ -45,22 +45,22 @@ enum MenuAction {
 
 impl MenuAction {
     /// 声明默认文案与暂停菜单左侧的图标。
-    fn style(self) -> (&'static str, Option<&'static str>) {
+    fn style(self) -> (&'static str, Option<UiIcon>) {
         match self {
             Start => ("button.start_playing", None),
             Levels => ("button.level_mode", None),
             MainSettings => ("button.settings", None),
             #[cfg(not(target_arch = "wasm32"))]
             Quit => ("button.quit_game", None),
-            Resume => ("button.resume", Some("▷")),
-            ToggleMode => ("button.toggle_builder_mode", Some("⇄")),
-            Save => ("button.save_world", Some("▣")),
-            SaveAs => ("button.save_as_new_puzzle", Some("↗")),
-            Export => ("button.export_as_puzzle", Some("↗")),
-            Reset => ("button.reset_solution", Some("↺")),
-            Settings => ("button.settings", Some("⚙")),
-            SaveSettings => ("button.save_settings", Some("◩")),
-            Back => ("button.back_to_save_list", Some("←")),
+            Resume => ("button.resume", Some(UiIcon::PauseResume)),
+            ToggleMode => ("button.toggle_builder_mode", Some(UiIcon::PauseToggleMode)),
+            Save => ("button.save_world", Some(UiIcon::PauseSave)),
+            SaveAs => ("button.save_as_new_puzzle", Some(UiIcon::PauseSaveAs)),
+            Export => ("button.export_as_puzzle", Some(UiIcon::PauseExport)),
+            Reset => ("button.reset_solution", Some(UiIcon::PauseReset)),
+            Settings => ("button.settings", Some(UiIcon::PauseSettings)),
+            SaveSettings => ("button.save_settings", Some(UiIcon::PauseSaveSettings)),
+            Back => ("button.back_to_save_list", Some(UiIcon::PauseBack)),
         }
     }
 
@@ -109,12 +109,16 @@ impl MenuAction {
                 ButtonSkin { kind, ..default() },
             ))
             .with_children(|button| {
-                if let Some(symbol) = icon {
+                if let Some(icon) = icon {
                     button.spawn((
-                        text(symbol, 16.0, CONTROL_TEXT),
+                        icon,
+                        UiGlyph,
                         Node {
                             position_type: PositionType::Absolute,
                             left: px(14),
+                            width: px(24),
+                            height: px(24),
+                            align_self: AlignSelf::Center,
                             ..default()
                         },
                         Pickable::IGNORE,

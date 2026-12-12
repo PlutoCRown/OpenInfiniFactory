@@ -1,4 +1,4 @@
-//! Bevy 0.20 兼容：跳过 SSAO 中没有不透明几何覆盖的背景采样。
+//! Bevy 0.20 兼容：跳过背景采样，并在高分辨率下交错采样超高档 SSAO。
 
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -8,6 +8,18 @@ use bevy::shader::{Shader, Source};
 const DEPTH_BIAS_NEEDLE: &str = "    pixel_depth += 0.00001; // Avoid depth precision issues";
 /// 邻域深度边缘已写入，背景只需输出无遮蔽值而无需执行几何采样循环。
 const BACKGROUND_EARLY_OUT: &str = "    // OIF: 背景没有几何表面，不参与环境遮蔽采样。\n    if pixel_depth <= 0.0 {\n        textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));\n        return;\n    }\n\n";
+
+/// 超高档将九个方向分成三组，邻近像素和连续帧轮流取样，沿用引擎的边缘降噪与 TAA。
+const INTERLEAVED_NOISE: &str = r#"
+    var noise = load_noise(pixel_coordinates);
+    @if(TEMPORAL_JITTER) {
+        if (slice_count == 9.0 && view.viewport.z * view.viewport.w >= 4000000.0) {
+            let phase = (global_id.x + 2u * global_id.y + globals.frame_count) % 3u;
+            noise.x = (noise.x + f32(phase)) / 3.0;
+            slice_count = 3.0;
+        }
+    }
+"#;
 
 /// 有渲染世界时等待引擎 SSAO 资产首次加载，在提取前安装精确背景分支。
 pub(super) fn install_ssao_background_filter(app: &mut App) {
@@ -47,6 +59,17 @@ fn patch_ssao_background(mut shaders: ResMut<Assets<Shader>>, mut finished: Loca
         &format!("{BACKGROUND_EARLY_OUT}{DEPTH_BIAS_NEEDLE}"),
         1,
     );
+    // 方向数量同时用于采样间隔和结果归一化，必须一起修改。
+    let count = "let slice_count = f32(constants::SLICE_COUNT);";
+    let noise = "let noise = load_noise(pixel_coordinates);";
+    let patched = if patched.matches(count).count() == 1 && patched.matches(noise).count() == 1 {
+        patched
+            .replacen(count, "var slice_count = f32(constants::SLICE_COUNT);", 1)
+            .replacen(noise, INTERLEAVED_NOISE, 1)
+    } else {
+        warn!("SSAO interleaving skipped: unexpected shader source");
+        patched
+    };
     let path = shader.path.clone();
     shaders.get_mut(id).unwrap().source = Source::Wesl(patched.into());
     info!("SSAO background optimization installed for {path}");

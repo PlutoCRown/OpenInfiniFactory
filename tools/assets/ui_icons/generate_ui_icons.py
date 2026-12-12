@@ -4,6 +4,7 @@
 来源：
 - edit / delete / close：Ant Design Icons（MIT）outlined
 - crosshair：自绘准心（风格对齐 outlined）
+- pause-*：自绘暂停菜单操作图标
 """
 
 from __future__ import annotations

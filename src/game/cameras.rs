@@ -110,12 +110,12 @@ pub(crate) fn world_camera(
     )
 }
 
-/// 给菜单和游玩视图建立不参与三维可见性计算的 UI 相机。
-fn ui_camera(order: isize, clear_color: ClearColorConfig) -> impl Bundle {
+/// 菜单和游玩的 UI 都在三维相机之后绘制，避免窗口缩放时读取尚未绘制的新纹理。
+fn ui_camera(clear_color: ClearColorConfig) -> impl Bundle {
     (
         Camera2d,
         Camera {
-            order,
+            order: 1,
             clear_color,
             ..default()
         },
@@ -182,7 +182,7 @@ pub fn spawn_player(
     }
 
     commands.spawn((
-        ui_camera(1, ClearColorConfig::None),
+        ui_camera(ClearColorConfig::None),
         PlayingUiCamera,
         GameplayScene,
     ));
@@ -218,7 +218,7 @@ pub fn new_gameplay_view_image(width: u32, height: u32) -> Image {
 
 /// 创建主菜单相机并隔离三维场景。
 pub fn spawn_ui_camera(mut commands: Commands) {
-    commands.spawn((ui_camera(0, ClearColorConfig::Custom(MENU_CLEAR)), UiCamera));
+    commands.spawn((ui_camera(ClearColorConfig::Custom(MENU_CLEAR)), UiCamera));
 }
 
 /// 进入游玩时停用主菜单的默认相机。
@@ -239,7 +239,6 @@ pub fn configure_ui_camera_for_start_menu(
 ) {
     if let Ok((entity, mut camera)) = ui_cameras.single_mut() {
         camera.is_active = true;
-        camera.order = 0;
         camera.clear_color = ClearColorConfig::Custom(MENU_CLEAR);
         commands.entity(entity).insert(IsDefaultUiCamera);
     }

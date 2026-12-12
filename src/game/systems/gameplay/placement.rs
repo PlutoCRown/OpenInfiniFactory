@@ -364,7 +364,7 @@ fn edit_sound(placing: bool) -> SoundId {
 }
 
 /// 有向附着物：朝向由贴面法线决定，不跟玩家放置朝向 / R 键
-pub(super) fn attachment_place_block(block: BlockData, plane_normal: IVec3) -> BlockData {
+fn attachment_place_block(block: BlockData, plane_normal: IVec3) -> BlockData {
     if !(block.kind.attaches_to_factory_face() && block.kind.is_directional()) {
         return block;
     }
@@ -429,16 +429,17 @@ pub(super) fn sync_placement_preview(
     let block = attachment_place_block(block, normal);
     let bounds = gesture.bounds(&config, placement.target);
     let eye = camera.single().ok().map(|t| t.translation);
-    let positions: Vec<_> = place_cells(bounds, block, &world, eye, normal).collect();
+    let cells = || place_cells(bounds, block, &world, eye, normal);
     if !world.is_changed()
         && !previews.is_empty()
         && last
             .as_ref()
-            .is_some_and(|(b, cells)| *b == block && *cells == positions)
+            .is_some_and(|(b, previous)| *b == block && cells().eq(previous.iter().copied()))
     {
         return;
     }
     despawn_edit_previews(&mut commands, &previews);
+    let positions: Vec<_> = cells().collect();
     if positions.is_empty() {
         *last = None;
         return;

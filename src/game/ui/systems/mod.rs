@@ -27,6 +27,15 @@ pub fn load_ui_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
         edit: asset_server.load("ui/icons/edit.png"),
         delete: asset_server.load("ui/icons/delete.png"),
         close: asset_server.load("ui/icons/close.png"),
+        pause_resume: asset_server.load("ui/icons/pause-resume.png"),
+        pause_toggle_mode: asset_server.load("ui/icons/pause-toggle-mode.png"),
+        pause_save: asset_server.load("ui/icons/pause-save.png"),
+        pause_save_as: asset_server.load("ui/icons/pause-save-as.png"),
+        pause_export: asset_server.load("ui/icons/pause-export.png"),
+        pause_reset: asset_server.load("ui/icons/pause-reset.png"),
+        pause_settings: asset_server.load("ui/icons/pause-settings.png"),
+        pause_scene: asset_server.load("ui/icons/pause-scene.png"),
+        pause_back: asset_server.load("ui/icons/pause-back.png"),
     });
 }
 

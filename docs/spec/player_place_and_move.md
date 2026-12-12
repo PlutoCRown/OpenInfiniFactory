@@ -91,9 +91,10 @@
 
 ### 2.3 手势生命周期（摘要）
 
-1. 按下放置 / 删除 → 创建 `EditGesture`（可被对侧重按取消）。
-2. 拖拽期间 hover 更新终点；预览按点/线/面展开。
-3. 松开对应键 → `commit_edit_gesture`：用 `selection_positions(mode, start, end)` 展开格子，再按规则过滤后写入世界。
+1. 只瞄准时保留命中面高亮和目标信息，不生成放置模型。
+2. 按下放置 / 删除键创建 `EditGesture`，按另一键可取消。
+3. 按住期间，放置预览按点、线或面展开。世界、方块朝向和合法格子都没变时复用模型。删除手势只显示删除框。
+4. 松开对应键时按当前规则过滤格子并提交。松开或取消时清除预览。
 
 配置：`place_selection_mode` / `delete_selection_mode` ∈ { Point, Line, Plane }。
 
@@ -236,6 +237,6 @@ score = t - (far ? 5 : 0)    // FAR_FACE_PRIORITY_PENALTY = 5
 - 移动：`src/game/player/controller.rs`（`camera_move` / `camera_look` / `move_with_collision`）
 - 输入：`src/game/input/state.rs`（`gather_gameplay_input`）
 - 瞄准：`src/game/systems/gameplay/hover.rs`（`update_hover`）
-- 手势：`src/game/systems/gameplay/placement.rs`（`placement_input` / `commit_edit_gesture`）
+- 手势：`src/game/systems/gameplay/placement.rs`（`placement_input` / `sync_placement_preview`）
 - 展开：`src/game/systems/gameplay/selection.rs`（`selection_positions`）
 - 求交：`crates/oif-sim/src/world/grid/raycast.rs`（`raycast_edit_drag_grid` / `raycast_blocks`）

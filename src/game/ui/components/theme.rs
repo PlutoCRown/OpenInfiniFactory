@@ -183,6 +183,15 @@ pub struct UiAssets {
     pub edit: Handle<Image>,
     pub delete: Handle<Image>,
     pub close: Handle<Image>,
+    pub pause_resume: Handle<Image>,
+    pub pause_toggle_mode: Handle<Image>,
+    pub pause_save: Handle<Image>,
+    pub pause_save_as: Handle<Image>,
+    pub pause_export: Handle<Image>,
+    pub pause_reset: Handle<Image>,
+    pub pause_settings: Handle<Image>,
+    pub pause_scene: Handle<Image>,
+    pub pause_back: Handle<Image>,
 }
 
 /// 线性操作图标跟随按钮的前景色。
@@ -198,6 +207,15 @@ pub enum UiIcon {
     Delete,
     Close,
     Crosshair,
+    PauseResume,
+    PauseToggleMode,
+    PauseSave,
+    PauseSaveAs,
+    PauseExport,
+    PauseReset,
+    PauseSettings,
+    PauseSaveSettings,
+    PauseBack,
 }
 
 /// 只写入图片句柄，保留节点自带的颜色和铺排方式。
@@ -213,6 +231,15 @@ fn bind_icon(
         UiIcon::Delete => &assets.delete,
         UiIcon::Close => &assets.close,
         UiIcon::Crosshair => &assets.crosshair,
+        UiIcon::PauseResume => &assets.pause_resume,
+        UiIcon::PauseToggleMode => &assets.pause_toggle_mode,
+        UiIcon::PauseSave => &assets.pause_save,
+        UiIcon::PauseSaveAs => &assets.pause_save_as,
+        UiIcon::PauseExport => &assets.pause_export,
+        UiIcon::PauseReset => &assets.pause_reset,
+        UiIcon::PauseSettings => &assets.pause_settings,
+        UiIcon::PauseSaveSettings => &assets.pause_scene,
+        UiIcon::PauseBack => &assets.pause_back,
     }
     .clone();
     world.get_mut::<ImageNode>(context.entity).unwrap().image = handle;
@@ -224,7 +251,7 @@ pub(crate) fn button_glyph(image: UiIcon, button_size: f32) -> impl Bundle {
         UiIcon::Close => (0.72, 0.),
         UiIcon::Edit => (0.62, -4.),
         UiIcon::Delete => (0.62, 2.),
-        UiIcon::Crosshair => (1., 0.),
+        _ => (1., 0.),
     };
     let size = px((button_size * ratio * 0.5).round() * 2.);
     (

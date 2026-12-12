@@ -279,7 +279,12 @@ impl SettingsField {
     }
 
     /// 使用预览进度或已保存的配置计算字段文案。
-    pub fn display(self, settings: &GameConfig, preview: Option<f32>) -> String {
+    pub fn display(
+        self,
+        settings: &GameConfig,
+        preview: Option<f32>,
+        window_size: Option<UVec2>,
+    ) -> String {
         let field = self.slider();
         let value = preview
             .map(|p| field.quantize(p))
@@ -290,7 +295,15 @@ impl SettingsField {
                 format!("{value:.1}×")
             }
             Self::VirtualControlsOpacity => format!("{value:.2}"),
-            Self::RenderScale | Self::MasterVolume | Self::MusicVolume | Self::SfxVolume => {
+            Self::RenderScale => {
+                let percent = format!("{:.0}%", value * 100.0);
+                let Some(size) = window_size else {
+                    return percent;
+                };
+                let (width, height) = crate::game::cameras::scaled_view_size(size, value);
+                format!("{percent} · {width}×{height}")
+            }
+            Self::MasterVolume | Self::MusicVolume | Self::SfxVolume => {
                 format!("{:.0}%", value * 100.0)
             }
         }
@@ -362,3 +375,17 @@ pub struct PendingKeyBind(pub Option<ActionKeyName>);
 /// 当前展开的设置选项。
 #[derive(Resource, Default, PartialEq)]
 pub struct OpenSettingsDropdown(pub Option<SettingsDropdown>);
+
+/// 渲染倍率使用窗口物理像素，拖动中的尺寸与松手提交后的尺寸一致。
+#[test]
+fn render_scale_displays_physical_pixels() {
+    let mut config = GameConfig::default();
+    let field = SettingsField::RenderScale;
+    let size = Some(UVec2::new(3618, 2468));
+    config.render_scale = 1.0;
+    assert_eq!(field.display(&config, None, size), "100% · 3618×2468");
+    let preview = field.display(&config, Some(0.0), size);
+    assert_eq!(preview, "50% · 1809×1234");
+    field.slider().apply(&mut config, 0.0);
+    assert_eq!(field.display(&config, None, size), preview);
+}

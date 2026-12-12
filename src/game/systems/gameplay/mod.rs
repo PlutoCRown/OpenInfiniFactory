@@ -6,6 +6,10 @@ mod input;
 mod placement;
 mod selection;
 
+/// 无窗口验证瞄准与放置手势的预览生命周期。
+#[cfg(test)]
+mod preview_tests;
+
 pub use hover::{
     AimFocus, apply_fov, draw_hover_structure_bounds, sync_factory_activity_debug_overlays,
     update_hover,

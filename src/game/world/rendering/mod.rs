@@ -91,6 +91,11 @@ impl Plugin for WorldRenderingPlugin {
     fn build(&self, app: &mut App) {
         directional_shadows::install_3d_shadow_view_filter(app);
         ssao_background::install_ssao_background_filter(app);
+        if crate::shared::config::desktop_reflections_supported()
+            && app.get_sub_app(bevy::render::RenderApp).is_some()
+        {
+            app.add_systems(Update, reflections::patch_ssr_surfaces);
+        }
         app.init_resource::<BlockEntityIndex>()
             .init_resource::<SceneChunkMeshes>()
             .init_resource::<PortalFlashQueue>()

@@ -426,7 +426,7 @@
   "save_settings.hotbar_hint": "Pick an available block, then click the hotbar slot to place it.",
   "help.light_direction": "The three components set the main light direction. At least one must be nonzero.",
   "help.generator_offset": "The turn within each cycle when the generator fires. Offset starts at zero and must be less than the period.",
-  "help.render_scale": "Changes the resolution of the 3D scene while keeping the interface at its own resolution.",
+  "help.render_scale": "At 100%, the 3D scene matches the window’s physical pixels 1:1. Lower values reduce the 3D resolution while keeping the interface sharp.",
   "help.reflections": "Glossy surfaces reflect objects that are visible on screen.",
   "save_settings.environment": "Environment",
   "save_settings.edit_filter": "Edit available blocks",

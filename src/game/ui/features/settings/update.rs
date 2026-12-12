@@ -58,6 +58,8 @@ pub fn update_settings_text_ui(
     #[cfg(not(target_arch = "wasm32"))] bridge: Option<Res<DebugHttpBridge>>,
     active_slider: Res<ActiveSettingsSlider>,
     #[cfg(not(target_arch = "wasm32"))] mut last_port: Local<Option<u16>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut last_size: Local<Option<UVec2>>,
     mut settings_texts: Query<(Ref<SettingsText>, &mut Text)>,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -67,6 +69,8 @@ pub fn update_settings_text_ui(
     #[cfg(target_arch = "wasm32")]
     let bridge_changed = false;
 
+    let size = windows.single().ok().map(|w| w.resolution.physical_size());
+    let resized = std::mem::replace(&mut *last_size, size) != size;
     let dirty = locale.is_changed()
         || config.is_changed()
         || pending_key_bind.is_changed()
@@ -74,6 +78,7 @@ pub fn update_settings_text_ui(
     for (binding, mut text) in &mut settings_texts {
         if !dirty
             && !binding.is_added()
+            && !(resized && *binding == SettingsText::Value(SettingsField::RenderScale))
             && !(active_slider.is_changed() && matches!(*binding, SettingsText::Value(_)))
         {
             continue;
@@ -82,7 +87,9 @@ pub fn update_settings_text_ui(
             SettingsText::Switch(field) => {
                 Choice::Switch(field, field.enabled(&config)).label(&locale)
             }
-            SettingsText::Value(field) => field.display(&config, active_slider.preview(field)),
+            SettingsText::Value(field) => {
+                field.display(&config, active_slider.preview(field), size)
+            }
             SettingsText::Dropdown(group) => group.trigger_label(&locale, &config),
             SettingsText::KeyBinding(key) => {
                 let suffix = if pending_key_bind.0 == Some(key) {
