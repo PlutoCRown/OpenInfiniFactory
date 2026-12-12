@@ -4,7 +4,7 @@ use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::{EditableText, Underline};
 
-use crate::game::ui::components::{CONTROL_TEXT, UiIcon, form::single_line_editor};
+use crate::game::ui::components::{UiIcon, button_glyph, form::single_line_editor};
 
 /// 可编辑名称所在的稳定布局节点。
 #[derive(Component, PartialEq)]
@@ -113,19 +113,7 @@ pub fn edit_name(
             ClearName,
             Pickable::default(),
             ChildOf(root),
-            children![(
-                Node {
-                    width: Val::Px(16.0),
-                    height: Val::Px(16.0),
-                    ..default()
-                },
-                UiIcon::Close,
-                ImageNode {
-                    color: CONTROL_TEXT,
-                    ..default()
-                },
-                Pickable::IGNORE
-            )],
+            children![button_glyph(UiIcon::Close, 32.)],
         ));
         world
             .entity_mut(root)

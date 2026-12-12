@@ -16,6 +16,7 @@ pub enum SettingsText {
     KeyBinding(ActionKeyName),
     DebugHttp,
     Value(SettingsField),
+    Switch(SwitchField),
     Dropdown(SettingsDropdown),
 }
 
@@ -66,26 +67,38 @@ slider_fields! {
 /// 单选和下拉的选项、读取、写入与选中态使用同一组类型化字段。
 macro_rules! choice_fields {
     (
-        radio { $($radio:ident($rt:ty) => $rf:ident, $values:expr;)+ }
+        segmented { $($segment:ident($rt:ty) => $rf:ident, $values:expr;)+ }
+        switches { $($switch:ident => $sf:ident;)+ }
         dropdown { $($drop:ident($dt:ty) => $df:ident;)+ }
     ) => {
         /// 行内单选组。
         #[derive(Clone, Copy, Eq, PartialEq)]
-        pub enum RadioGroup { $($radio),+ }
+        pub enum SegmentGroup { $($segment),+ }
+
+        /// 布尔字段作为开关的双向绑定。
+        #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum SwitchField { $($switch),+ }
+
+        impl SwitchField {
+            /// 获取当前配置中的开关状态。
+            pub fn enabled(self, config: &GameConfig) -> bool {
+                match self { $(Self::$switch => config.$sf,)+ }
+            }
+        }
 
         /// 需要独立浮层的选项组。
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum SettingsDropdown { Language, $($drop),+ }
 
-        /// 按钮携带实际配置值，避免由索引反查选项。
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum Choice { Language(Language), $($radio($rt),)+ $($drop($dt)),+ }
+        /// 分段与下拉选项携带实际配置值。
+        #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Choice { Language(Language), Switch(SwitchField, bool), $($segment($rt),)+ $($drop($dt)),+ }
 
-        impl RadioGroup {
-            /// 按字段声明顺序逐项生成单选按钮，无需临时选项列表。
+        impl SegmentGroup {
+            /// 按字段声明顺序逐项生成分段，无需临时选项列表。
             pub fn for_each(self, emit: impl FnMut(Choice)) {
                 match self {
-                    $(Self::$radio => ($values).into_iter().map(Choice::$radio).for_each(emit),)+
+                    $(Self::$segment => ($values).into_iter().map(Choice::$segment).for_each(emit),)+
                 }
             }
         }
@@ -109,10 +122,10 @@ macro_rules! choice_fields {
         }
 
         impl Choice {
-            /// 仅行内单选按钮需要选中外观。
+            /// 仅分段选项需要选中外观。
             pub fn selected(self, config: &GameConfig) -> bool {
                 match self {
-                    $(Self::$radio(v) => config.$rf == v,)+
+                    $(Self::$segment(v) => config.$rf == v,)+
                     _ => false,
                 }
             }
@@ -121,7 +134,8 @@ macro_rules! choice_fields {
             pub fn apply(self, config: &mut GameConfig) {
                 match self {
                     Self::Language(v) => config.language = Some(v),
-                    $(Self::$radio(v) => config.$rf = v,)+
+                    Self::Switch(field, value) => match field { $(SwitchField::$switch => config.$sf = value,)+ },
+                    $(Self::$segment(v) => config.$rf = v,)+
                     $(Self::$drop(v) => config.$df = v,)+
                 }
             }
@@ -130,14 +144,16 @@ macro_rules! choice_fields {
 }
 
 choice_fields! {
-    radio {
+    segmented {
         Place(ConfigSelectionMode) => place_selection_mode, ConfigSelectionMode::ALL;
         Delete(ConfigSelectionMode) => delete_selection_mode, ConfigSelectionMode::ALL;
-        Shadows(bool) => shadows_enabled, [true, false];
         Resolution(ShadowResolution) => shadow_resolution, [Low, Medium, High];
-        Reflections(bool) => screen_space_reflections, [true, false];
-        Vsync(bool) => vsync_enabled, [true, false];
-        Skybox(bool) => skybox_enabled, [true, false];
+    }
+    switches {
+        Shadows => shadows_enabled;
+        Reflections => screen_space_reflections;
+        Vsync => vsync_enabled;
+        Skybox => skybox_enabled;
     }
     dropdown {
         Ssao(ConfigSsaoQuality) => ssao_quality;
@@ -154,7 +170,7 @@ impl Choice {
             Language(v) => return v.native_name().to_owned(),
             Resolution(v) => return v.pixels().to_string(),
             Place(v) | Delete(v) => v.label_key(),
-            Shadows(v) | Reflections(v) | Vsync(v) | Skybox(v) => {
+            Switch(_, v) => {
                 if v {
                     "settings.option_on"
                 } else {
@@ -185,12 +201,13 @@ impl SettingsDropdown {
     }
 }
 
-/// 行内控件支持滑条、下拉和单选。
+/// 行内控件支持滑条、下拉、分段和开关。
 #[derive(Clone, Copy)]
 pub enum SettingsControl {
     Slider(SettingsField),
     Dropdown(SettingsDropdown),
-    Radio(RadioGroup),
+    Segmented(SegmentGroup),
+    Switch(SwitchField),
 }
 
 /// 每个字段绑定一个文案键与控件，数值范围由字段自身定义。
@@ -210,23 +227,32 @@ pub const GAMEPLAY_SETTINGS: &[SettingsItem] = &[
     ("settings.mouse_sensitivity_x", Slider(MouseSensitivityX)),
     ("settings.mouse_sensitivity_y", Slider(MouseSensitivityY)),
     ("settings.language", Dropdown(SettingsDropdown::Language)),
-    ("settings.place_selection_mode", Radio(RadioGroup::Place)),
-    ("settings.delete_selection_mode", Radio(RadioGroup::Delete)),
+    (
+        "settings.place_selection_mode",
+        Segmented(SegmentGroup::Place),
+    ),
+    (
+        "settings.delete_selection_mode",
+        Segmented(SegmentGroup::Delete),
+    ),
 ];
 
 /// 渲染与窗口相关的设置。
 pub const GRAPHICS_SETTINGS: &[SettingsItem] = &[
     ("settings.render_scale", Slider(RenderScale)),
-    ("settings.shadows", Radio(RadioGroup::Shadows)),
-    ("settings.shadow_resolution", Radio(RadioGroup::Resolution)),
-    ("settings.reflections", Radio(RadioGroup::Reflections)),
+    ("settings.shadows", Switch(SwitchField::Shadows)),
+    (
+        "settings.shadow_resolution",
+        Segmented(SegmentGroup::Resolution),
+    ),
+    ("settings.reflections", Switch(SwitchField::Reflections)),
     ("settings.ssao", Dropdown(SettingsDropdown::Ssao)),
     (
         "settings.render_rate",
         Dropdown(SettingsDropdown::GameplayRenderRate),
     ),
-    ("settings.vsync", Radio(RadioGroup::Vsync)),
-    ("settings.skybox", Radio(RadioGroup::Skybox)),
+    ("settings.vsync", Switch(SwitchField::Vsync)),
+    ("settings.skybox", Switch(SwitchField::Skybox)),
     (
         "settings.window_mode",
         Dropdown(SettingsDropdown::WindowMode),

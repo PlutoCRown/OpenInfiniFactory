@@ -15,7 +15,6 @@ const TITLE_FONT_SIZE: f32 = 19.0;
 const TITLE_BAR_PAD: f32 = 2.0;
 /// 关闭钮边长（可视与热区一致）
 const TITLE_CLOSE_SIZE: f32 = 36.0;
-const TITLE_CLOSE_ICON: f32 = 16.0;
 
 #[derive(Clone, Copy)]
 pub struct PanelOptions {
@@ -237,13 +236,7 @@ pub fn panel_title_label(value: impl Into<String>) -> impl Bundle {
 
 /// 面板关闭钮
 pub fn spawn_panel_close(parent: &mut ChildSpawnerCommands, extras: impl Bundle) {
-    spawn_icon_button(
-        parent,
-        extras,
-        UiIcon::Close,
-        TITLE_CLOSE_SIZE,
-        TITLE_CLOSE_ICON,
-    );
+    spawn_icon_button(parent, extras, UiIcon::Close, TITLE_CLOSE_SIZE);
 }
 
 /// 面板内容使用统一深凹面，与外层凸起边框形成清晰层次。

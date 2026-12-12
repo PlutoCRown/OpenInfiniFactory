@@ -63,16 +63,6 @@ impl SaveListAction {
     }
 }
 
-/// 左栏按存档集合区分内置关卡、谜题和自由世界。
-pub(super) fn row_kind(entry: &SaveEntry, collection: SaveCollection) -> &'static str {
-    match entry.kind {
-        SaveKind::Puzzle if collection == SaveCollection::Levels => "save.kind.level",
-        SaveKind::Puzzle => "save.kind.puzzle",
-        SaveKind::Free => "save.kind.free",
-        SaveKind::Solution => "save.kind.solution",
-    }
-}
-
 /// 返回存档最近游玩的相对时间。
 pub(super) fn button_meta(locale: &I18n, entry: &SaveEntry, now: u64) -> Option<String> {
     let last_played = entry.last_play_time.map(|last_play_time| {

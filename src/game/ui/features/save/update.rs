@@ -13,9 +13,9 @@ use crate::game::ui::components::{ButtonSkin, DisabledButton};
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::screens::{spawn_save_puzzle_row, spawn_save_solution_card};
 use crate::game::ui::types::LocalizedText;
-use crate::shared::save::{SaveKind, SaveState, read_cover_png};
+use crate::shared::save::{SaveCollection, SaveKind, SaveState, read_cover_png};
 
-use super::view::{button_meta, row_kind, save_list_title};
+use super::view::{button_meta, save_list_title};
 
 /// 仅在启动菜单的存档页更新列表。
 pub(super) fn save_list_visible(mode: Res<State<GameMode>>, navigation: Res<UiNavigation>) -> bool {
@@ -66,7 +66,7 @@ pub fn update_save_list_rows(
     mut commands: Commands,
     mut titles: Query<(&SaveLabel, &mut Text, &mut Node), Without<SaveSection>>,
     mut sections: Query<(&SaveSection, &mut Node)>,
-    puzzles: RowHosts<String>,
+    puzzles: RowHosts<(String, SaveKind, SaveCollection)>,
     solutions: RowHosts<Option<(String, bool)>>,
 ) {
     let dirty = saves.is_changed() || render.paint_buttons;
@@ -78,7 +78,7 @@ pub fn update_save_list_rows(
         || {
             filter
                 .worlds(&saves)
-                .map(|e| e.slot.puzzle.clone())
+                .map(|e| (e.slot.puzzle.clone(), e.kind, saves.collection))
                 .collect()
         },
         spawn_save_puzzle_row,
@@ -282,7 +282,6 @@ pub fn update_save_list_styles(
             };
             let next = match field {
                 RowField::Name => entry.name.as_str(),
-                RowField::Kind => locale.t(row_kind(entry, save_state.collection)),
                 RowField::Meta => {
                     show_if(&mut node, meta.is_some());
                     meta.as_deref().unwrap_or_default()

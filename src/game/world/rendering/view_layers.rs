@@ -12,6 +12,7 @@ use bevy::render::{
         ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
         UniformComponentPlugin,
     },
+    render_phase::TrackedRenderPass,
     render_resource::{
         binding_types::{sampler, texture_2d, uniform_buffer},
         *,
@@ -125,7 +126,10 @@ impl Plugin for ViewLayersPlugin {
             return;
         };
         render_app
-            .add_systems(RenderStartup, (prepare_edit_bounds_pipeline, prepare_sky_pipeline))
+            .add_systems(
+                RenderStartup,
+                (prepare_edit_bounds_pipeline, prepare_sky_pipeline),
+            )
             .add_systems(
                 Core3d,
                 (
@@ -329,17 +333,15 @@ fn begin_layer_pass<'a>(
     group: &'a BindGroup,
     offsets: &[u32],
 ) -> TrackedRenderPass<'a> {
-    let mut pass = ctx
-        .command_encoder()
-        .begin_render_pass(&RenderPassDescriptor {
-            label: Some(label),
-            color_attachments: &[Some(target.get_color_attachment())],
-            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    pass.set_pipeline(compiled);
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(target.get_color_attachment())],
+        depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_render_pipeline(compiled);
     pass.set_bind_group(0, group, offsets);
     pass
 }

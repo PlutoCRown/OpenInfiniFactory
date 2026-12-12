@@ -31,6 +31,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(OpenSettingsDropdown::default())
             .insert_resource(PendingKeyBind::default())
             .insert_resource(ActiveSettingsSlider::default())
+            .add_observer(actions::settings_choice_changed)
             .add_observer(actions::settings_slider_changed)
             .add_observer(actions::settings_slider_released)
             .add_systems(
@@ -38,6 +39,7 @@ impl Plugin for SettingsPlugin {
                 (
                     actions::dispatch_settings_actions,
                     update::update_settings_tabs_ui,
+                    update::sync_settings_choices,
                 )
                     .chain()
                     .in_set(GameSet::Menus),

@@ -3,6 +3,7 @@ mod actions;
 mod completion;
 mod confirm;
 mod prompt;
+pub(crate) mod sidebar;
 pub mod types;
 mod update;
 mod view;
@@ -24,6 +25,7 @@ impl Plugin for SavePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<types::SaveListAction>();
         app.insert_resource(SaveListRenderState::default())
+            .init_resource::<sidebar::SidebarWidth>()
             .add_observer(emit_save_list_actions)
             .add_observer(completion::handle_completion_choice)
             .add_systems(
@@ -35,6 +37,7 @@ impl Plugin for SavePlugin {
                         .in_set(crate::game::schedule::GameSet::Presentation),
                     dispatch_save_list_actions.in_set(crate::game::schedule::GameSet::Menus),
                     (
+                        sidebar::sync_sidebar,
                         update_save_list_rows,
                         update_save_list_cover,
                         update_save_list_styles,

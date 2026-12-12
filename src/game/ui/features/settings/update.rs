@@ -9,8 +9,8 @@ use crate::game::ui::core::{DropdownSurface, UiNavigation};
 use crate::shared::config::{ActionKeyName, ConfigChord, ConfigInput, GameConfig};
 
 use super::types::{
-    ActiveSettingsSlider, OpenSettingsDropdown, PendingKeyBind, SettingsAction,
-    SettingsDropdownList, SettingsField, SettingsTab, SettingsText,
+    ActiveSettingsSlider, Choice, OpenSettingsDropdown, PendingKeyBind, SettingsAction,
+    SettingsDropdownList, SettingsField, SettingsTab, SettingsText, SwitchField,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::debug_http::DebugHttpBridge;
@@ -79,6 +79,9 @@ pub fn update_settings_text_ui(
             continue;
         }
         let next = match *binding {
+            SettingsText::Switch(field) => {
+                Choice::Switch(field, field.enabled(&config)).label(&locale)
+            }
             SettingsText::Value(field) => field.display(&config, active_slider.preview(field)),
             SettingsText::Dropdown(group) => group.trigger_label(&locale, &config),
             SettingsText::KeyBinding(key) => {
@@ -167,24 +170,50 @@ pub fn update_settings_dropdowns_ui(
 pub fn update_settings_tabs_ui(
     navigation: Res<UiNavigation>,
     tab: Res<SettingsTab>,
-    config: Res<GameConfig>,
     mut buttons: Query<(Ref<SettingsAction>, &mut ButtonSkin)>,
 ) {
     if !navigation.is_settings_open() {
         return;
     }
-    let dirty = config.is_changed() || tab.is_changed() || navigation.is_changed();
+    let dirty = tab.is_changed() || navigation.is_changed();
     for (action, mut skin) in &mut buttons {
         if !dirty && !action.is_added() {
             continue;
         }
         let selected = match *action {
             SettingsAction::Tab(page) => page == *tab,
-            SettingsAction::Choose(choice) => choice.selected(&config),
             _ => continue,
         };
         if skin.selected != selected {
             skin.selected = selected;
+        }
+    }
+}
+
+/// 首次挂载、切换选项或恢复默认时，让原生控件与实际配置一致。
+pub fn sync_settings_choices(
+    config: Res<GameConfig>,
+    mut commands: Commands,
+    segments: Query<(Entity, Ref<Choice>, Has<bevy::ui::Checked>)>,
+    switches: Query<(Entity, Ref<SwitchField>, Has<bevy::ui::Checked>)>,
+) {
+    let mut sync = |entity: Entity, checked: bool, selected: bool| {
+        if checked != selected {
+            if selected {
+                commands.entity(entity).insert(bevy::ui::Checked);
+            } else {
+                commands.entity(entity).remove::<bevy::ui::Checked>();
+            }
+        }
+    };
+    for (entity, choice, checked) in &segments {
+        if config.is_changed() || choice.is_added() {
+            sync(entity, checked, choice.selected(&config));
+        }
+    }
+    for (entity, field, checked) in &switches {
+        if config.is_changed() || field.is_added() {
+            sync(entity, checked, field.enabled(&config));
         }
     }
 }

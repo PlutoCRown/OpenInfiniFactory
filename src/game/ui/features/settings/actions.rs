@@ -15,8 +15,8 @@ use crate::shared::config::{
 use crate::shared::touch_profile::TouchProfile;
 
 use super::types::{
-    ActiveSettingsSlider, OpenSettingsDropdown, PendingKeyBind, SettingsAction, SettingsField,
-    SettingsTab,
+    ActiveSettingsSlider, Choice, OpenSettingsDropdown, PendingKeyBind, SettingsAction,
+    SettingsField, SettingsTab, SwitchField,
 };
 
 /// 恢复默认值后同步触控缩放和表单交互状态。
@@ -172,4 +172,27 @@ pub(super) fn dispatch_settings_actions(
             }
         }
     }
+}
+
+/// 将原生分段和开关的变更送入现有设置提交与保存流程。
+pub(super) fn settings_choice_changed(
+    change: On<ValueChange<bool>>,
+    navigation: Res<UiNavigation>,
+    segments: Query<&Choice>,
+    switches: Query<&SwitchField>,
+    mut actions: MessageWriter<SettingsAction>,
+) {
+    if !navigation.is_settings_open() || navigation.modal().is_some() {
+        return;
+    }
+    let choice = if let Ok(&field) = switches.get(change.source) {
+        Choice::Switch(field, change.value)
+    } else if let Ok(&choice) = segments.get(change.source)
+        && change.value
+    {
+        choice
+    } else {
+        return;
+    };
+    actions.write(SettingsAction::Choose(choice));
 }

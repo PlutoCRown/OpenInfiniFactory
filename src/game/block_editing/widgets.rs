@@ -240,7 +240,7 @@ pub(super) fn spawn_name_field(
     placeholder: &'static str,
     font_size: f32,
 ) {
-    use crate::game::ui::components::{button_border, raised_border, spawn_edit_icon};
+    use crate::game::ui::components::{UiIcon, spawn_icon_button};
     row.spawn((
         Node {
             min_width: Val::Px(160.0),
@@ -259,26 +259,11 @@ pub(super) fn spawn_name_field(
             text(placeholder, font_size, CONTROL_TEXT),
             label,
         ));
-        let size = Val::Px(default_button_size(36.0));
-        field
-            .spawn((
-                styled_button(
-                    Node {
-                        width: size,
-                        height: size,
-                        border: button_border(),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                    raised_border(),
-                    BUTTON_BG,
-                ),
-                Action::Name(label),
-            ))
-            .with_children(|button| {
-                spawn_edit_icon(button, 16.0);
-            });
+        spawn_icon_button(
+            field,
+            Action::Name(label),
+            UiIcon::Edit,
+            default_button_size(36.),
+        );
     });
 }

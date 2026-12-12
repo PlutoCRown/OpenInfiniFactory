@@ -171,10 +171,6 @@ impl InventoryItem {
             Self::Block(_) | Self::LightPanel => None,
         }
     }
-
-    pub fn is_light_panel(self) -> bool {
-        matches!(self, Self::LightPanel)
-    }
 }
 
 /// 当前模式的快捷栏和背包，快捷栏与存档共用同一种物品。

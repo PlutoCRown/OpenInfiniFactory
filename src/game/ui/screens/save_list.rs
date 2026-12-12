@@ -1,18 +1,21 @@
 use crate::game::ui::core::text_input::NameField;
+use crate::game::ui::features::save::sidebar::{SaveSidebar, spawn_divider};
 use bevy::prelude::*;
-use bevy::ui::widget::NodeImageMode;
 use bevy::ui_widgets::ScrollArea;
 
 use crate::game::ui::components::{
     BUTTON_BG, ButtonKind, ButtonSkin, CONTROL_TEXT, PanelOptions, PreserveButtonTextColor, UiIcon,
-    centered_node, default_button_size, form::spawn_compact_tab, localized_text, overlay_node,
-    raised_border, recessed_surface, scroll_viewport, spawn_icon_button, spawn_panel_with_title,
-    spawn_ui_icon, styled_button, tab_bar, text, text_button,
+    button_glyph, centered_node, default_button_size, form::spawn_compact_tab, localized_text,
+    overlay_node, raised_border, recessed_surface, scroll_viewport, spawn_icon_button,
+    spawn_panel_with_title, styled_button, tab_bar, text, text_button,
 };
 use crate::game::ui::core::StartMenuPage;
 use crate::game::ui::features::save::{save_list_title, types::*};
 use crate::game::ui::types::{LocalizedText, PanelVisibility};
-use crate::shared::{i18n::I18n, save::SaveCollection};
+use crate::shared::{
+    i18n::I18n,
+    save::{SaveCollection, SaveKind},
+};
 use SaveListAction::*;
 
 /// 按当前存档集合挂载列表，固定文案随语言自动刷新。
@@ -36,11 +39,11 @@ pub fn spawn_save_list(root: &mut ChildSpawnerCommands, locale: &I18n, collectio
                     flex_grow: 1.0,
                     flex_basis: px(0),
                     min_height: px(0),
-                    column_gap: px(12),
                     ..default()
                 })
                 .with_children(|body| {
                     spawn_puzzle_column(body);
+                    spawn_divider(body);
                     spawn_right_column(body, locale.t("save.preview"));
                 });
             spawn_footer(content);
@@ -97,35 +100,24 @@ fn toolbar(gap: f32) -> Node {
     }
 }
 
-/// 左侧在存档行上方显示标题，下方保留新建操作。
+/// 左栏直接展示存档行，下方保留新建操作。
 fn spawn_puzzle_column(body: &mut ChildSpawnerCommands) {
-    body.spawn(scroll_column(
-        Node {
-            width: percent(32),
-            min_width: px(164),
-            max_width: px(360),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        BUTTON_BG,
+    body.spawn((
+        SaveSidebar,
+        scroll_column(
+            Node {
+                width: percent(32),
+                min_width: Val::ZERO,
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BUTTON_BG,
+        ),
     ))
     .with_children(|column| {
-        column.spawn(section_heading());
         column
-            .spawn((
-                scroll_viewport(42.0),
-                ScrollArea,
-                UiIcon::Rules,
-                ImageNode {
-                    image_mode: NodeImageMode::Tiled {
-                        tile_x: false,
-                        tile_y: true,
-                        stretch_value: 1.0,
-                    },
-                    ..default()
-                },
-            ))
-            .with_child((row_column(0.0, 0.0), SaveListPuzzleRows::default()));
+            .spawn((scroll_viewport(60.0), ScrollArea))
+            .with_child((row_column(6.0, 8.0), SaveListPuzzleRows::default()));
         column
             .spawn(Node {
                 padding: UiRect::all(px(6)),
@@ -244,7 +236,18 @@ fn spawn_preview_header(detail: &mut ChildSpawnerCommands, title: &str) {
                     ));
                     spawn_list_tool(field, Rename(SaveTarget::World), UiIcon::Edit);
                 });
-            header.spawn(text_action(EditSelectedPuzzle, "button.edit_puzzle"));
+            header
+                .spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(8),
+                    margin: UiRect::left(Val::Auto),
+                    flex_shrink: 0.,
+                    ..default()
+                })
+                .with_children(|tools| {
+                    tools.spawn(text_action(EditSelectedPuzzle, "button.edit_puzzle"));
+                    spawn_list_tool(tools, Delete(SaveTarget::World), UiIcon::Delete);
+                });
         });
 }
 
@@ -297,32 +300,15 @@ fn row_column(gap: f32, padding: f32) -> Node {
     }
 }
 
-/// 存档分类使用浅灰标题带与暖色文字。
-fn section_heading() -> impl Bundle {
-    (
-        localized_text("save.title.select_puzzle_list", 14.0, CONTROL_TEXT),
-        Node {
-            height: px(34),
-            padding: UiRect::axes(px(10), px(5)),
-            border: UiRect::bottom(px(1)),
-            ..row(0.0)
-        },
-        BackgroundColor(Color::srgb_u8(224, 230, 226)),
-        BorderColor::all(Color::srgb_u8(179, 190, 186)),
-    )
-}
-
-/// 返回与删除靠左，开始按钮靠右，窄屏允许整行折叠。
+/// 页脚只保留靠右的开始操作，返回由标题栏关闭按钮处理。
 fn spawn_footer(panel: &mut ChildSpawnerCommands) {
     panel
         .spawn(Node {
             min_height: px(40),
-            justify_content: JustifyContent::FlexStart,
-            ..toolbar(12.0)
+            justify_content: JustifyContent::FlexEnd,
+            ..row(0.0)
         })
         .with_children(|footer| {
-            footer.spawn(text_action(Back, "button.back"));
-            spawn_list_tool(footer, Delete(SaveTarget::World), UiIcon::Delete);
             footer.spawn(text_action(StartGame, "button.start_game"));
         });
 }
@@ -338,11 +324,6 @@ fn text_action(action: SaveListAction, key: &'static str) -> impl Bundle {
     (
         text_button(Node {
             height: px(default_button_size(30.0)),
-            margin: if action == StartGame {
-                UiRect::left(Val::Auto)
-            } else {
-                UiRect::ZERO
-            },
             flex_grow: if elastic { 1.0 } else { 0.0 },
             flex_basis: if elastic { px(145) } else { Val::Auto },
             max_width: percent(100),
@@ -360,22 +341,22 @@ fn text_action(action: SaveListAction, key: &'static str) -> impl Bundle {
 
 /// 存档操作使用紧凑的独立热区，保留行内按钮各自的动作。
 fn spawn_list_tool(parent: &mut ChildSpawnerCommands, action: impl Bundle, image: UiIcon) {
-    spawn_icon_button(parent, action, image, default_button_size(30.), 14.);
+    spawn_icon_button(parent, action, image, default_button_size(30.));
 }
 
 /// 两列行共用选中热区、外观和横向布局；新建方案与普通方案具有相同高度。
 fn list_row(action: SaveListAction, completed: bool) -> impl Bundle {
     let row = if matches!(action, SelectPuzzle(_)) {
         Node {
-            height: px(34),
-            padding: UiRect::new(px(10), px(29), Val::ZERO, Val::ZERO),
+            height: px(48),
+            padding: UiRect::axes(px(12), px(6)),
             overflow: Overflow::clip(),
             ..row(8.0)
         }
     } else {
         Node {
-            min_height: px(40),
-            padding: UiRect::horizontal(px(12)),
+            min_height: px(52),
+            padding: UiRect::axes(px(12), px(6)),
             ..row(9.0)
         }
     };
@@ -391,11 +372,56 @@ fn list_row(action: SaveListAction, completed: bool) -> impl Bundle {
     )
 }
 
+/// 用低饱和底色和深色文字区分存档类型，选中行时保留标签配色。
+fn save_kind_tag(kind: SaveKind, collection: SaveCollection) -> impl Bundle {
+    let (key, fill, ink) = match kind {
+        SaveKind::Puzzle if collection == SaveCollection::Levels => (
+            "save.kind.level",
+            Color::srgb_u8(238, 231, 249),
+            Color::srgb_u8(93, 66, 134),
+        ),
+        SaveKind::Puzzle => (
+            "save.kind.puzzle",
+            Color::srgb_u8(220, 235, 249),
+            Color::srgb_u8(41, 86, 128),
+        ),
+        SaveKind::Free => (
+            "save.kind.free",
+            Color::srgb_u8(218, 241, 228),
+            Color::srgb_u8(32, 103, 75),
+        ),
+        SaveKind::Solution => (
+            "save.kind.solution",
+            Color::srgb_u8(250, 237, 212),
+            Color::srgb_u8(127, 83, 30),
+        ),
+    };
+    (
+        Node {
+            padding: UiRect::axes(px(7), px(3)),
+            border_radius: BorderRadius::all(px(5)),
+            flex_shrink: 0.,
+            ..default()
+        },
+        BackgroundColor(fill),
+        Pickable::IGNORE,
+        children![(
+            localized_text(key, 10.5, ink),
+            TextLayout::no_wrap(),
+            PreserveButtonTextColor,
+            Pickable::IGNORE
+        )],
+    )
+}
+
 /// 左侧存档行给类型、收藏和时间保留空间，长名称在中间裁切。
-pub fn spawn_save_puzzle_row(parent: &mut ChildSpawnerCommands, storage: String) {
+pub fn spawn_save_puzzle_row(
+    parent: &mut ChildSpawnerCommands,
+    (storage, kind, collection): (String, SaveKind, SaveCollection),
+) {
     let action = SelectPuzzle(storage.clone());
     parent.spawn(list_row(action, false)).with_children(|row| {
-        row.spawn(row_label(RowField::Kind, 11.0));
+        row.spawn(save_kind_tag(kind, collection));
         row.spawn(Node {
             flex_grow: 1.0,
             flex_basis: Val::ZERO,
@@ -406,7 +432,7 @@ pub fn spawn_save_puzzle_row(parent: &mut ChildSpawnerCommands, storage: String)
             ..default()
         })
         .with_child(row_label(RowField::Name, 13.0));
-        row.spawn((row_meta(Color::WHITE), TextLayout::no_wrap()));
+        row.spawn(row_meta(CONTROL_TEXT));
         row.spawn((
             text("★", 17.0, Color::srgb(0.45, 0.45, 0.47)),
             PreserveButtonTextColor,
@@ -414,10 +440,7 @@ pub fn spawn_save_puzzle_row(parent: &mut ChildSpawnerCommands, storage: String)
             ToggleFavorite(storage),
             Pickable::default(),
             Node {
-                position_type: PositionType::Absolute,
-                top: px(1),
-                right: px(4),
-                width: px(20),
+                width: px(26),
                 flex_shrink: 0.0,
                 ..default()
             },
@@ -446,36 +469,61 @@ pub fn spawn_save_solution_card(
     parent
         .spawn(list_row(action, completed))
         .with_children(|row| {
-            row.spawn((
-                Node {
-                    align_items: AlignItems::Center,
-                    column_gap: px(5),
-                    min_height: px(36),
-                    min_width: px(115),
-                    max_width: percent(60),
-                    ..default()
-                },
-                NameField::Solution(name.clone()),
-                SolutionTool(name.clone(), Rename(SaveTarget::Solution)),
-                Pickable::default(),
-            ))
-            .with_children(|field| {
-                field.spawn((row_label(RowField::Name, 15.0), Pickable::IGNORE));
-                spawn_ui_icon(field, UiIcon::Edit, 16.0);
+            // 空白处留给方案选中和双击启动，只有实际名称和图标触发改名。
+            row.spawn(Node {
+                flex_basis: px(105),
+                flex_grow: 1.,
+                min_width: Val::ZERO,
+                ..default()
+            })
+            .with_children(|space| {
+                space
+                    .spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            column_gap: px(5),
+                            min_height: px(36),
+                            min_width: Val::ZERO,
+                            max_width: percent(100),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        NameField::Solution(name.clone()),
+                        SolutionTool(name.clone(), Rename(SaveTarget::Solution)),
+                        Pickable::default(),
+                    ))
+                    .with_children(|field| {
+                        field.spawn((row_label(RowField::Name, 15.0), Pickable::IGNORE));
+                        field.spawn(button_glyph(UiIcon::Edit, 32.));
+                    });
             });
             if completed {
                 row.spawn((
                     localized_text("level.completed", 12.0, Color::srgb_u8(29, 114, 77)),
                     PreserveButtonTextColor,
+                    TextLayout::no_wrap(),
+                    Node {
+                        flex_shrink: 0.,
+                        ..default()
+                    },
                     Pickable::IGNORE,
                 ));
             }
-            row.spawn((row_meta(CONTROL_TEXT), Pickable::IGNORE));
-            spawn_list_tool(
-                row,
-                SolutionTool(name, Delete(SaveTarget::Solution)),
-                UiIcon::Delete,
-            );
+            row.spawn(Node {
+                margin: UiRect::left(Val::Auto),
+                flex_shrink: 0.,
+                column_gap: px(10),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|tools| {
+                tools.spawn((row_meta(CONTROL_TEXT), Pickable::IGNORE));
+                spawn_list_tool(
+                    tools,
+                    SolutionTool(name, Delete(SaveTarget::Solution)),
+                    UiIcon::Delete,
+                );
+            });
         });
 }
 
@@ -484,9 +532,10 @@ fn row_meta(color: Color) -> impl Bundle {
     (
         text("", 11.0, color),
         RowField::Meta,
+        TextLayout::no_wrap(),
         Node {
             margin: UiRect::left(Val::Auto),
-            min_width: Val::ZERO,
+            flex_shrink: 0.,
             ..default()
         },
     )

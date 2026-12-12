@@ -57,7 +57,6 @@ pub use components::{
     EditPreview, FactoryDebugOverlay, GameplayScene, HoverStructureBounds, PendingGeneratedPreview,
     StructureBounds, block_face_highlight_transform,
 };
-pub(crate) use connectors::light_panel_transform;
 pub use frame_ready::SceneFrameReady;
 pub(crate) use frame_ready::WindowOutput;
 pub(crate) use fx::{SceneEffect, debris_quads};

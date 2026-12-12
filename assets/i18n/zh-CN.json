@@ -587,7 +587,6 @@
   "desc.fallback": "找不到对应资源时的兜底方块",
   "button.start_game": "开始游戏",
   "button.delete_puzzle": "删除谜题",
-  "save.title.select_puzzle_list": "存档列表",
   "save_settings.draft_hint": "修改完成后点击底部「保存设置」。关闭窗口会放弃未保存的修改。",
   "save_settings.skybox_hint": "使用 4:3 的 PNG 水平十字贴图。清空后恢复程序天空。",
   "save_settings.replace_skybox": "替换",

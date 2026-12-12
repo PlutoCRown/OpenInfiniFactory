@@ -1,7 +1,7 @@
 //! 按钮、页签、原生滑条与滚动容器。
 use super::theme::{
-    CONTROL_TEXT, CutSurface, FaceColor, UiGlyph, UiIcon, centered_node, default_button_size,
-    page_column, spawn_ui_icon,
+    CONTROL_TEXT, CutSurface, FaceColor, UiGlyph, UiIcon, button_glyph, centered_node,
+    default_button_size, page_column,
 };
 use crate::game::audio::{PlaySound, SoundId};
 use bevy::input::mouse::MouseScrollPixelsPerLine;
@@ -51,11 +51,6 @@ pub struct PreserveButtonTextColor;
 /// 使用内置禁用状态，交互和外观共享同一标记。
 pub use bevy::ui::InteractionDisabled as DisabledButton;
 
-/// 凸起按钮的边框宽度
-pub fn button_border() -> UiRect {
-    UiRect::all(Val::Px(BUTTON_BORDER_X))
-}
-
 /// 公共按钮完整提供交互、柔光和阴影，调用方只追加业务标记。
 pub fn styled_button(
     mut style: Node,
@@ -74,12 +69,11 @@ pub fn styled_button(
 }
 
 /// 图标按钮的热区独立于图标尺寸，删除操作使用警示色。
-pub(in crate::game::ui) fn spawn_icon_button(
+pub(crate) fn spawn_icon_button(
     parent: &mut ChildSpawnerCommands,
     action: impl Bundle,
     image: UiIcon,
     size: f32,
-    icon_size: f32,
 ) {
     let node = Node {
         flex_shrink: 0.,
@@ -92,7 +86,7 @@ pub(in crate::game::ui) fn spawn_icon_button(
             ..default()
         });
     }
-    button.with_children(|icon| spawn_ui_icon(icon, image, icon_size));
+    button.with_child(button_glyph(image, size));
 }
 
 /// 主菜单按钮随父容器收缩。

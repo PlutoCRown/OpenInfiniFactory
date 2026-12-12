@@ -104,7 +104,9 @@ impl Plugin for GameplayPlugin {
                     (update_hover, sync_factory_activity_debug_overlays)
                         .chain()
                         .in_set(GameSet::Hover),
-                    placement_input.in_set(GameSet::Placement),
+                    (placement_input, placement::sync_placement_preview)
+                        .chain()
+                        .in_set(GameSet::Placement),
                     selection::sync_edit_bounds_overlays
                         .after(placement_input)
                         .in_set(GameSet::Menus),

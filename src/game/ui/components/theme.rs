@@ -179,38 +179,10 @@ pub fn spawn_help(parent: &mut ChildSpawnerCommands, key: &'static str) {
 #[derive(Resource, Clone, Default)]
 pub struct UiAssets {
     pub font: Handle<Font>,
-    /// 存档列表空白区域延续的横向槽线。
-    pub rules: Handle<Image>,
     pub crosshair: Handle<Image>,
     pub edit: Handle<Image>,
     pub delete: Handle<Image>,
     pub close: Handle<Image>,
-}
-
-/// 列表空白区继续平铺行槽线，保持参考图中连续内嵌列表的层次。
-pub fn create_ui_rules(images: &mut Assets<Image>) -> Handle<Image> {
-    let pixels = (0..34)
-        .flat_map(|y| {
-            let color = match y {
-                0 => [205, 214, 210, 255],
-                1 => [234, 238, 235, 255],
-                33 => [225, 231, 227, 255],
-                _ => [240, 243, 239, 255],
-            };
-            (0..4).flat_map(move |_| color)
-        })
-        .collect();
-    images.add(Image::new(
-        Extent3d {
-            width: 4,
-            height: 34,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        pixels,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    ))
 }
 
 /// 线性操作图标跟随按钮的前景色。
@@ -225,7 +197,6 @@ pub enum UiIcon {
     Edit,
     Delete,
     Close,
-    Rules,
     Crosshair,
 }
 
@@ -241,27 +212,29 @@ fn bind_icon(
         UiIcon::Edit => &assets.edit,
         UiIcon::Delete => &assets.delete,
         UiIcon::Close => &assets.close,
-        UiIcon::Rules => &assets.rules,
         UiIcon::Crosshair => &assets.crosshair,
     }
     .clone();
     world.get_mut::<ImageNode>(context.entity).unwrap().image = handle;
 }
 
-/// 名称旁的铅笔使用同一组图标资产。
-pub fn spawn_edit_icon(parent: &mut ChildSpawnerCommands, size: f32) {
-    spawn_ui_icon(parent, UiIcon::Edit, size);
-}
-
-/// 挂载固定尺寸的 UI 图标图
-pub fn spawn_ui_icon(parent: &mut ChildSpawnerCommands, image: UiIcon, size: f32) {
-    parent.spawn((
-        transparent_node(Node {
-            width: Val::Px(size),
-            height: Val::Px(size),
-            flex_shrink: 0.0,
+/// 按按钮大小补偿图标透明边缘，铅笔底线与垃圾桶盖分别向上、向下微调视觉中心。
+pub(crate) fn button_glyph(image: UiIcon, button_size: f32) -> impl Bundle {
+    let (ratio, offset_y) = match image {
+        UiIcon::Close => (0.72, 0.),
+        UiIcon::Edit => (0.62, -4.),
+        UiIcon::Delete => (0.62, 2.),
+        UiIcon::Crosshair => (1., 0.),
+    };
+    let size = px((button_size * ratio * 0.5).round() * 2.);
+    (
+        Node {
+            width: size,
+            height: size,
+            flex_shrink: 0.,
             ..default()
-        }),
+        },
+        UiTransform::from_translation(Val2::percent(0., offset_y)),
         UiGlyph,
         image,
         ImageNode {
@@ -269,7 +242,7 @@ pub fn spawn_ui_icon(parent: &mut ChildSpawnerCommands, image: UiIcon, size: f32
             ..default()
         },
         Pickable::IGNORE,
-    ));
+    )
 }
 
 /// 灰色控件上的深色文字，与参考按钮和输入框保持一致。

@@ -1,4 +1,4 @@
-use crate::shared::save::{SaveEntry, SaveKind, SaveSlot, SaveState};
+use crate::shared::save::{SaveCollection, SaveEntry, SaveKind, SaveSlot, SaveState};
 use bevy::prelude::*;
 use bevy::tasks::Task;
 
@@ -60,8 +60,8 @@ pub enum SaveListAction {
 #[derive(Component, Default)]
 pub struct SaveRows<K: Send + Sync + 'static>(pub Vec<K>);
 
-/// 左侧列表按存档目录确定行身份。
-pub type SaveListPuzzleRows = SaveRows<String>;
+/// 左侧列表按存档目录和类型缓存对应的行与标签。
+pub type SaveListPuzzleRows = SaveRows<(String, SaveKind, SaveCollection)>;
 /// 方案完成状态改变时更新标记，末尾空项表示新建按钮。
 pub type SaveListSolutionRows = SaveRows<Option<(String, bool)>>;
 
@@ -93,7 +93,6 @@ pub struct SaveListCoverLoading;
 #[derive(Component)]
 pub enum RowField {
     Name,
-    Kind,
     Meta,
     Favorite,
 }

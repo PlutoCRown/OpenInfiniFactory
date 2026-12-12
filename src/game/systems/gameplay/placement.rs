@@ -13,7 +13,7 @@ use crate::game::player::controller::{FlyCamera, teleport_player_preserve_offset
 use crate::game::session::EditableWorldParams;
 use crate::game::simulation::markers::refresh_edited_markers;
 use crate::game::state::{
-    BuilderMode, EditGesture, EditGestureKind, SelectionBounds, SolutionState,
+    BuilderMode, EditGesture, EditGestureKind, PlacementState, SelectionBounds, SolutionState,
 };
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::ui::features::GameplayToast;
@@ -32,7 +32,6 @@ use bevy::prelude::*;
 /// 放置输入所需的查询和反馈资源。
 #[derive(SystemParam)]
 pub struct PlacementQueries<'w, 's> {
-    edit_previews: Query<'w, 's, Entity, With<EditPreview>>,
     fly_camera: Query<'w, 's, (&'static mut FlyCamera, &'static mut Transform)>,
     input: Res<'w, crate::game::input::GameplayInputState>,
     touch: Res<'w, crate::shared::touch_profile::TouchProfile>,
@@ -61,10 +60,6 @@ pub fn placement_input(
     let target = placement.target.map(|t| t.pos);
     if gate.allows_active_play() && edit.render_assets.is_none() {
         return;
-    }
-    // 普通悬停由 update_hover 缓存，只有手势开始、拖动和结束时才接管预览。
-    if placement.edit_gesture.is_some() || input.place.just_pressed || input.delete.just_pressed {
-        despawn_edit_previews(&mut edit.commands, &queries.edit_previews);
     }
     // 模拟和建造共用传送入口；建造时仍优先处理面板、框选和取块。
     let mut teleport = |world: &WorldBlocks| {
@@ -275,33 +270,16 @@ pub fn placement_input(
         {
             notify(SoundId::SelectionTick);
         }
-        // 删除框由叠层系统绘制，松手前不再分配一份重复的坐标列表。
-        if block.is_none() {
-            return;
-        }
+        return;
     }
     let eye = queries.fly_camera.single().ok().map(|(_, t)| t.translation);
     let positions: Vec<_> = match block {
-        Some(b) if rules.allows(b.kind) => bounds
-            .positions()
-            .filter(|&p| can_place_block_at(p, b, &tx.edit.world, eye, normal))
-            .collect(),
+        Some(b) if rules.allows(b.kind) => {
+            place_cells(bounds, b, &tx.edit.world, eye, normal).collect()
+        }
         Some(_) => Vec::new(),
         None => rules.delete_cells(&tx.edit.world, bounds).collect(),
     };
-    if !released {
-        if let (Some(block), Some(assets)) = (block, tx.edit.render_assets.as_deref()) {
-            spawn_previews(
-                &tx.edit.world,
-                &positions,
-                block,
-                &mut tx.edit.commands,
-                &mut tx.edit.meshes,
-                assets,
-            );
-        }
-        return;
-    }
     if positions.is_empty() {
         if let Some(b) = block.filter(|b| b.kind.attaches_to_factory_face()) {
             queries
@@ -400,24 +378,78 @@ pub(super) fn attachment_place_block(block: BlockData, plane_normal: IVec3) -> B
     BlockData { facing, ..block }
 }
 
-/// 准星与手势共用同一份包含连接关系的预览世界。
-pub(super) fn spawn_previews(
-    world: &WorldBlocks,
-    positions: &[IVec3],
+/// 预览和松手提交使用相同的格子过滤规则。
+fn place_cells(
+    bounds: SelectionBounds,
     block: BlockData,
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    assets: &crate::game::world::rendering::WorldRenderAssets,
+    world: &WorldBlocks,
+    eye: Option<Vec3>,
+    normal: IVec3,
+) -> impl Iterator<Item = IVec3> {
+    bounds
+        .positions()
+        .filter(move |&pos| can_place_block_at(pos, block, world, eye, normal))
+}
+
+/// 仅在放置手势有效时显示模型，复用相同世界和相同合法格上的预览。
+pub(super) fn sync_placement_preview(
+    placement: Res<PlacementState>,
+    mode: Res<BuilderMode>,
+    solution: Res<SolutionState>,
+    config: Res<GameConfig>,
+    world: Res<WorldBlocks>,
+    camera: Query<&Transform, With<FlyCamera>>,
+    assets: Option<Res<crate::game::world::rendering::WorldRenderAssets>>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    previews: Query<Entity, With<EditPreview>>,
+    mut last: Local<Option<(BlockData, Vec<IVec3>)>>,
 ) {
-    if positions.is_empty() {
+    let rules = EditRules {
+        mode: *mode,
+        entry: solution.entry,
+        force: false,
+    };
+    let active = placement
+        .edit_gesture
+        .as_ref()
+        .and_then(|gesture| match gesture.kind {
+            EditGestureKind::Place { block } if !gesture.canceled && rules.allows(block.kind) => {
+                Some((gesture, block))
+            }
+            _ => None,
+        });
+    let (Some((gesture, block)), Some(assets)) = (active, assets.as_deref()) else {
+        if last.take().is_some() {
+            despawn_edit_previews(&mut commands, &previews);
+        }
+        return;
+    };
+    let normal = gesture.plane_normal;
+    let block = attachment_place_block(block, normal);
+    let bounds = gesture.bounds(&config, placement.target);
+    let eye = camera.single().ok().map(|t| t.translation);
+    let positions: Vec<_> = place_cells(bounds, block, &world, eye, normal).collect();
+    if !world.is_changed()
+        && !previews.is_empty()
+        && last
+            .as_ref()
+            .is_some_and(|(b, cells)| *b == block && *cells == positions)
+    {
         return;
     }
-    let mut preview = world.clone();
-    for &pos in positions {
+    despawn_edit_previews(&mut commands, &previews);
+    if positions.is_empty() {
+        *last = None;
+        return;
+    }
+    let mut preview = (*world).clone();
+    for &pos in &positions {
         preview.insert(pos, block);
     }
     refresh_edited_markers(&mut preview, positions.iter().copied());
-    for &pos in positions {
-        spawn_block_preview(commands, meshes, assets, &preview, pos, block);
+    for &pos in &positions {
+        spawn_block_preview(&mut commands, &mut meshes, assets, &preview, pos, block);
     }
+    *last = Some((block, positions));
 }

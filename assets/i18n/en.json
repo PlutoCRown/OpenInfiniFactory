@@ -587,7 +587,6 @@
   "desc.fallback": "Fallback used when a material or scene pack is missing",
   "button.start_game": "Start Game",
   "button.delete_puzzle": "Delete Puzzle",
-  "save.title.select_puzzle_list": "Worlds",
   "save_settings.draft_hint": "Edit the form, then save below. Closing discards unsaved changes.",
   "save_settings.skybox_hint": "Use a 4:3 horizontal cross PNG. Clearing restores the procedural sky.",
   "save_settings.replace_skybox": "Replace",

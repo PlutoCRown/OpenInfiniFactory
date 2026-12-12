@@ -1,5 +1,5 @@
 //! 通用界面资源、文字刷新与各业务显示系统。
-use super::components::{UiAssets, create_ui_rules};
+use super::components::UiAssets;
 use crate::game::ui::types::LocalizedText;
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
@@ -19,15 +19,10 @@ pub use panels::{
 };
 pub use status::update_status_ui;
 
-/// 启动时加载共享字体、图标与列表底纹。
-pub fn load_ui_assets(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    mut images: ResMut<Assets<Image>>,
-) {
+/// 启动时加载共享字体与图标。
+pub fn load_ui_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(UiAssets {
         font: asset_server.load("fonts/MiSansVF.ttf"),
-        rules: create_ui_rules(&mut images),
         crosshair: asset_server.load("ui/icons/crosshair.png"),
         edit: asset_server.load("ui/icons/edit.png"),
         delete: asset_server.load("ui/icons/delete.png"),

@@ -86,6 +86,7 @@ impl Plugin for GameUiPlugin {
                     update_panel_visibility,
                     update_localized_ui,
                     update_button_styles,
+                    components::update_choice_styles,
                     update_input_surfaces,
                     apply_ui_font,
                 )

@@ -4,13 +4,11 @@ use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
 use super::{
-    ButtonSkin, auto_width_button, centered_node, default_button_size, default_font_size,
-    hidden_overlay, localized_text, menu_button, tab_button, text, text_button, transparent_node,
-    weighted_text,
+    ButtonSkin, centered_node, default_button_size, default_font_size, hidden_overlay,
+    localized_text, menu_button, tab_button, text, text_button, transparent_node, weighted_text,
 };
 use crate::game::blocks::BlockPresent;
 use crate::game::ui::core::{UiNavigation, text_input::primary_click};
-use crate::game::ui::features::settings::types::RadioGroup;
 use crate::game::ui::types::{
     AreaKind, DropdownSurface, InventoryItem, InventorySlot, LocalizedText, SettingsAction,
     SettingsDropdown, SettingsDropdownList, SettingsField, SettingsText, SlotArea,
@@ -372,33 +370,6 @@ pub(in crate::game::ui) fn spawn_settings_dropdown(
             dropdown.for_each(|choice| {
                 list.spawn((menu_button(32.), SettingsAction::Choose(choice)))
                     .with_child(text(choice.label(locale), 13., Color::WHITE));
-            });
-        });
-}
-
-/// 单选项按内容宽度排列，空间不足时换行。
-pub(in crate::game::ui) fn spawn_settings_radio_group(
-    parent: &mut ChildSpawnerCommands,
-    group: RadioGroup,
-    locale: &I18n,
-) {
-    parent
-        .spawn(transparent_node(Node {
-            width: Val::Percent(100.0),
-            flex_wrap: FlexWrap::Wrap,
-            row_gap: Val::Px(4.0),
-            column_gap: Val::Px(6.0),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::FlexStart,
-            ..default()
-        }))
-        .with_children(|row| {
-            group.for_each(|choice| {
-                row.spawn((auto_width_button(36.), SettingsAction::Choose(choice)))
-                    .with_child((
-                        text(choice.label(locale), 14., Color::WHITE),
-                        TextLayout::no_wrap(),
-                    ));
             });
         });
 }

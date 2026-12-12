@@ -1,14 +1,12 @@
 //! 悬停准星、结构包围盒与 FOV
 
 use crate::game::blocks::{BlockData, BlockKind};
-use crate::game::local_player::HoverPlayerMut;
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::fmt::Write;
 
 use crate::game::player::controller::FlyCamera;
 use crate::game::simulation::structure_state::{StructureId, StructureKind, StructureState};
-use crate::game::state::SolutionState;
+use crate::game::state::PlacementState;
 use crate::game::systems::debug::DebugState;
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::world::grid::{
@@ -17,14 +15,10 @@ use crate::game::world::grid::{
 use crate::game::world::rendering::BlockEntityIndex;
 use crate::game::world::rendering::StructureBounds;
 use crate::game::world::rendering::{
-    AimFaceHighlight, EditPreview, FactoryDebugOverlay, HoverStructureBounds, WorldRenderAssets,
-    block_data_at, block_face_highlight_transform, despawn_edit_previews,
-    factory_debug_overlay_material, light_panel_transform, spawn_factory_debug_overlay,
+    AimFaceHighlight, FactoryDebugOverlay, HoverStructureBounds, WorldRenderAssets, block_data_at,
+    block_face_highlight_transform, factory_debug_overlay_material, spawn_factory_debug_overlay,
 };
 use crate::shared::config::{ConfigSelectionMode, GameConfig};
-
-use super::edit_ops::{EditRules, can_place_block_at, wire_panel_target};
-use super::placement::{attachment_place_block, spawn_previews};
 
 /// 当前瞄准派生结果；内容变了才写入，消费者用 `is_changed()` 订阅
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
@@ -36,7 +30,7 @@ pub struct AimFocus {
     pub deform_summary: Option<String>,
     /// 瞄准告示且有非空文本时的展示文案
     pub sign_label: Option<String>,
-    /// 放置预览格：`hit.pos + hit.normal`（无瞄准时为 None）
+    /// 状态栏放置坐标：`hit.pos + hit.normal`（无瞄准时为 None）
     pub place_at: Option<IVec3>,
 }
 
@@ -88,13 +82,6 @@ fn aim_focus(
     }
 }
 
-/// 放置预览缓存键：同键不重建，避免每帧 clone 世界 + 销毁/生成 GLB
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HoverPreviewKey {
-    LightPanel(TargetHit),
-    Block(TargetHit, BlockData),
-}
-
 /// 根据设置同步玩家相机 FOV
 pub fn apply_fov(settings: Res<GameConfig>, mut cameras: Query<&mut Projection, With<FlyCamera>>) {
     if !settings.is_changed() {
@@ -108,19 +95,9 @@ pub fn apply_fov(settings: Res<GameConfig>, mut cameras: Query<&mut Projection, 
     }
 }
 
-/// 悬停放置预览所需的依赖集合（不含本地玩家 Resource，避免与 LocalPlayerMut 争用）
-#[derive(SystemParam)]
-pub struct HoverPreviewDeps<'w, 's> {
-    commands: Commands<'w, 's>,
-    meshes: ResMut<'w, Assets<Mesh>>,
-    render_assets: Option<Res<'w, WorldRenderAssets>>,
-    solution_state: Res<'w, SolutionState>,
-    edit_previews: Query<'w, 's, Entity, With<EditPreview>>,
-}
-
-/// 更新准星目标、面高亮与放置悬停预览
+/// 更新准星目标、面高亮与悬停结构边界。
 pub fn update_hover(
-    mut player: HoverPlayerMut,
+    mut placement: ResMut<PlacementState>,
     config: Res<GameConfig>,
     gate: GameplayPlayGate,
     debug: Res<DebugState>,
@@ -129,18 +106,15 @@ pub fn update_hover(
     structure_state: Res<StructureState>,
     mut hover_bounds: ResMut<HoverStructureBounds>,
     mut aim: ResMut<AimFocus>,
-    mut last_preview: Local<Option<HoverPreviewKey>>,
     mut aim_face: Query<
         (&mut Transform, &mut Visibility),
         (With<AimFaceHighlight>, Without<FlyCamera>),
     >,
-    mut preview_deps: HoverPreviewDeps,
 ) {
-    let camera = camera.single().ok();
     let target = if gate.allows_active_play() {
-        let Some(camera) = camera else { return };
+        let Ok(camera) = camera.single() else { return };
         let (origin, dir) = (camera.translation, *camera.forward());
-        let drag = if let Some(g) = &player.placement.edit_gesture {
+        let drag = if let Some(g) = &placement.edit_gesture {
             let mode = g.mode(&config);
             (!g.canceled && mode != ConfigSelectionMode::Point).then_some((
                 g.start,
@@ -148,7 +122,7 @@ pub fn update_hover(
                 g.plane_normal,
             ))
         } else {
-            player.placement.selection.drag.map(|d| {
+            placement.selection.drag.map(|d| {
                 let mode = match config.place_selection_mode {
                     ConfigSelectionMode::Point => ConfigSelectionMode::Plane,
                     other => other,
@@ -167,8 +141,8 @@ pub fn update_hover(
     } else {
         None
     };
-    if player.placement.target != target {
-        player.placement.target = target;
+    if placement.target != target {
+        placement.target = target;
     }
     if aim.hit != target || world.is_changed() || structure_state.is_changed() || debug.is_changed()
     {
@@ -178,18 +152,14 @@ pub fn update_hover(
     let editing = gate.allows_world_edit();
     if let Ok((mut transform, mut visibility)) = aim_face.single_mut() {
         if let Some(hit) = target.filter(|_| editing) {
-            *transform = block_face_highlight_transform(hit.pos, hit.normal);
-            *visibility = Visibility::Visible;
+            transform.set_if_neq(block_face_highlight_transform(hit.pos, hit.normal));
+            visibility.set_if_neq(Visibility::Visible);
         } else {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
         }
     }
-    if !editing || player.placement.edit_gesture.is_some() {
+    if !editing || placement.edit_gesture.is_some() {
         hover_bounds.bounds = None;
-        *last_preview = None;
-        if !editing {
-            despawn_edit_previews(&mut preview_deps.commands, &preview_deps.edit_previews);
-        }
         return;
     }
     let bounds = aim.structure_id.and_then(|id| {
@@ -208,67 +178,6 @@ pub fn update_hover(
     });
     if hover_bounds.bounds != bounds {
         hover_bounds.bounds = bounds;
-    }
-
-    let next_preview = target
-        .filter(|hit| hit.normal != IVec3::ZERO)
-        .and_then(|hit| {
-            let normal = hit.normal;
-            let item = player.inventory.hotbar[player.placement.selected];
-            if item.is_some_and(|item| item.is_light_panel()) {
-                wire_panel_target(&world, Some(hit))?;
-                return Some(HoverPreviewKey::LightPanel(hit));
-            }
-            let rules = EditRules {
-                mode: *player.builder_mode,
-                entry: preview_deps.solution_state.entry,
-                force: false,
-            };
-            let block = rules.selected(item, player.placement.preview_facing)?;
-            let place_at = hit.pos + normal;
-            let eye = camera.map(|camera| camera.translation);
-            can_place_block_at(place_at, block, &world, eye, normal)
-                .then(|| HoverPreviewKey::Block(hit, attachment_place_block(block, normal)))
-        });
-    // 世界改过时电线等连通预览要重算；其余同键复用实体
-    let reuse = *last_preview == next_preview
-        && next_preview.is_some()
-        && !world.is_changed()
-        && !preview_deps.edit_previews.is_empty();
-    if reuse {
-        return;
-    }
-
-    despawn_edit_previews(&mut preview_deps.commands, &preview_deps.edit_previews);
-    *last_preview = next_preview;
-    let Some(preview) = next_preview else {
-        return;
-    };
-    let Some(render_assets) = preview_deps.render_assets.as_ref() else {
-        *last_preview = None;
-        return;
-    };
-    match preview {
-        HoverPreviewKey::LightPanel(TargetHit { pos, normal }) => {
-            let mut transform = light_panel_transform(normal);
-            transform.translation += grid_to_world(pos);
-            preview_deps.commands.spawn((
-                Mesh3d(render_assets.light_panel_mesh()),
-                MeshMaterial3d(render_assets.light_panel_material.clone()),
-                transform,
-                EditPreview,
-            ));
-        }
-        HoverPreviewKey::Block(hit, block) => {
-            spawn_previews(
-                &world,
-                &[hit.pos + hit.normal],
-                block,
-                &mut preview_deps.commands,
-                &mut preview_deps.meshes,
-                render_assets,
-            );
-        }
     }
 }
 

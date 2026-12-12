@@ -1,4 +1,4 @@
-use crate::game::ui::features::settings::types::RadioGroup;
+use crate::game::ui::features::settings::types::{SettingsText, SwitchField};
 use crate::shared::config::{ActionKeyName, GameConfig};
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
@@ -7,12 +7,12 @@ use crate::shared::platform::StoragePlatform;
 
 use super::super::components::form::{
     FormBuilder, spawn_localized_settings_button, spawn_settings_dropdown,
-    spawn_settings_radio_group, spawn_settings_slider_value,
+    spawn_settings_slider_value,
 };
 use super::super::components::{
     CONTROL_TEXT, PANEL_INSET_BG, PanelOptions, default_button_size, flex_row_auto, localized_text,
-    page_column, recessed_surface, scroll_container, scroll_content, spawn_help, spawn_panel,
-    tab_content, transparent_node,
+    page_column, recessed_surface, scroll_container, scroll_content, segment, segmented,
+    spawn_help, spawn_panel, switch, tab_content, text, transparent_node,
 };
 use super::super::types::{
     AUDIO_SETTINGS, GAMEPLAY_SETTINGS, GRAPHICS_SETTINGS, PanelVisibility, SettingsAction,
@@ -125,7 +125,7 @@ fn spawn_settings_item(
     if StoragePlatform::current() != StoragePlatform::Desktop
         && matches!(
             control,
-            Dropdown(SettingsDropdown::WindowMode) | Radio(RadioGroup::Reflections)
+            Dropdown(SettingsDropdown::WindowMode) | Switch(SwitchField::Reflections)
         )
     {
         return;
@@ -172,7 +172,25 @@ fn spawn_settings_item(
         area.with_children(|parent| match control {
             Slider(field) => parent.field_slider(field, field.slider(), settings),
             Dropdown(group) => spawn_settings_dropdown(parent, layer, group, locale),
-            Radio(group) => spawn_settings_radio_group(parent, group, locale),
+            Segmented(group) => {
+                parent.spawn(segmented()).with_children(|row| {
+                    group.for_each(|choice| {
+                        row.spawn((segment(choice.label(locale)), choice));
+                    });
+                });
+            }
+            Switch(field) => {
+                parent.spawn((switch(), field));
+                parent.spawn((
+                    text("", 14., CONTROL_TEXT),
+                    SettingsText::Switch(field),
+                    Node {
+                        margin: UiRect::left(px(10)),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+            }
         });
         if let Slider(field) = control {
             spawn_settings_slider_value(row, field);
