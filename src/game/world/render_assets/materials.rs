@@ -153,30 +153,8 @@ impl BlockVisual {
         self
     }
 
-    /// 入表时一次确定碎片材质和遮挡规则，玻璃、异形和无投影场景块不遮挡邻格。
+    /// 入表时一次确定遮挡规则，玻璃、异形和无投影场景块不遮挡邻格。
     pub(super) fn finish(&mut self, kind: BlockKind, materials: &mut Assets<StandardMaterial>) {
-        if kind.is_material() {
-            let source = materials
-                .get(&self.base)
-                .expect("registered block material");
-            let texture = source.base_color_texture.clone();
-            let color = if texture.is_some() {
-                Color::WHITE
-            } else {
-                source.base_color
-            };
-            // 碎片沿用方块贴图和哑光表面，接收场景光照并保留透明裁切。
-            self.debris = Some(materials.add(StandardMaterial {
-                base_color: color,
-                base_color_texture: texture,
-                alpha_mode: AlphaMode::Mask(0.2),
-                perceptual_roughness: 0.94,
-                reflectance: 0.10,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            }));
-        }
         self.occludes = kind.is_scene()
             && !self.shadowless
             && (self.connected.is_some()

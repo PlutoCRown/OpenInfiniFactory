@@ -1,6 +1,6 @@
 //! 模拟类型兼容 facade：直接复用 `oif_sim` 的权威 ECS Resource
 
-pub use oif_sim::simulation::{BreakDebris, LaserBeam, LaserBeamStop};
+pub use oif_sim::simulation::{BreakCause, BreakDebris, LaserBeam, LaserBeamStop};
 
 pub mod core {
     pub use oif_sim::simulation::core::*;

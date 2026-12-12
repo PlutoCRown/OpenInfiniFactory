@@ -11,5 +11,8 @@ pub mod structure_state;
 pub mod structures;
 mod suction;
 
-pub use behaviors::{BreakDebris, GeneratedMaterial, LaserBeam, LaserBeamStop, planned_generation};
+pub use behaviors::{
+    AcceptedMaterial, BreakCause, BreakDebris, GeneratedMaterial, LaserBeam, LaserBeamStop,
+    planned_generation,
+};
 pub use suction::SuctionLinks;

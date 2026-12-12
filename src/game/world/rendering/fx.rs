@@ -3,7 +3,7 @@ use bevy::prelude::*;
 
 use crate::game::simulation::{LaserBeam, LaserBeamStop, core::PresentationPhase};
 use crate::game::world::animation::Tween;
-use crate::game::world::grid::{WorldBlocks, grid_to_world, world_to_grid};
+use crate::game::world::grid::grid_to_world;
 use crate::game::world::render_assets::WorldRenderAssets;
 use oif_sim::simulation::core::TurnOutput;
 
@@ -14,8 +14,10 @@ pub(crate) type SceneEffect = Tween<EffectPath>;
 #[derive(Clone, Copy)]
 pub(crate) enum EffectPath {
     Beam {
-        center: Vec3,
+        start: Vec3,
+        direction: Vec3,
         length: f32,
+        traveled: f32,
     },
     Spark {
         velocity: Vec3,
@@ -26,26 +28,14 @@ pub(crate) enum EffectPath {
         radial: Vec3,
         drop_distance: f32,
     },
-    Debris {
-        bottom: Vec3,
-        velocity: Vec3,
-        size: f32,
-        flight_time: f32,
-    },
 }
 
-/// 逐帧取样特效，碎片按解析弹道飞行并始终面向主摄像机。
+/// 推进光束和设备火花，方块碎裂由独立材质驱动。
 pub(super) fn animate_effects(
     time: Res<Time>,
-    camera: Query<&GlobalTransform, With<crate::game::cameras::WorldViewCamera>>,
     mut commands: Commands,
     mut effects: Query<(Entity, &mut Transform, &mut Visibility, &mut SceneEffect)>,
 ) {
-    // 所有碎片与屏幕平行，避免逐片朝向相机位置时出现不同的倾角。
-    let billboard_rotation = camera
-        .iter()
-        .next()
-        .map_or(Quat::IDENTITY, GlobalTransform::rotation);
     for (entity, mut pose, mut visibility, mut effect) in &mut effects {
         let previous = effect.elapsed.max(0.0);
         let finished = effect.tick(time.delta_secs());
@@ -61,9 +51,21 @@ pub(super) fn animate_effects(
         let fade = 1.0 - t;
         let elapsed = effect.elapsed;
         match effect.path {
-            EffectPath::Beam { center, length } => {
-                pose.translation = center;
-                pose.scale = Vec3::new(fade, fade, length);
+            EffectPath::Beam {
+                start,
+                direction,
+                length,
+                traveled,
+            } => {
+                // 与命中动画共用光程函数的反函数，光束从发射口依次穿过各块。
+                let reach = 4.0 * t / (0.68 - t).max(0.0001);
+                let visible = (reach - traveled).clamp(0.0, length);
+                pose.translation = start + direction * (visible * 0.5);
+                pose.scale = if visible > 0.0 {
+                    Vec3::new(fade.sqrt(), fade.sqrt(), visible / LASER_BEAM_LENGTH)
+                } else {
+                    Vec3::ZERO
+                };
             }
             EffectPath::Spark { velocity, scale } => {
                 pose.translation += velocity * (elapsed - previous);
@@ -87,24 +89,6 @@ pub(super) fn animate_effects(
                 }
                 pose.scale = Vec3::new(1.0 + 2.4 * fade * fade, 1.0, 1.0) * (0.055 * fade.sqrt());
             }
-            EffectPath::Debris {
-                bottom,
-                velocity,
-                size,
-                flight_time,
-            } => {
-                let flight = elapsed.min(flight_time);
-                let width = size * (fade / 0.3).min(1.0);
-                pose.translation =
-                    bottom + velocity * flight + Vec3::Y * (width * 0.5 - 9.0 * flight * flight);
-                pose.scale = Vec3::splat(width);
-                if elapsed > flight_time {
-                    // 落地后只向上轻弹一次，缩小时让碎片底边贴着地面。
-                    let bounce = (elapsed - flight_time).min(0.14);
-                    pose.translation.y += 9.0 * bounce * (0.14 - bounce);
-                }
-                pose.rotation = billboard_rotation;
-            }
         }
     }
 }
@@ -116,25 +100,6 @@ const MAX_BURSTS_PER_TURN: usize = 32;
 fn sampled_bursts<T>(events: &[T]) -> impl Iterator<Item = &T> {
     let count = events.len().min(MAX_BURSTS_PER_TURN);
     (0..count).map(move |index| &events[index * events.len() / count])
-}
-
-/// 初始化可共享的 4×4 UV 网格，粒子尺寸由实例变换控制。
-pub(crate) fn debris_quads(meshes: &mut Assets<Mesh>) -> [Handle<Mesh>; 16] {
-    std::array::from_fn(|cell| {
-        let u = (cell % 4) as f32 * 0.25;
-        let v = (cell / 4) as f32 * 0.25;
-        let mut quad = Mesh::from(Rectangle::new(1.0, 1.0));
-        // 保留引擎的顶点次序和绕序，仅将矩形原有 UV 缩放到对应图块。
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
-            quad.attribute_mut(Mesh::ATTRIBUTE_UV_0)
-        {
-            for [x, y] in uvs {
-                *x = *x * 0.25 + u;
-                *y = *y * 0.25 + v;
-            }
-        }
-        meshes.add(quad)
-    })
 }
 
 /// 激光杆默认长度（用于按实际距离缩放）
@@ -157,43 +122,10 @@ fn laser_beam_segment(beam: &LaserBeam) -> (Vec3, Vec3) {
     (start, end)
 }
 
-/// 计算碎片底边首次落在实体格顶面的时间，悬空时让碎片自然消散。
-fn debris_landing_time(
-    world: &WorldBlocks,
-    origin: Vec3,
-    velocity: Vec3,
-    limit: f32,
-) -> Option<f32> {
-    let highest = world_to_grid(origin + Vec3::Y * (velocity.y * velocity.y / 36.0)).y;
-    let lowest = world_to_grid(origin + velocity * limit - Vec3::Y * (9.0 * limit * limit)).y;
-    for y in (lowest..=highest).rev() {
-        let surface = y as f32 + 1.0;
-        let discriminant = velocity.y * velocity.y + 36.0 * (origin.y - surface);
-        if discriminant < 0.0 {
-            continue;
-        }
-        let time = (velocity.y + discriminant.sqrt()) / 18.0;
-        if !(0.0..limit).contains(&time) {
-            continue;
-        }
-        let mut cell = world_to_grid(origin + velocity * time);
-        cell.y = y;
-        if world
-            .blocks()
-            .get(&cell)
-            .is_some_and(|block| block.kind.has_collision())
-        {
-            return Some(time);
-        }
-    }
-    None
-}
-
-/// 统一挂载瞬时特效。焊接火星和切割碎片跟随回合运动时钟。
+/// 统一挂载瞬时特效。焊接火星和激光跟随回合运动时钟。
 pub(super) fn spawn_turn_effects(
     commands: &mut Commands,
     assets: &WorldRenderAssets,
-    world: &WorldBlocks,
     output: &TurnOutput,
     duration: f32,
 ) {
@@ -298,69 +230,22 @@ pub(super) fn spawn_turn_effects(
             );
         }
     }
-    // 每格按 4×4×4 分层取样，大批破碎时在同回合的方块间均分粒子预算。
-    const DEBRIS_BUDGET: usize = 1024;
-    let burst_count = output.break_debris.len().clamp(1, MAX_BURSTS_PER_TURN);
-    let debris_count = (DEBRIS_BUDGET / burst_count).min(64);
-    for item in sampled_bursts(&output.break_debris) {
-        let origin = grid_to_world(item.pos);
-        let material = assets.break_debris_material(item.kind);
-        // 混入回合编号，让同一位置连续破碎时的消散顺序也有变化。
-        let mut seed = (item.pos.x.wrapping_mul(73856093)
-            ^ item.pos.y.wrapping_mul(19349663)
-            ^ item.pos.z.wrapping_mul(83492791)) as u32
-            ^ (output.turn as u32).wrapping_mul(2654435761);
-        let mut random = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / 16777216.0
-        };
-        for i in 0..debris_count {
-            // 用与 64 互质的步长交错遍历各层，减量时也能覆盖整个方块。
-            let cell = i * 37 % 64;
-            let grid = Vec3::new((cell % 4) as f32, (cell / 4 % 4) as f32, (cell / 16) as f32);
-            let jitter = Vec3::new(random(), random(), random()) - Vec3::splat(0.5);
-            let offset = (grid - Vec3::splat(1.5)) * 0.25 + jitter * 0.1;
-            let position = origin + offset;
-            let velocity = offset * (1.8 + random() * 1.8) + Vec3::Y * (1.6 + random() * 1.4);
-            let size = 0.055 + random() * 0.095;
-            let limit = 0.85 + random() * 0.65;
-            let bottom = position - Vec3::Y * (size * 0.5);
-            let landing = debris_landing_time(world, bottom, velocity, limit);
-            let linger = 0.35 + random() * 0.85;
-            let lifetime = landing.map_or(limit, |time| time + linger);
-            // 首次采样相机姿态后再显示，避免生成帧短暂露出侧面。
-            let pose = Transform::from_translation(position).with_scale(Vec3::ZERO);
-            let path = EffectPath::Debris {
-                bottom,
-                velocity,
-                size,
-                flight_time: landing.unwrap_or(limit),
-            };
-            emit(
-                &assets.debris_quads[(random() * 16.0) as usize],
-                &material,
-                (pose, path),
-                lifetime,
-                output.break_delay(item.pos, duration),
-            );
-        }
-    }
-
     // 激光按实际行程缩放并持续整个动作时段。
     for beam in &output.laser_beams {
         let direction = beam.direction.as_vec3();
         let (start, end) = laser_beam_segment(beam);
         let full_length = (end - start).length().max(0.01);
-        let axis_scale = full_length / LASER_BEAM_LENGTH;
         // 统一用 Z 向杆再旋转到发射方向；按轴向选 X/Y mesh 会导致竖直激光几乎看不见
         let rotation = Quat::from_rotation_arc(Vec3::Z, direction);
         let transform = Transform::from_translation(start + (end - start) * 0.5)
             .with_rotation(rotation)
-            .with_scale(Vec3::new(1.0, 1.0, axis_scale));
+            .with_scale(Vec3::ZERO);
 
         let path = EffectPath::Beam {
-            center: start + direction * (full_length * 0.5),
-            length: axis_scale,
+            start,
+            direction,
+            length: full_length,
+            traveled: beam.traveled_before as f32 + if beam.emits_from_center { 0.0 } else { 0.5 },
         };
         emit(
             &assets.laser_beam,

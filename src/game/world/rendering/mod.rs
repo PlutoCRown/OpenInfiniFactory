@@ -9,6 +9,8 @@ pub(crate) mod connected_texture;
 mod connectors;
 pub(crate) mod depth_bias;
 mod directional_shadows;
+/// 预制碎块与受力动画。
+mod shards;
 pub(crate) use block_refraction::BlockRefraction;
 /// 按透明绘制顺序叠加程序化天空和编辑框。
 mod view_layers;
@@ -42,7 +44,8 @@ pub(crate) use incremental::{PendingTeleportSnap, refresh_animated_edit};
 mod scene_render;
 
 pub use entity_index::BlockEntityIndex;
-pub use incremental::{apply_turn_output, block_data_at, refresh_edit_changes};
+pub(crate) use incremental::apply_turn_output;
+pub use incremental::{block_data_at, refresh_edit_changes};
 pub use scene_render::SceneRenderMut;
 
 pub use crate::game::world::render_assets::WorldRenderAssets;
@@ -62,7 +65,7 @@ pub use components::{
 };
 pub use frame_ready::SceneFrameReady;
 pub(crate) use frame_ready::WindowOutput;
-pub(crate) use fx::{SceneEffect, debris_quads};
+pub(crate) use fx::SceneEffect;
 pub use goal_ghost::GoalGhostMaterial;
 pub use icons::setup_block_icons;
 pub(crate) use lighting::{direct_illuminance, gameplay_ambient_light};
@@ -118,6 +121,7 @@ impl Plugin for WorldRenderingPlugin {
                 MaterialPlugin::<BlockRefraction>::default(),
                 MaterialPlugin::<PortalMaterial>::default(),
                 weld_arc::WeldArcPlugin,
+                shards::ShardPlugin,
                 MaterialPlugin::<ShadowProxyMaterial>::default(),
             ))
             .add_systems(

@@ -6,7 +6,7 @@ use super::{BlockEntityLayer, PortalFlashQueue, fx::spawn_turn_effects, spawn::c
 use crate::game::blocks::{BlockData, BlockId, BlockKind};
 use crate::game::simulation::motion::PusherMotion;
 use crate::game::world::animation::{
-    AnimatedBlock, AnimationTiming, BlockAnimation, Tween, block_pose,
+    AnimatedBlock, AnimationTiming, BlockAnimation, Fracture, Tween, block_pose,
 };
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use oif_sim::simulation::core::TurnOutput;
@@ -284,24 +284,27 @@ fn refresh_positions(
     }
 }
 
-/// 在其他实体占用源格前取出被切材料，沿真实运动轨迹播放到本回合末。
-fn animate_cuts(
+/// 先解绑待破坏材料，后续占用同一格的模型可以独立运动。
+fn animate_fractures(
     scene: &mut SceneRenderMut,
     before: &WorldBlocks,
-    output: &TurnOutput,
+    fractures: &[Fracture],
     duration: f32,
 ) {
-    for (&pos, &data) in &output.cut_materials {
-        let reuse = scene.block_index.get_by_id(data.id);
+    for &fracture in fractures {
+        let pos = fracture.event.pos;
+        let data = fracture.event.block;
+        // 印花本来是子节点，没有可独立复用的材料实体。
+        let reuse = if data.kind.is_material() {
+            scene.block_index.get_by_id(data.id)
+        } else {
+            None
+        };
         if let Some(entity) = reuse {
             scene.block_index.remove_entity(entity);
         }
-        // 钻头自身移动或材料原地生成时，材料在原位等到切割时刻。
-        let animation = output
-            .animations
-            .get(&pos)
-            .filter(|motion| motion.block_id == data.id)
-            .copied()
+        let animation = fracture
+            .motion
             .map(BlockAnimation::from)
             .unwrap_or(BlockAnimation {
                 block_id: data.id,
@@ -313,7 +316,7 @@ fn animate_cuts(
                 duration: None,
                 progress: None,
             });
-        spawn_block_model(
+        let entity = spawn_block_model(
             scene.commands,
             scene.meshes,
             scene.render_assets,
@@ -328,6 +331,12 @@ fn animate_cuts(
                 mode: SpawnMode::Cut { reuse },
             },
         );
+        // 先退出共面剔除，读取完整的原始纹理布局。
+        scene
+            .commands
+            .entity(entity)
+            .remove::<super::JoiningBlock>()
+            .try_insert(fracture);
     }
 }
 
@@ -352,19 +361,18 @@ fn apply_structure_animations(
     // 先收集本回合所有可动画移动，避免 HashMap 迭代顺序导致「后到的目标格把先走的实体误删」
     let mut planned = Vec::with_capacity(output.animations.len());
     for (&pos, motion) in &output.animations {
-        if output
-            .cut_materials
+        // 切割腾出的格子可能已被传送出口占用，只接管本次运动的身份。
+        let data = world
+            .blocks()
             .get(&pos)
-            .is_some_and(|cut| cut.id == motion.block_id)
-        {
-            continue;
-        }
-        let data = world.blocks().get(&pos).copied().or_else(|| {
-            let &(to, id) = teleported_from
-                .get(&pos)
-                .filter(|(_, id)| motion.block_id == *id)?;
-            teleported_block(world, to, id)
-        });
+            .copied()
+            .filter(|b| b.id == motion.block_id)
+            .or_else(|| {
+                let &(to, id) = teleported_from
+                    .get(&pos)
+                    .filter(|(_, id)| motion.block_id == *id)?;
+                teleported_block(world, to, id)
+            });
         let Some(data) =
             data.filter(|b| BlockEntityLayer::from_kind(b.kind) == BlockEntityLayer::Animatable)
         else {
@@ -475,7 +483,7 @@ pub(crate) fn refresh_animated_edit(
 }
 
 /// 将一回合模拟输出增量应用到场景实体
-pub fn apply_turn_output(
+pub(crate) fn apply_turn_output(
     before: &WorldBlocks,
     after: &WorldBlocks,
     output: &TurnOutput,
@@ -484,7 +492,7 @@ pub fn apply_turn_output(
     scene: &mut SceneRenderMut,
     stats: &mut crate::game::simulation::stats::SimulationStepStats,
     portal_flash_queue: &mut PortalFlashQueue,
-) {
+) -> Vec<Fracture> {
     let assets = scene.render_assets;
     let render_start = bevy::platform::time::Instant::now();
     let mut mark = render_start;
@@ -523,7 +531,12 @@ pub fn apply_turn_output(
             pushers: &output.pusher_animations,
         }),
     };
-    animate_cuts(scene, before, output, animation_duration);
+    let fractures: Vec<_> = output
+        .break_debris
+        .iter()
+        .map(|&event| Fracture::new(event, output))
+        .collect();
+    animate_fractures(scene, before, &fractures, animation_duration);
     apply_structure_animations(scene, frame, output, &attachments, &mut refresh);
     stats.render_anim_ms = lap_ms();
 
@@ -596,9 +609,10 @@ pub fn apply_turn_output(
             }
         }
     }
-    spawn_turn_effects(scene.commands, assets, after, output, animation_duration);
+    spawn_turn_effects(scene.commands, assets, output, animation_duration);
     stats.render_fx_ms = lap_ms();
 
     stats.render_rebuild_ms = render_start.elapsed().as_secs_f64() * 1000.0;
     stats.total_ms += stats.render_rebuild_ms;
+    fractures
 }

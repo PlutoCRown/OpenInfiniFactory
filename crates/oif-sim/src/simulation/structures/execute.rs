@@ -1,11 +1,12 @@
 use super::{
-    BlockId, BlockKind, BlockMotion, BlockMotionKind, HashMap, HashSet, IVec3,
+    BlockData, BlockId, BlockKind, BlockMotion, BlockMotionKind, Facing, HashMap, HashSet, IVec3,
     MovementExpansionMode, MovementHistory, PusherActor, PusherAnimationKind, PusherMotion,
     StructureFootprint, StructureId, StructureMove, StructureState, SuctionLinks, WorldBlocks,
     can_rotate_structure, expanded_move_structure, movement_expansion_mode, own_extended_heads,
     rotate_facing, rotate_pos_y, rotate_structure, stamp_collisions,
     with_factory_attachment_children,
 };
+use crate::simulation::{BreakCause, BreakDebris};
 use std::borrow::Cow;
 
 /// 在提交位姿前按平移计划收集并一次移除脆弱材料和印花。
@@ -13,8 +14,8 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
     world: &mut WorldBlocks,
     moves: &mut [StructureMove],
     structures: &mut StructureState,
-) -> Vec<(IVec3, crate::blocks::BlockKind)> {
-    let mut shatter = HashSet::new();
+) -> Vec<BreakDebris> {
+    let mut shatter = HashMap::new();
     let mut shatter_stamps = HashMap::new();
     for movement in moves.iter() {
         // 旋转时附着面始终包含在旋转体积中，只有平移可能造成脆弱碎裂。
@@ -33,7 +34,7 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
             {
                 let head = actor.pos + block.facing.forward_ivec3();
                 if world.is_fragile_material_at(head) {
-                    shatter.insert(head);
+                    shatter.insert(head, block.facing.forward_ivec3());
                 }
             }
         }
@@ -46,13 +47,14 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
                 continue;
             }
             if world.is_fragile_material_at(target) {
-                shatter.insert(target);
+                shatter.entry(target).or_insert(*offset);
             }
             if world.is_fragile_material_at(pos)
                 && target.y >= 0
                 && !world.can_move_into_yielding_fragile(target)
             {
-                shatter.insert(pos);
+                // 运动中的脆性材料撞墙时，阻力来自运动前方。
+                shatter.entry(pos).or_insert(-*offset);
             }
         }
         let collisions = stamp_collisions(world, structure, *offset, None);
@@ -60,7 +62,16 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
             if let Some(&stamp) = world.material_stamps.get(&collision.face)
                 && crate::blocks::stamp_def(stamp).fragile
             {
-                shatter_stamps.insert(collision.face, (collision.target, BlockKind::Stamp(stamp)));
+                shatter_stamps.insert(
+                    collision.face,
+                    BreakDebris {
+                        pos: collision.target - *offset,
+                        block: BlockData::new(BlockKind::Stamp(stamp), Facing::North),
+                        cause: BreakCause::Crush {
+                            direction: -*offset,
+                        },
+                    },
+                );
             }
         }
     }
@@ -70,10 +81,14 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
 
     let mut debris = Vec::new();
     let mut affected: HashMap<StructureId, HashSet<IVec3>> = HashMap::new();
-    for pos in &shatter {
+    for (pos, &direction) in &shatter {
         if let Some(block) = world.blocks.get(pos).copied() {
             if block.kind.is_material() {
-                debris.push((*pos, block.kind));
+                debris.push(BreakDebris {
+                    pos: *pos,
+                    block,
+                    cause: BreakCause::Crush { direction },
+                });
             }
         }
         if let Some(id) = structures.id_at(*pos) {
@@ -82,9 +97,9 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
         world.remove(pos);
     }
     let shattered_stamps = !shatter_stamps.is_empty();
-    for (face, (pos, kind)) in shatter_stamps {
+    for (face, event) in shatter_stamps {
         world.material_stamps.remove(&face);
-        debris.push((pos, kind));
+        debris.push(event);
     }
     if shattered_stamps {
         world.topology_revision = world.topology_revision.wrapping_add(1);
@@ -100,7 +115,7 @@ pub(in crate::simulation) fn apply_fragile_shatter_before_execute(
         match movement {
             StructureMove::Translate { structure, .. }
             | StructureMove::Rotate { structure, .. } => {
-                for pos in &shatter {
+                for pos in shatter.keys() {
                     structure.remove(pos);
                 }
             }

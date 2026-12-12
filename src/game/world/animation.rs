@@ -118,6 +118,11 @@ impl<T> Tween<T> {
         done
     }
 
+    /// 动作时长用于同步 GPU 上的碎裂时钟。
+    pub(crate) fn duration(&self) -> f32 {
+        self.timing.duration
+    }
+
     /// 按当前时钟取样缓动曲线。
     pub(crate) fn progress(&self) -> f32 {
         self.fraction(self.elapsed)
@@ -137,9 +142,9 @@ pub(crate) type AnimatedBlock = Tween<BlockPath>;
 /// 推杆直接使用模拟输出的端点，伸缩比例在挂载中段或头部时确定。
 pub(crate) type AnimatedPusher = Tween<PusherMotion>;
 
-/// 已从逻辑世界移除的材料，只保留到本次运动播放完毕。
-#[derive(Component)]
-pub(crate) struct CutMaterial;
+/// 按实际接触方向驱动材料破坏过程。
+mod fracture;
+pub(crate) use fracture::Fracture;
 
 /// 钻头 Head：模拟激活后绕局部前进轴（Z）持续旋转
 #[derive(Component, Default)]
@@ -233,8 +238,12 @@ impl AnimatedBlock {
 
     /// 取样当前姿态，到达终点时使用精确格子坐标。
     pub(crate) fn transform(&self) -> Transform {
-        let t = self.progress();
-        if self.elapsed >= self.timing.duration {
+        self.transform_at(self.progress())
+    }
+
+    /// 取样接触时的姿态，将余下轨迹传给碎片着色器。
+    pub(crate) fn transform_at(&self, t: f32) -> Transform {
+        if t >= 1.0 {
             return self.path.to;
         }
         Transform {
@@ -272,17 +281,25 @@ pub(crate) fn animate_transforms(
         Entity,
         &mut Transform,
         AnyOf<(&mut AnimatedBlock, &mut AnimatedPusher)>,
-        Has<CutMaterial>,
+        Option<&Fracture>,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut pose, (block, pusher), cut) in &mut moving {
+    for (entity, mut pose, (block, pusher), fracture) in &mut moving {
         if let Some(mut motion) = block {
-            if motion.advance(dt, &mut commands, entity) && cut {
-                commands.entity(entity).despawn();
-                continue;
+            if let Some(fracture) = fracture {
+                motion.tick(dt);
+                // 接触前保持原模型，接触后以刀具方向为模板正 Z 轴。
+                *pose = if motion.progress() < fracture.start {
+                    motion.transform()
+                } else {
+                    Transform::from_translation(grid_to_world(fracture.event.pos))
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, fracture.axis(1.)))
+                };
+            } else {
+                motion.advance(dt, &mut commands, entity);
+                *pose = motion.transform();
             }
-            *pose = motion.transform();
         }
         if let Some(mut motion) = pusher {
             let path = motion.path;

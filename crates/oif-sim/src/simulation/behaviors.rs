@@ -1,5 +1,5 @@
 use glam::IVec3;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::blocks::{
     AcceptorId, BlockData, BlockId, BlockKind, MaterialDestroyer, MaterialLabeler,
@@ -28,14 +28,32 @@ pub struct LaserBeam {
     pub pos: IVec3,
     pub direction: IVec3,
     pub range: i32,
+    /// 已经经过的光程，反射和分光时延续入射束的传播时钟。
+    pub traveled_before: i32,
     pub stop: LaserBeamStop,
     /// 镜子/分光镜反射光从方块中心发出；激光器从出射面发出
     pub emits_from_center: bool,
 }
 
-/// 钻头/激光/验收毁掉的材料：位置 + 种类（表现层采样纹理）
+/// 记录钻轴、实际入射光线或施压方向，供表现层选择破坏动画。
+#[derive(Clone, Copy, Debug)]
+pub enum BreakCause {
+    Drill { axis: IVec3 },
+    Laser { direction: IVec3, distance: i32 },
+    Crush { direction: IVec3 },
+}
+
+/// 保留破坏前的方块身份，区分同一格先后发生的挤压和切割。
 #[derive(Clone, Copy, Debug)]
 pub struct BreakDebris {
+    pub pos: IVec3,
+    pub block: BlockData,
+    pub cause: BreakCause,
+}
+
+/// 已验收的材料只用于验收扫光和音效。
+#[derive(Clone, Copy, Debug)]
+pub struct AcceptedMaterial {
     pub pos: IVec3,
     pub kind: BlockKind,
 }
@@ -379,6 +397,7 @@ pub(super) fn run_destroyers(
         output,
         destroy,
         detectors: HashSet::new(),
+        cuts: HashMap::new(),
     };
     for (&pos, block) in &world.blocks {
         let Some(device) = block.kind.material_destroyer(block.facing) else {
@@ -387,7 +406,7 @@ pub(super) fn run_destroyers(
         let mut drill = |offset: IVec3| {
             let target = pos + offset;
             if let Some(&data) = world.blocks.get(&target).filter(|b| b.kind.is_material()) {
-                trace.output.cut_materials.insert(target, data);
+                trace.hit(target, data, BreakCause::Drill { axis: offset });
             }
         };
         match device {
@@ -396,20 +415,16 @@ pub(super) fn run_destroyers(
                 FACE_NORMALS.into_iter().for_each(drill)
             }
             MaterialDestroyer::Laser { direction, range } if powered.contains(&pos) => {
-                trace.cast(world, pos, direction, range, 0);
+                trace.cast(world, pos, direction, range, 0, 0);
             }
             _ => {}
         }
     }
     if destroy {
-        let cuts = &trace.output.cut_materials;
-        world.detach_materials(cuts.iter().map(|(&pos, block)| (pos, block.id)));
-        for (&pos, block) in cuts {
-            world.remove(&pos);
-            trace.output.break_debris.push(BreakDebris {
-                pos,
-                kind: block.kind,
-            });
+        world.detach_materials(trace.cuts.values().map(|hit| (hit.pos, hit.block.id)));
+        for hit in trace.cuts.into_values() {
+            world.remove(&hit.pos);
+            trace.output.break_debris.push(hit);
         }
     }
     trace.detectors
@@ -420,9 +435,30 @@ struct LaserTrace<'a> {
     output: &'a mut TurnOutput,
     destroy: bool,
     detectors: HashSet<IVec3>,
+    cuts: HashMap<IVec3, BreakDebris>,
 }
 
 impl LaserTrace<'_> {
+    /// 同格多次命中只播放一次，优先钻头，同类按固定面序选择，避免遍历顺序影响动画。
+    fn hit(&mut self, pos: IVec3, block: BlockData, cause: BreakCause) {
+        let priority = |cause| match cause {
+            BreakCause::Drill { axis } => (0, 0, axis.to_array()),
+            BreakCause::Laser {
+                direction,
+                distance,
+            } => (1, distance, direction.to_array()),
+            BreakCause::Crush { direction } => (2, 0, direction.to_array()),
+        };
+        self.cuts
+            .entry(pos)
+            .and_modify(|hit| {
+                if priority(cause) < priority(hit.cause) {
+                    hit.cause = cause;
+                }
+            })
+            .or_insert(BreakDebris { pos, block, cause });
+    }
+
     /// 每次反射重新计算整段射程，先记录反射光束再记录入射光束。
     fn cast(
         &mut self,
@@ -431,6 +467,7 @@ impl LaserTrace<'_> {
         direction: IVec3,
         range: i32,
         bounce_depth: u32,
+        traveled_before: i32,
     ) {
         const MAX_BOUNCES: u32 = 8;
         if range <= 0 || bounce_depth > MAX_BOUNCES {
@@ -446,7 +483,14 @@ impl LaserTrace<'_> {
             };
             if block.kind.is_material() {
                 if self.destroy {
-                    self.output.cut_materials.insert(target, block);
+                    self.hit(
+                        target,
+                        block,
+                        BreakCause::Laser {
+                            direction,
+                            distance: traveled_before + distance,
+                        },
+                    );
                 }
                 continue;
             }
@@ -467,7 +511,14 @@ impl LaserTrace<'_> {
             }
             for reflected in reflections {
                 // 与激光发射器相同：从镜面格出发，沿反射方向重新 trace 一整段
-                self.cast(world, target, reflected, range, bounce_depth + 1);
+                self.cast(
+                    world,
+                    target,
+                    reflected,
+                    range,
+                    bounce_depth + 1,
+                    traveled_before + distance,
+                );
             }
             if block.kind.blocks_laser() {
                 traveled = distance;
@@ -484,6 +535,7 @@ impl LaserTrace<'_> {
                 pos: origin,
                 direction,
                 range: traveled,
+                traveled_before,
                 stop,
                 emits_from_center: bounce_depth > 0,
             });

@@ -32,7 +32,6 @@ type PaintMaterials = HashMap<PaintMaterialId, MaterialHandle>;
 struct BlockVisual {
     base: MaterialHandle,
     preview: MaterialHandle,
-    debris: Option<MaterialHandle>,
     shadowless: bool,
     occludes: bool,
     scene: Option<MaterialHandle>,
@@ -54,8 +53,6 @@ pub struct WorldRenderAssets {
     /// 灯面板 mesh（factory_blocks/light_panel/model.glb，板心已烘焙）
     pub(crate) light_panel: Handle<Mesh>,
     pub(crate) weld_spark: Handle<Mesh>,
-    /// 共用的碎片方片与贴图采样范围。
-    pub(crate) debris_quads: [Handle<Mesh>; 16],
     /// 电弧沿长度分成端头、线身、端头，共用两道接缝。
     pub(crate) weld_strip: Handle<Mesh>,
     /// 焊接火花和告示正面图标共用的单位方片。
@@ -259,7 +256,6 @@ impl WorldRenderAssets {
             // 漆：零厚度面片（+Y 法线），spawn 时按附着法线旋转
             face_mark: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.49))),
             light_panel,
-            debris_quads: crate::game::world::rendering::debris_quads(meshes),
             weld_spark: meshes.add(Cuboid::new(0.24, 0.24, 0.24)),
             weld_strip: meshes.add(Plane3d::default().mesh().subdivisions_x(2)),
             weld_quad: meshes.add(Rectangle::new(1.0, 1.0)),
@@ -402,12 +398,6 @@ impl WorldRenderAssets {
     /// 获取方块的基础材质，不包含场景纹理图集。
     pub(crate) fn block_material(&self, kind: BlockKind) -> MaterialHandle {
         self.visuals[&kind].base.clone()
-    }
-
-    /// 碎片优先取双面裁切材质，其他种类沿用基础外观。
-    pub(crate) fn break_debris_material(&self, kind: BlockKind) -> MaterialHandle {
-        let visual = &self.visuals[&kind];
-        visual.debris.as_ref().unwrap_or(&visual.base).clone()
     }
 
     /// 读取编辑和放置预览的半透明材质。

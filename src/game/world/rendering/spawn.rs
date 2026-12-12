@@ -37,7 +37,7 @@ pub enum SpawnMode<'a> {
         reuse: Option<Entity>,
         show_generator_preview: bool,
     },
-    /// 已经切掉的材料只参与动画，不登记到世界占格索引。
+    /// 正在破坏的材料只参与动画，不登记到世界占格索引。
     Cut { reuse: Option<Entity> },
     /// 模拟待落地的半透明生成预览
     PendingGen { ready_turn: u64 },
@@ -416,11 +416,7 @@ pub(crate) fn spawn_block_model(
     if let SpawnMode::Cut { reuse: Some(old) } = &mode
         && let Some(animated) = animated
     {
-        commands.entity(*old).try_insert((
-            transform,
-            animated,
-            crate::game::world::animation::CutMaterial,
-        ));
+        commands.entity(*old).try_insert((transform, animated));
         return *old;
     }
     if let SpawnMode::World {
@@ -449,14 +445,11 @@ pub(crate) fn spawn_block_model(
             show_generator_preview
         }
         SpawnMode::Cut { .. } => {
-            entity.insert((
-                super::BlockEntity {
-                    pos,
-                    id: data.id,
-                    layer,
-                },
-                crate::game::world::animation::CutMaterial,
-            ));
+            entity.insert(super::BlockEntity {
+                pos,
+                id: data.id,
+                layer,
+            });
             false
         }
         SpawnMode::PendingGen { ready_turn } => {

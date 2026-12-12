@@ -4,16 +4,16 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use crate::game::audio::{PlaySound, SoundId};
 use crate::game::blocks::BlockData;
-use crate::game::simulation::core::PresentationPhase;
 use crate::game::simulation::movement::PusherState;
 use crate::game::simulation::pending::PendingTurnEffects;
 use crate::game::simulation::signals::SignalNetworkCache;
 use crate::game::simulation::stats::SimulationStepStats;
 use crate::game::simulation::structure_state::StructureState;
 use crate::game::simulation::structures::MovementHistory;
+use crate::game::simulation::{BreakCause, core::PresentationPhase};
 use crate::game::state::{BuilderMode, SimulationState};
 use crate::game::world::animation::{
-    AnimationTiming, BlockAnimation, BlockAnimationKind, SIMULATION_TURN_SECONDS,
+    AnimationTiming, BlockAnimation, BlockAnimationKind, Fracture, SIMULATION_TURN_SECONDS,
 };
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::rendering::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
@@ -132,13 +132,13 @@ pub(crate) fn present_turn(
     duration: f32,
     scene: &mut SceneRenderMut,
     portals: &mut PortalFlashQueue,
-) -> SimulationStepStats {
+) -> (SimulationStepStats, Vec<Fracture>) {
     let mut stats = output.stats.clone();
-    apply_turn_output(
+    let fractures = apply_turn_output(
         before, after, output, wires, duration, scene, &mut stats, portals,
     );
     wires.clone_from(&output.powered_wires);
-    stats
+    (stats, fractures)
 }
 
 /// 消费已提交回合并更新场景、动画、音效和表现统计
@@ -177,7 +177,7 @@ pub fn present_simulation_turns(
             block_index: &mut deps.block_index,
             scene_chunks: &mut deps.scene_chunks,
         };
-        let presentation_stats = present_turn(
+        let (presentation_stats, fractures) = present_turn(
             &committed.before,
             &deps.world,
             output,
@@ -209,13 +209,18 @@ pub fn present_simulation_turns(
         for &(from, to) in &output.weld_sparks {
             play(Weld, midpoint(from, to), 1.0, after_motion, 1.0);
         }
-        for effect in &output.break_debris {
+        for fracture in fractures {
+            let (progress, speed) = match fracture.event.cause {
+                BreakCause::Drill { .. } => (0.0, 1.0),
+                BreakCause::Laser { .. } => (0.0, 1.45),
+                BreakCause::Crush { .. } => (0.75, 0.8),
+            };
             play(
                 DrillBreak,
-                grid_to_world(effect.pos),
+                fracture.contact(progress),
                 1.0,
-                output.break_delay(effect.pos, duration),
-                1.0,
+                fracture.time_at(progress) * duration,
+                speed,
             );
         }
         for effect in &output.acceptance_sparks {

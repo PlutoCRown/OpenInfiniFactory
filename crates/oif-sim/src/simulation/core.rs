@@ -3,12 +3,14 @@ use web_time::Instant;
 
 use glam::IVec3;
 
-use crate::blocks::{BlockData, BlockId};
+use crate::blocks::BlockId;
 use crate::session::SimulationDebugLog;
 use crate::world::grid::WorldBlocks;
 use bevy_ecs::prelude::Resource;
 
-use super::behaviors::{BreakDebris, LaserBeam, apply_pending_labels, finish_turn, run_destroyers};
+use super::behaviors::{
+    AcceptedMaterial, BreakDebris, LaserBeam, apply_pending_labels, finish_turn, run_destroyers,
+};
 use super::markers::refresh_static_generated_markers;
 use super::motion::{BlockMotion, PusherMotion};
 use super::movement::{MovementDevices, PusherState, mark_structure_movement_phase};
@@ -46,26 +48,15 @@ pub struct TurnOutput {
     pub teleport_flashes: Vec<(IVec3, IVec3, BlockId)>,
     /// 激光打镜等非破坏火花
     pub behavior_sparks: Vec<IVec3>,
-    /// 移动后切掉的材料保留落点和身份，供本回合播放最后一段运动。
-    pub cut_materials: HashMap<IVec3, BlockData>,
     /// 碰撞破碎和切割产生的碎片
     pub break_debris: Vec<BreakDebris>,
     pub laser_beams: Vec<LaserBeam>,
     /// 上一回合挂起、本回合开头落地的验收销毁：带材料种类，表现层采样贴图
-    pub acceptance_sparks: Vec<BreakDebris>,
+    pub acceptance_sparks: Vec<AcceptedMaterial>,
     pub stats: SimulationStepStats,
 }
 
 impl TurnOutput {
-    /// 切割随本回合运动结束，运动前的脆性碰撞仍立即破碎。
-    pub fn break_delay(&self, pos: IVec3, duration: f32) -> f32 {
-        if self.cut_materials.contains_key(&pos) {
-            duration
-        } else {
-            0.0
-        }
-    }
-
     /// 把语义阶段统一换算成表现延迟，避免粒子与声音各自猜测播放时机。
     pub fn presentation_delay(&self, phase: PresentationPhase, animation_duration: f32) -> f32 {
         match phase {
@@ -224,7 +215,9 @@ fn prepare_turn(
         }
         world.remove(&pos);
         structures_dirty = true;
-        output.acceptance_sparks.push(BreakDebris { pos, kind });
+        output
+            .acceptance_sparks
+            .push(AcceptedMaterial { pos, kind });
     }
     // 上一回合挂起的滚刷漆 / 印花：停稳后再附着
     structures_dirty |= apply_pending_labels(world, pending_effects, turn);
@@ -400,7 +393,7 @@ fn move_structures(
     sample.movement_mark_ms = mark_elapsed_ms(mark);
 
     // —— 阶段 3a 脆弱碎裂：按运动计划移除冲突脆弱材料，再执行位姿 ——
-    let fragile_debris =
+    output.break_debris =
         apply_fragile_shatter_before_execute(world, &mut movement_plan, structure_state);
 
     // —— 阶段 3b 执行运动：位姿/推杆，再重生静态 marker ——
@@ -425,11 +418,6 @@ fn move_structures(
 
     output.animations = animations;
     output.pusher_animations = pusher_animations;
-    output.break_debris.extend(
-        fragile_debris
-            .into_iter()
-            .map(|(pos, kind)| BreakDebris { pos, kind }),
-    );
 }
 
 /// 落地 ready_turn 已到的生成材料，并焊接同参共生成块；有落地则返回 true
