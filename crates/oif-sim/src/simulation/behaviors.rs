@@ -128,11 +128,7 @@ fn teleport_materials(
             continue;
         };
         // 传送只切断焊缝，绑定在方块身份上的印花、漆面随块保留。
-        let before = world.material_welds.len();
-        world.material_welds.retain(|weld| !weld.contains(block.id));
-        if world.material_welds.len() != before {
-            world.invalidate_material_topology();
-        }
+        world.detach_material(block.id);
         world.relocate_blocks(vec![(from, to, block)]);
         world.mark_teleport_arrival(to, block.id);
         flashes.push((from, to, block.id));

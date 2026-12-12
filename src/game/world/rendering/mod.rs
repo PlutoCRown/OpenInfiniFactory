@@ -103,6 +103,7 @@ impl Plugin for WorldRenderingPlugin {
             .init_resource::<SceneChunkMeshes>()
             .init_resource::<PortalFlashQueue>()
             .init_resource::<connected_texture::ConnectedMaterialDirty>()
+            .add_observer(connected_texture::queue_new_material)
             .init_resource::<crate::game::cameras::GameplayRenderThrottle>()
             .init_resource::<scene_blocks::SceneBlockRegistry>()
             .init_resource::<material_blocks::MaterialBlockRegistry>()

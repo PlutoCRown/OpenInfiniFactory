@@ -1,11 +1,11 @@
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
-use super::components::{absolute_text_bundle, overlay_node, root_node};
+use super::components::{absolute_text_bundle, compact_raised_panel, overlay_node, root_node};
 use super::screens::{
     spawn_carried_label, spawn_hotbar, spawn_inventory_panel, spawn_item_tooltip,
 };
-use super::types::{HudPart, PlayingUiRoot, StatusText};
+use super::types::{GameplayDebugText, HudPart, PlayingUiRoot};
 use crate::game::cameras::{GameplayViewBackdrop, GameplayViewImage};
 use crate::game::session::SessionBusy;
 use crate::game::state::{BuilderMode, SolutionState};
@@ -90,24 +90,31 @@ fn spawn_crosshair(root: &mut ChildSpawnerCommands) {
     });
 }
 
-/// 触控模式只保留准星和模拟提示，桌面模式额外显示左上角调试信息。
+/// 触控模式由左上角虚拟按键控制模拟，仅桌面端创建调试文字和模拟卡片。
 fn spawn_status_overlays(root: &mut ChildSpawnerCommands, touch: &TouchProfile) {
-    // 与斜杠调试面板 DEBUG_FONT_SIZE(16) 同像素；text 管线会再 ×1.5
-    const STATUS_FONT: f32 = 16.0 / 1.5;
     spawn_crosshair(root);
-    let edge = Some(Val::Px(18.0));
-    for (kind, left, right) in [
-        (StatusText::Gameplay, edge, None),
-        (StatusText::SimulationOverlay, None, edge),
-    ] {
-        if touch.enabled && matches!(kind, StatusText::Gameplay) {
-            continue;
-        }
-        root.spawn((
-            absolute_text_bundle("", STATUS_FONT, Color::WHITE, left, right, left, right),
-            TextLayout::no_wrap(),
-            kind,
-            HudPart::Status,
-        ));
+    if touch.enabled {
+        return;
     }
+    let edge = Some(px(18));
+    root.spawn((
+        absolute_text_bundle("", 16.0 / 1.5, Color::WHITE, edge, None, edge, None),
+        TextLayout::no_wrap(),
+        GameplayDebugText,
+        HudPart::DebugStatus,
+    ));
+    root.spawn((
+        compact_raised_panel(Node {
+            position_type: PositionType::Absolute,
+            right: px(16),
+            bottom: px(16),
+            padding: UiRect::axes(px(14), px(11)),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(9),
+            ..default()
+        }),
+        HudPart::Simulation,
+        super::systems::SimulationPanel,
+        Pickable::IGNORE,
+    ));
 }

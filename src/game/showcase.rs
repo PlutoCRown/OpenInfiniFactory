@@ -147,6 +147,13 @@ impl StartMenuShowcase {
         (&self.session.world, &self.block_index)
     }
 
+    /// 橱窗材料按独立会话的结构表判断纹理连接。
+    pub(crate) fn material_structures(
+        &self,
+    ) -> &oif_sim::simulation::structure_state::StructureState {
+        &self.session.structure_state
+    }
+
     /// 初次进入和轮播换景都从新会话建立运行时外观，独立维护渲染索引。
     fn load(
         scene: usize,

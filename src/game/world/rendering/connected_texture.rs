@@ -1,13 +1,15 @@
 //! 由共面邻接关系选择图集面片，场景网格和材料实体使用同一套规则。
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 
-use crate::game::blocks::BlockData;
+use crate::game::blocks::{BlockData, BlockKind};
+use crate::game::simulation::structure_state::StructureState;
 use crate::game::world::animation::AnimatedBlock;
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::WorldBlocks;
+use crate::game::world::grid::{MaterialWeld, WorldBlocks};
 use crate::game::world::rendering::{BlockEntityIndex, PendingTeleportSnap};
 
 use super::scene_mesh::{CUBE_FACES, Face, cells, covered, face_index};
@@ -161,13 +163,62 @@ pub(super) fn matching_face(
         && !covered(world, assets, pos + normal, Some(block.kind))
 }
 
+/// 验收格按六面相邻成组，对角也只有两条相邻边都接通时才会参与选片。
+pub(super) fn goal_mesh(
+    meshes: &mut Assets<Mesh>,
+    assets: &WorldRenderAssets,
+    world: &WorldBlocks,
+    pos: IVec3,
+    kind: BlockKind,
+    facing: Facing,
+) -> Handle<Mesh> {
+    let Some(texture) = assets.connected_texture(kind) else {
+        return assets.goal_ghost_mesh(kind);
+    };
+    let matches = |p| {
+        world
+            .system_blocks()
+            .get(&p)
+            .is_some_and(|b| b.kind == BlockKind::Goal)
+            && world.goal_settings(p).material.map(BlockKind::Material) == Some(kind)
+    };
+    let facing = if kind.is_directional() {
+        facing
+    } else {
+        Facing::North
+    };
+    let tiles = texture.tiles(facing, |offset, normal| {
+        matches(pos + offset) && !matches(pos + offset + normal)
+    });
+    if tiles == texture.isolated {
+        texture.mesh.clone()
+    } else {
+        meshes.add(texture.mesh_for(tiles))
+    }
+}
+
 /// 动态材料当前所用的格号，只有格号改变时才替换网格。
 #[derive(Component)]
 pub(super) struct ConnectedMaterialTiles(pub FaceTiles);
 
 /// 记录逻辑格更新和动画落点，合并到同一次外观更新。
 #[derive(Resource, Default)]
-pub(super) struct ConnectedMaterialDirty(HashSet<IVec3>);
+pub(super) struct ConnectedMaterialDirty {
+    seeds: HashSet<IVec3>,
+    exact: HashSet<IVec3>,
+    welds: Arc<HashSet<MaterialWeld>>,
+}
+
+/// 初次生成和重建的材料统一在结构表和实体索引就绪后选片。
+pub(super) fn queue_new_material(
+    event: On<Add<ConnectedMaterialTiles>>,
+    blocks: Query<&BlockEntity>,
+    mut dirty: ResMut<ConnectedMaterialDirty>,
+) {
+    if let Ok(block) = blocks.get(event.entity) {
+        dirty.exact.insert(block.pos);
+    }
+}
 
 /// 编辑或模拟提交时将受影响的种子格加入外观更新。
 pub(crate) fn queue_material_tiles(
@@ -179,7 +230,7 @@ pub(crate) fn queue_material_tiles(
         commands.queue(move |world: &mut World| {
             world
                 .resource_mut::<ConnectedMaterialDirty>()
-                .0
+                .seeds
                 .extend(positions);
         });
     }
@@ -193,6 +244,9 @@ pub(super) fn update_material_tiles(
     assets: Option<Res<WorldRenderAssets>>,
     world: Res<WorldBlocks>,
     index: Res<BlockEntityIndex>,
+    structures: Res<StructureState>,
+    showcase: Option<Res<crate::game::showcase::StartMenuShowcase>>,
+    blocks: Query<&BlockEntity>,
     mut meshes: ResMut<Assets<Mesh>>,
     motion: Query<
         (
@@ -206,21 +260,50 @@ pub(super) fn update_material_tiles(
 ) {
     for entity in finished_moves.read().chain(finished_teleports.read()) {
         if let Ok((block, _, _)) = motion.get(entity) {
-            dirty.0.insert(block.pos);
+            dirty.seeds.insert(block.pos);
         }
     }
-    if dirty.0.is_empty() {
+    let (world, index, structures) =
+        showcase
+            .as_deref()
+            .map_or((&*world, &*index, &*structures), |showcase| {
+                let (world, index) = showcase.goal_scene();
+                (world, index, showcase.material_structures())
+            });
+    let welds = world.material_weld_snapshot();
+    if dirty.seeds.is_empty() && dirty.exact.is_empty() && Arc::ptr_eq(welds, &dirty.welds) {
         return;
     }
     let Some(assets) = assets.filter(|assets| assets.has_connected_materials()) else {
-        dirty.0.clear();
+        dirty.seeds.clear();
+        dirty.exact.clear();
+        dirty.welds = welds.clone();
         return;
     };
-    let affected: HashSet<_> = dirty
-        .0
-        .drain()
-        .flat_map(|pos| cells(pos - IVec3::ONE, pos + IVec3::ONE))
-        .collect();
+    let dirty = &mut *dirty;
+    // 即使焊点本身没有移动，合并或拆分也会影响远端相邻的材料。
+    if !Arc::ptr_eq(welds, &dirty.welds) {
+        let changed: HashSet<_> = welds
+            .symmetric_difference(&dirty.welds)
+            .flat_map(|weld| [weld.a, weld.b])
+            .filter_map(|id| index.get_by_id(id))
+            .filter_map(|entity| blocks.get(entity).ok())
+            .filter_map(|block| structures.id_at(block.pos))
+            .collect();
+        for id in changed {
+            if let Some(positions) = structures.structure_positions(id) {
+                dirty.exact.extend(positions);
+            }
+        }
+        dirty.welds = welds.clone();
+    }
+    dirty.exact.extend(
+        dirty
+            .seeds
+            .drain()
+            .flat_map(|pos| cells(pos - IVec3::ONE, pos + IVec3::ONE)),
+    );
+    let affected = dirty.exact.drain();
     for pos in affected {
         let Some(block) = world
             .blocks()
@@ -239,9 +322,14 @@ pub(super) fn update_material_tiles(
         let Ok((_, animation, pending)) = motion.get(entity) else {
             continue;
         };
+        let structure = structures.id_at(pos);
         let tiles = texture.tiles(block.facing, |offset, normal| {
             let neighbor = pos + offset;
-            if pending || !matching_face(&world, &assets, block, neighbor, normal) {
+            if pending
+                || structure.is_none()
+                || !matching_face(world, &assets, block, neighbor, normal)
+                || structures.id_at(neighbor) != structure
+            {
                 return false;
             }
             let Some(neighbor) = index.get_animatable(neighbor) else {

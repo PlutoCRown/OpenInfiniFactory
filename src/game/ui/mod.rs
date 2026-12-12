@@ -74,6 +74,7 @@ impl Plugin for GameUiPlugin {
                 Update,
                 (
                     update_status_ui,
+                    systems::update_simulation_panel,
                     systems::nametag::sync_aim_nametag
                         .run_if(in_state(crate::game::state::GameMode::Playing)),
                 )

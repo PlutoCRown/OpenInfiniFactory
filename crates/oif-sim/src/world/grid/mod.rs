@@ -28,7 +28,8 @@ pub const REACH: f32 = 12.0;
 pub struct WorldBlocks {
     pub(crate) blocks: HashMap<IVec3, BlockData>,
     pub(crate) system_blocks: HashMap<IVec3, BlockData>,
-    pub(crate) material_welds: HashSet<MaterialWeld>,
+    /// 快照共享焊缝集合，修改时分离，便于识别纯位移。
+    pub(crate) material_welds: Arc<HashSet<MaterialWeld>>,
     /// 材料面装饰漆：按 BlockId+法线键控，移动无需改写
     pub(crate) material_paints: HashMap<MaterialFace, PaintMaterialId>,
     /// 印花面附着：父材料面 → 印花材料，不占用网格格子
@@ -138,6 +139,11 @@ impl WorldBlocks {
 
     /// 返回材料焊接关系集合。
     pub fn material_welds(&self) -> &HashSet<MaterialWeld> {
+        &self.material_welds
+    }
+
+    /// 共享当前焊缝快照，供渲染增量比较结构变化。
+    pub fn material_weld_snapshot(&self) -> &Arc<HashSet<MaterialWeld>> {
         &self.material_welds
     }
 
@@ -322,7 +328,9 @@ impl WorldBlocks {
                 self.block_settings.remove(pos);
             }
             if !id.is_none() {
-                self.material_welds.retain(|weld| !weld.contains(id));
+                if block.kind.is_material() {
+                    self.detach_material(id);
+                }
                 self.material_paints.retain(|face, _| face.block != id);
                 self.material_stamps.retain(|face, _| face.block != id);
                 self.wire_face_panels.retain(|face| face.block != id);
@@ -430,6 +438,14 @@ impl WorldBlocks {
         }
     }
 
+    /// 移除宿主的所有焊缝，未参与焊接时保留共享快照。
+    pub(crate) fn detach_material(&mut self, id: BlockId) {
+        if self.material_welds.iter().any(|weld| weld.contains(id)) {
+            Arc::make_mut(&mut self.material_welds).retain(|weld| !weld.contains(id));
+            self.invalidate_material_topology();
+        }
+    }
+
     /// 批量应用材料焊缝差异并统一使材料结构缓存失效
     pub fn apply_material_weld_changes(
         &mut self,
@@ -438,10 +454,10 @@ impl WorldBlocks {
     ) {
         let mut changed = false;
         for weld in remove {
-            changed |= self.material_welds.remove(&weld);
+            changed |= Arc::make_mut(&mut self.material_welds).remove(&weld);
         }
         for weld in add {
-            changed |= self.material_welds.insert(weld);
+            changed |= Arc::make_mut(&mut self.material_welds).insert(weld);
         }
         if changed {
             self.invalidate_material_topology();
@@ -489,7 +505,7 @@ impl WorldBlocks {
         }
         if self.blocks.len() != before {
             let alive: HashSet<BlockId> = self.blocks.values().map(|block| block.id).collect();
-            self.material_welds
+            Arc::make_mut(&mut self.material_welds)
                 .retain(|weld| alive.contains(&weld.a) && alive.contains(&weld.b));
             self.material_paints
                 .retain(|face, _| alive.contains(&face.block));
@@ -847,9 +863,9 @@ impl WorldBlocks {
         if block_a.id == block_b.id {
             return false;
         }
-        if self
-            .material_welds
-            .insert(MaterialWeld::new(block_a.id, block_b.id))
+        let weld = MaterialWeld::new(block_a.id, block_b.id);
+        if !self.material_welds.contains(&weld)
+            && Arc::make_mut(&mut self.material_welds).insert(weld)
         {
             self.topology_revision = self.topology_revision.wrapping_add(1);
             self.invalidate_material_topology();

@@ -8,7 +8,7 @@ use super::components::{
     BlockEntityLayer, BlockIconRenderEntity, BlockIconRenderRoot, EditPreview, FactoryDebugOverlay,
     GeneratorConfigMaterialPreview, PendingGeneratedPreview,
 };
-use super::connected_texture::{ConnectedMaterialTiles, matching_face};
+use super::connected_texture::{ConnectedMaterialTiles, goal_mesh};
 use super::connectors::{
     face_mark_transform, light_panel_transform, local_connector_offset, weld_connects_to,
     weld_neighbor_connects_to, wire_connects_to,
@@ -107,6 +107,7 @@ pub(crate) fn preview_mesh(assets: &WorldRenderAssets, kind: BlockKind) -> impl 
 
 /// 生成器和验收器在编辑时共用同一套材料缩略模型。
 fn spawn_selected_material_preview(
+    meshes: &mut Assets<Mesh>,
     parent: &mut ChildSpawnerCommands,
     assets: &WorldRenderAssets,
     world: &WorldBlocks,
@@ -132,6 +133,9 @@ fn spawn_selected_material_preview(
     }
     let mut child = parent.spawn((preview_mesh(assets, kind), pose));
     if let Some(goal) = goal {
+        if assets.connected_texture(kind).is_some() {
+            child.insert(Mesh3d(goal_mesh(meshes, assets, world, pos, kind, facing)));
+        }
         child.with_children(|p| {
             spawn_goal_attachment_previews(
                 p,
@@ -448,15 +452,7 @@ pub(crate) fn spawn_block_model(
     }
 
     let connected_material = connected.filter(|_| placed && is_material);
-    let tiles = connected_material.map(|texture| {
-        if animation.is_some() {
-            texture.isolated
-        } else {
-            texture.tiles(data.facing, |offset, normal| {
-                matching_face(world, assets, data, pos + offset, normal)
-            })
-        }
-    });
+    let tiles = connected_material.map(|texture| texture.isolated);
 
     let (sample_pos, sample_facing) =
         animation.map_or((pos, data.facing), |a| (a.from_pos, a.from_facing));
@@ -487,7 +483,14 @@ pub(crate) fn spawn_block_model(
         )
     {
         entity.insert((
-            Mesh3d(assets.goal_ghost_mesh(goal_kind)),
+            Mesh3d(goal_mesh(
+                meshes,
+                assets,
+                world,
+                pos,
+                goal_kind,
+                ghost.map_or(Facing::North, |target| target.facing),
+            )),
             MeshMaterial3d(surface),
             MeshTag::new(super::goal_ghost::GOAL_IDLE_TAG),
         ));
@@ -497,12 +500,8 @@ pub(crate) fn spawn_block_model(
             assets.block_mesh(data.kind)
         } else if let Some(texture) = world_texture {
             meshes.add(texture.mesh(sample_pos, sample_facing, world, assets))
-        } else if let Some((texture, tiles)) = connected_material.zip(tiles) {
-            if tiles == texture.isolated {
-                texture.mesh.clone()
-            } else {
-                meshes.add(texture.mesh_for(tiles))
-            }
+        } else if let Some(texture) = connected_material {
+            texture.mesh.clone()
         } else if let Some(projection) = assets.world_projection(data.kind)
             && let Some(mesh) = meshes.get(&assets.goal_ghost_mesh(data.kind))
             && let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
@@ -637,7 +636,7 @@ pub(crate) fn spawn_block_model(
             }
         }
         if show_generator_preview && ghost.is_none() && placed {
-            spawn_selected_material_preview(parent, assets, world, pos, data.kind);
+            spawn_selected_material_preview(meshes, parent, assets, world, pos, data.kind);
         }
     });
     if let Some(layer) = icon_layer {

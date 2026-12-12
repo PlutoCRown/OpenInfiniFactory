@@ -397,6 +397,24 @@ pub(crate) fn refresh_animated_edit(
             scene.despawn_at(BlockEntityLayer::Animatable, pos);
         }
     }
+    // 对角选片及邻面遮挡可跨三个坐标轴，只补刷常规刷新范围外的验收模型。
+    if scene.render_assets.has_connected_materials()
+        && !world.stored_acceptor_structures().is_empty()
+    {
+        let mut goals = HashSet::new();
+        for &pos in changed {
+            for neighbor in super::scene_mesh::cells(pos - IVec3::ONE, pos + IVec3::ONE) {
+                if !refresh.contains(&neighbor)
+                    && let Some(&data) = world.system_blocks().get(&neighbor)
+                    && data.kind == BlockKind::Goal
+                    && goals.insert(neighbor)
+                {
+                    scene.despawn_at(BlockEntityLayer::System, neighbor);
+                    frame.spawn(scene, neighbor, data);
+                }
+            }
+        }
+    }
     refresh_positions(scene, frame, refresh);
     sync_changed_meshes(scene, world, None, changed.iter().copied());
 }

@@ -57,20 +57,20 @@ pub struct PlayingUiRoot;
 #[derive(Component)]
 pub enum HudPart {
     Crosshair,
-    Status,
+    DebugStatus,
+    Simulation,
     Hotbar,
     /// 背包打开时只隐藏底部物品托盘，保留其上方的消息。
     Tray,
 }
 
-/// 状态栏文本种类。
-#[derive(Component, Clone, Copy, Eq, PartialEq)]
-pub enum StatusText {
-    /// 左上角建造信息（世界 / 手持 / 瞄准）
-    Gameplay,
-    /// 右下角模拟状态（回合 / 播放状态 / 快捷键提示）
-    SimulationOverlay,
-}
+/// 调试模式下显示的建造信息。
+#[derive(Component)]
+pub struct GameplayDebugText;
+
+/// 模拟状态卡片的回合数字，单独刷新以免每回合重建面板。
+#[derive(Component)]
+pub struct SimulationTurnText;
 
 /// 绑定到当前游戏语言的静态标签，在组件插入时就填入文字。
 #[derive(Component)]

@@ -11,12 +11,15 @@ mod hud;
 // 浮动面板交互与层级系统。
 mod panels;
 // 游戏状态栏文本系统。
+/// 游玩时的模拟状态卡片。
+mod simulation_panel;
 mod status;
 pub use hud::update_hud_visibility;
 pub use panels::{
     PanelCloseDeps, dismiss_dropdowns_on_outside_click, panel_close_clicked, panel_drag_ended,
     panel_drag_started, panel_dragged, update_panel_visibility,
 };
+pub(super) use simulation_panel::{SimulationPanel, update_simulation_panel};
 pub use status::update_status_ui;
 
 /// 启动时加载共享字体与图标。

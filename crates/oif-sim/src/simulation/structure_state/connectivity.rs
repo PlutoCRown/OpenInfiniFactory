@@ -19,7 +19,7 @@ impl MaterialGraph {
     /// 全量重建时顺便收集排序所需的起始格，避免对主层做第二次遍历。
     pub(super) fn collect(world: &WorldBlocks, mut start: impl FnMut(IVec3)) -> Self {
         let mut graph = Self::default();
-        for weld in &world.material_welds {
+        for weld in world.material_welds() {
             graph.neighbors.entry(weld.a).or_default().push(weld.b);
             graph.neighbors.entry(weld.b).or_default().push(weld.a);
         }
