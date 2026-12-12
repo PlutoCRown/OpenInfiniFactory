@@ -1,15 +1,15 @@
 //! 由共面邻接关系选择图集面片，场景网格和材料实体使用同一套规则。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
 
-use crate::game::blocks::{BlockData, BlockKind};
+use crate::game::blocks::{BlockData, BlockId, BlockKind};
 use crate::game::simulation::structure_state::StructureState;
 use crate::game::world::animation::AnimatedBlock;
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::{MaterialWeld, WorldBlocks};
+use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{BlockEntityIndex, PendingTeleportSnap};
 
 use super::scene_mesh::{CUBE_FACES, Face, cells, covered, face_index};
@@ -206,7 +206,7 @@ pub(super) struct ConnectedMaterialTiles(pub FaceTiles);
 pub(super) struct ConnectedMaterialDirty {
     seeds: HashSet<IVec3>,
     exact: HashSet<IVec3>,
-    welds: Arc<HashSet<MaterialWeld>>,
+    groups: Arc<HashMap<BlockId, BlockId>>,
 }
 
 /// 初次生成和重建的材料统一在结构表和实体索引就绪后选片。
@@ -270,22 +270,24 @@ pub(super) fn update_material_tiles(
                 let (world, index) = showcase.goal_scene();
                 (world, index, showcase.material_structures())
             });
-    let welds = world.material_weld_snapshot();
-    if dirty.seeds.is_empty() && dirty.exact.is_empty() && Arc::ptr_eq(welds, &dirty.welds) {
+    let groups = world.material_groups();
+    if dirty.seeds.is_empty() && dirty.exact.is_empty() && Arc::ptr_eq(groups, &dirty.groups) {
         return;
     }
     let Some(assets) = assets.filter(|assets| assets.has_connected_materials()) else {
         dirty.seeds.clear();
         dirty.exact.clear();
-        dirty.welds = welds.clone();
+        dirty.groups = groups.clone();
         return;
     };
     let dirty = &mut *dirty;
     // 即使焊点本身没有移动，合并或拆分也会影响远端相邻的材料。
-    if !Arc::ptr_eq(welds, &dirty.welds) {
-        let changed: HashSet<_> = welds
-            .symmetric_difference(&dirty.welds)
-            .flat_map(|weld| [weld.a, weld.b])
+    if !Arc::ptr_eq(groups, &dirty.groups) {
+        let changed: HashSet<_> = groups
+            .iter()
+            .chain(dirty.groups.iter())
+            .filter(|(id, _)| groups.get(id) != dirty.groups.get(id))
+            .flat_map(|(&id, &rep)| [id, rep])
             .filter_map(|id| index.get_by_id(id))
             .filter_map(|entity| blocks.get(entity).ok())
             .filter_map(|block| structures.id_at(block.pos))
@@ -295,7 +297,7 @@ pub(super) fn update_material_tiles(
                 dirty.exact.extend(positions);
             }
         }
-        dirty.welds = welds.clone();
+        dirty.groups = groups.clone();
     }
     dirty.exact.extend(
         dirty

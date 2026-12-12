@@ -106,7 +106,7 @@ python3 -m unittest discover -s e2e -p 'test_*.py'
 | `conveyor_reverse_bottom_face` | 07 反向传送带：底面搬运 |
 | `conveyor_self_push_loop` | 06 传送带：同结构闭环自推 |
 | `conveyor_top_separation` | 03 传送带：顶面支撑但不连接 |
-| `drill_material_delayed_removal` | 08 钻头：材料延迟移除与平台对照 |
+| `drill_material_delayed_removal` | 08 钻头：回合末切割与平台对照 |
 | `laser_powered_material_cut` | 08 激光：通电后直线切削材料 |
 | `laser_unpowered_material_survives` | 08 激光：无电时材料保留 |
 | `mirror_horizontal_turn_and_block` | 09 水平镜：转弯与直线路径遮挡 |

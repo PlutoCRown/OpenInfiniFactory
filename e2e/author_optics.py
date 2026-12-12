@@ -31,13 +31,13 @@ def laser_power():
 
 
 def drill_cases():
-    """验证钻头延迟销毁材料，并用工厂平台作不可销毁的对照。"""
+    """验证钻头在命中回合结束前销毁材料，并用工厂平台作不可销毁的对照。"""
     blocks = floor() + [block("Drill", 0, 1, 0, "East"), generator(1, 1, 0),
                         block("Drill", 0, 1, 3, "East"), block("Platform", 1, 1, 3)]
-    write_case("drill_material_delayed_removal", "08 钻头：材料延迟移除与平台对照",
-               "左侧生成器在第1回合开始时吐出材料；同回合钻头挂起销毁，第2回合材料消失。右侧平台始终保留。",
+    write_case("drill_material_delayed_removal", "08 钻头：回合末切割与平台对照",
+               "左侧生成器在第1回合开始时吐出材料；钻头在第1回合移动结束后切掉材料，第2回合目标格仍为空。右侧平台始终保留。",
                blocks, [
-                   {"turn": 1, "blocks": [material((1, 1, 0)), expected((1, 1, 3), "Platform")]},
+                   {"turn": 1, "blocks": [expected((1, 1, 0), "Generator", layer="system"), expected((1, 1, 3), "Platform")]},
                    {"turn": 2, "blocks": [expected((1, 1, 0), "Generator", layer="system"), expected((1, 1, 3), "Platform")]},
                ])
 

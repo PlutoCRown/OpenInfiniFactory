@@ -1,5 +1,7 @@
 //! 模拟世界方块网格状态
 
+/// 材料成组、拆分和局部连通查询。
+mod materials;
 mod raycast;
 mod settings;
 
@@ -28,8 +30,8 @@ pub const REACH: f32 = 12.0;
 pub struct WorldBlocks {
     pub(crate) blocks: HashMap<IVec3, BlockData>,
     pub(crate) system_blocks: HashMap<IVec3, BlockData>,
-    /// 快照共享焊缝集合，修改时分离，便于识别纯位移。
-    pub(crate) material_welds: Arc<HashSet<MaterialWeld>>,
+    /// 多格材料成员到组内最小方块 ID 的映射，整组移动时共享。
+    material_groups: Arc<HashMap<BlockId, BlockId>>,
     /// 材料面装饰漆：按 BlockId+法线键控，移动无需改写
     pub(crate) material_paints: HashMap<MaterialFace, PaintMaterialId>,
     /// 印花面附着：父材料面 → 印花材料，不占用网格格子
@@ -95,37 +97,6 @@ impl MaterialFace {
     }
 }
 
-/// 材料焊接：两端按 BlockId 排序存储，移动时无需改写
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub struct MaterialWeld {
-    pub a: BlockId,
-    pub b: BlockId,
-}
-
-impl MaterialWeld {
-    pub fn new(a: BlockId, b: BlockId) -> Self {
-        if a.0 <= b.0 {
-            Self { a, b }
-        } else {
-            Self { a: b, b: a }
-        }
-    }
-
-    pub fn other(self, id: BlockId) -> Option<BlockId> {
-        if self.a == id {
-            Some(self.b)
-        } else if self.b == id {
-            Some(self.a)
-        } else {
-            None
-        }
-    }
-
-    pub fn contains(self, id: BlockId) -> bool {
-        self.a == id || self.b == id
-    }
-}
-
 impl WorldBlocks {
     /// 返回主层实体方块只读映射。
     pub fn blocks(&self) -> &HashMap<IVec3, BlockData> {
@@ -135,16 +106,6 @@ impl WorldBlocks {
     /// 返回系统层方块只读映射。
     pub fn system_blocks(&self) -> &HashMap<IVec3, BlockData> {
         &self.system_blocks
-    }
-
-    /// 返回材料焊接关系集合。
-    pub fn material_welds(&self) -> &HashSet<MaterialWeld> {
-        &self.material_welds
-    }
-
-    /// 共享当前焊缝快照，供渲染增量比较结构变化。
-    pub fn material_weld_snapshot(&self) -> &Arc<HashSet<MaterialWeld>> {
-        &self.material_welds
     }
 
     /// 返回材料表面漆面映射。
@@ -277,6 +238,9 @@ impl WorldBlocks {
             self.blocks.insert(pos, block)
         };
         if let Some(ref prev) = previous {
+            if prev.kind.is_material() && (prev.id != block.id || !kind.is_material()) {
+                self.detach_materials([(pos, prev.id)]);
+            }
             if !prev.kind.is_system_layer() {
                 self.adjust_block_count(prev.kind, -1);
             }
@@ -329,7 +293,7 @@ impl WorldBlocks {
             }
             if !id.is_none() {
                 if block.kind.is_material() {
-                    self.detach_material(id);
+                    self.detach_materials([(*pos, id)]);
                 }
                 self.material_paints.retain(|face, _| face.block != id);
                 self.material_stamps.retain(|face, _| face.block != id);
@@ -438,33 +402,6 @@ impl WorldBlocks {
         }
     }
 
-    /// 移除宿主的所有焊缝，未参与焊接时保留共享快照。
-    pub(crate) fn detach_material(&mut self, id: BlockId) {
-        if self.material_welds.iter().any(|weld| weld.contains(id)) {
-            Arc::make_mut(&mut self.material_welds).retain(|weld| !weld.contains(id));
-            self.invalidate_material_topology();
-        }
-    }
-
-    /// 批量应用材料焊缝差异并统一使材料结构缓存失效
-    pub fn apply_material_weld_changes(
-        &mut self,
-        add: impl IntoIterator<Item = MaterialWeld>,
-        remove: impl IntoIterator<Item = MaterialWeld>,
-    ) {
-        let mut changed = false;
-        for weld in remove {
-            changed |= Arc::make_mut(&mut self.material_welds).remove(&weld);
-        }
-        for weld in add {
-            changed |= Arc::make_mut(&mut self.material_welds).insert(weld);
-        }
-        if changed {
-            self.invalidate_material_topology();
-            self.topology_revision = self.topology_revision.wrapping_add(1);
-        }
-    }
-
     pub fn clear(&mut self) {
         self.invalidate_signal_topology();
         self.invalidate_material_topology();
@@ -490,23 +427,24 @@ impl WorldBlocks {
     pub fn retain(&mut self, mut keep: impl FnMut(&IVec3, &BlockData) -> bool) {
         let before = self.blocks.len();
         let mut removed_signal = false;
-        let mut removed_material = false;
+        let mut removed_material = Vec::new();
         self.blocks.retain(|pos, block| {
             let retained = keep(pos, block);
-            removed_material |= !retained && block.kind.is_material();
+            if !retained && block.kind.is_material() {
+                removed_material.push((*pos, block.id));
+            }
             removed_signal |= !retained && block.kind.signal_behavior(block.facing).is_some();
             retained
         });
         if removed_signal {
             self.invalidate_signal_topology();
         }
-        if removed_material {
+        if !removed_material.is_empty() {
+            self.detach_materials(removed_material);
             self.invalidate_material_topology();
         }
         if self.blocks.len() != before {
             let alive: HashSet<BlockId> = self.blocks.values().map(|block| block.id).collect();
-            Arc::make_mut(&mut self.material_welds)
-                .retain(|weld| alive.contains(&weld.a) && alive.contains(&weld.b));
             self.material_paints
                 .retain(|face, _| alive.contains(&face.block));
             self.wire_face_panels
@@ -705,7 +643,7 @@ impl WorldBlocks {
     }
 }
 
-/// 维护面板、附着关系和焊缝。
+/// 维护面板和附着关系。
 impl WorldBlocks {
     /// 切换电线隔断面板并使接线缓存失效。
     pub fn set_wire_face_panel(&mut self, face: MaterialFace, present: bool) -> bool {
@@ -844,34 +782,6 @@ impl WorldBlocks {
                 self.attach_factory_child(sign.id, host.id, normal);
                 break;
             }
-        }
-    }
-
-    /// 校验两侧连接面并登记材料焊缝。
-    pub fn weld_materials(&mut self, a: IVec3, b: IVec3) -> bool {
-        let material = |pos: &IVec3, normal| {
-            self.blocks.get(pos).filter(|b| {
-                !b.id.is_none()
-                    && b.kind.is_material()
-                    && b.kind.material_face_connectable(b.facing, normal)
-            })
-        };
-        let offset = b - a;
-        let (Some(block_a), Some(block_b)) = (material(&a, offset), material(&b, -offset)) else {
-            return false;
-        };
-        if block_a.id == block_b.id {
-            return false;
-        }
-        let weld = MaterialWeld::new(block_a.id, block_b.id);
-        if !self.material_welds.contains(&weld)
-            && Arc::make_mut(&mut self.material_welds).insert(weld)
-        {
-            self.topology_revision = self.topology_revision.wrapping_add(1);
-            self.invalidate_material_topology();
-            true
-        } else {
-            false
         }
     }
 }

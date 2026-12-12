@@ -1,9 +1,10 @@
-//! 按实际编辑范围记录两层格子、配置、焊缝和线面板。
+//! 按实际编辑范围记录两层格子、配置、材料分组和线面板。
 
-use crate::game::blocks::BlockData;
-use crate::game::world::grid::{BlockSettings, MaterialFace, MaterialWeld, WorldBlocks};
+use crate::game::blocks::{BlockData, BlockId};
+use crate::game::world::grid::{BlockSettings, MaterialFace, WorldBlocks};
 use bevy::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// 面板邻接和宿主附着都只涉及六个相邻格。
 fn neighbors(pos: IVec3) -> impl Iterator<Item = IVec3> {
@@ -24,7 +25,7 @@ struct Cell {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Snapshot {
     cells: Vec<Cell>,
-    welds: HashSet<MaterialWeld>,
+    groups: Option<Arc<HashMap<BlockId, BlockId>>>,
     panels: HashSet<MaterialFace>,
 }
 
@@ -32,7 +33,10 @@ impl Snapshot {
     /// 从已经去重的格子直接收集实例 ID，避免遍历整张地图建立反向索引。
     fn capture(world: &WorldBlocks, positions: &[IVec3]) -> Self {
         let mut ids = HashSet::new();
-        let mut snapshot = Self::default();
+        let mut snapshot = Self {
+            groups: Some(world.material_groups().clone()),
+            ..Self::default()
+        };
         snapshot.cells.reserve(positions.len());
         for &pos in positions {
             let block = world.blocks().get(&pos).copied();
@@ -46,12 +50,6 @@ impl Snapshot {
             });
         }
         if !ids.is_empty() {
-            snapshot.welds.extend(
-                world
-                    .material_welds()
-                    .iter()
-                    .filter(|w| ids.contains(&w.a) || ids.contains(&w.b)),
-            );
             snapshot.panels.extend(
                 world
                     .wire_face_panels()
@@ -220,11 +218,10 @@ impl WorldPatch {
                 world.restore_block_settings(cell.pos, cell.settings.clone());
             }
         }
-        // 恢复方块时可能移除了未改变的焊缝与灯面，目标快照须完整回放。
-        world.apply_material_weld_changes(
-            to.welds.iter().copied(),
-            from.welds.difference(&to.welds).copied(),
-        );
+        // 恢复格子可能临时拆开整组，最终以对应历史快照为准。
+        if let Some(groups) = &to.groups {
+            world.restore_material_groups(groups.clone());
+        }
         for &face in from.panels.difference(&to.panels) {
             world.set_wire_face_panel(face, false);
         }

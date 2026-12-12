@@ -2,9 +2,9 @@
 
 pub use oif_sim::world::grid::{
     BlockSettings, ConverterMode, ConverterSettings, EditSelectionMode, GeneratorMode,
-    GeneratorSettings, GoalSettings, MaterialFace, MaterialWeld, REACH, RollerSettings,
-    SignDisplay, SignSettings, StamperSettings, StoredAcceptorStructure, TargetHit,
-    TeleportSettings, grid_to_world, raycast_blocks, raycast_infinite_plane, world_to_grid,
+    GeneratorSettings, GoalSettings, MaterialFace, REACH, RollerSettings, SignDisplay,
+    SignSettings, StamperSettings, StoredAcceptorStructure, TargetHit, TeleportSettings,
+    grid_to_world, raycast_blocks, raycast_infinite_plane, world_to_grid,
 };
 
 use bevy::prelude::*;

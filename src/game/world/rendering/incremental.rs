@@ -15,6 +15,7 @@ use crate::game::world::rendering::connected_texture::queue_material_tiles;
 
 use super::entity_index::BlockEntityIndex;
 use super::scene_render::{SceneRenderMut, SimulationVisuals, VisualFrame};
+use super::spawn::{SpawnBlockOpts, SpawnMode, spawn_block_model};
 
 /// 优先读取实体层，空格再查系统层。
 pub fn block_data_at(world: &WorldBlocks, pos: IVec3) -> Option<BlockData> {
@@ -283,6 +284,53 @@ fn refresh_positions(
     }
 }
 
+/// 在其他实体占用源格前取出被切材料，沿真实运动轨迹播放到本回合末。
+fn animate_cuts(
+    scene: &mut SceneRenderMut,
+    before: &WorldBlocks,
+    output: &TurnOutput,
+    duration: f32,
+) {
+    for (&pos, &data) in &output.cut_materials {
+        let reuse = scene.block_index.get_by_id(data.id);
+        if let Some(entity) = reuse {
+            scene.block_index.remove_entity(entity);
+        }
+        // 钻头自身移动或材料原地生成时，材料在原位等到切割时刻。
+        let animation = output
+            .animations
+            .get(&pos)
+            .filter(|motion| motion.block_id == data.id)
+            .copied()
+            .map(BlockAnimation::from)
+            .unwrap_or(BlockAnimation {
+                block_id: data.id,
+                from_pos: pos,
+                to_pos: pos,
+                from_facing: data.facing,
+                to_facing: data.facing,
+                kind: crate::game::world::animation::BlockAnimationKind::Move,
+                duration: None,
+                progress: None,
+            });
+        spawn_block_model(
+            scene.commands,
+            scene.meshes,
+            scene.render_assets,
+            before,
+            pos,
+            data,
+            SpawnBlockOpts {
+                material: scene.render_assets.block_material(data.kind),
+                animation: Some(animation),
+                pusher_animation: None,
+                timing: AnimationTiming::simulation(duration),
+                mode: SpawnMode::Cut { reuse },
+            },
+        );
+    }
+}
+
 /// 先解绑全部移动实体，再按目标位置复用或重建模型，保证对向移动不互相覆盖。
 fn apply_structure_animations(
     scene: &mut SceneRenderMut,
@@ -304,6 +352,13 @@ fn apply_structure_animations(
     // 先收集本回合所有可动画移动，避免 HashMap 迭代顺序导致「后到的目标格把先走的实体误删」
     let mut planned = Vec::with_capacity(output.animations.len());
     for (&pos, motion) in &output.animations {
+        if output
+            .cut_materials
+            .get(&pos)
+            .is_some_and(|cut| cut.id == motion.block_id)
+        {
+            continue;
+        }
         let data = world.blocks().get(&pos).copied().or_else(|| {
             let &(to, id) = teleported_from
                 .get(&pos)
@@ -468,6 +523,7 @@ pub fn apply_turn_output(
             pushers: &output.pusher_animations,
         }),
     };
+    animate_cuts(scene, before, output, animation_duration);
     apply_structure_animations(scene, frame, output, &attachments, &mut refresh);
     stats.render_anim_ms = lap_ms();
 

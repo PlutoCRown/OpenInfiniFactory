@@ -3,7 +3,7 @@ use web_time::Instant;
 
 use glam::IVec3;
 
-use crate::blocks::BlockId;
+use crate::blocks::{BlockData, BlockId};
 use crate::session::SimulationDebugLog;
 use crate::world::grid::WorldBlocks;
 use bevy_ecs::prelude::Resource;
@@ -12,7 +12,7 @@ use super::behaviors::{BreakDebris, LaserBeam, apply_pending_labels, finish_turn
 use super::markers::refresh_static_generated_markers;
 use super::motion::{BlockMotion, PusherMotion};
 use super::movement::{MovementDevices, PusherState, mark_structure_movement_phase};
-use super::pending::{PendingDestroyReason, PendingTurnEffects};
+use super::pending::PendingTurnEffects;
 use super::signals::SignalNetworkCache;
 use super::stats::SimulationStepStats;
 use super::structure_state::StructureState;
@@ -46,7 +46,9 @@ pub struct TurnOutput {
     pub teleport_flashes: Vec<(IVec3, IVec3, BlockId)>,
     /// 激光打镜等非破坏火花
     pub behavior_sparks: Vec<IVec3>,
-    /// 钻头/激光毁掉的材料碎片
+    /// 移动后切掉的材料保留落点和身份，供本回合播放最后一段运动。
+    pub cut_materials: HashMap<IVec3, BlockData>,
+    /// 碰撞破碎和切割产生的碎片
     pub break_debris: Vec<BreakDebris>,
     pub laser_beams: Vec<LaserBeam>,
     /// 上一回合挂起、本回合开头落地的验收销毁：带材料种类，表现层采样贴图
@@ -55,6 +57,15 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
+    /// 切割随本回合运动结束，运动前的脆性碰撞仍立即破碎。
+    pub fn break_delay(&self, pos: IVec3, duration: f32) -> f32 {
+        if self.cut_materials.contains_key(&pos) {
+            duration
+        } else {
+            0.0
+        }
+    }
+
     /// 把语义阶段统一换算成表现延迟，避免粒子与声音各自猜测播放时机。
     pub fn presentation_delay(&self, phase: PresentationPhase, animation_duration: f32) -> f32 {
         match phase {
@@ -193,19 +204,27 @@ fn prepare_turn(
 ) {
     let turn = output.turn;
 
-    // 上一回合挂起的钻头/验收销毁：此时上一回合移动动画已结束，再真正移除
+    // 只有验收延续至下一回合开始，切割已经在命中回合结算。
     let mut structures_dirty = false;
-    for (pos, kind, reason) in pending_effects.take_ready_destroyed(turn) {
+    let destroyed: Vec<_> = pending_effects.take_ready_accepted(turn).collect();
+    let removed: Vec<_> = destroyed
+        .iter()
+        .filter_map(|(pos, _)| {
+            world
+                .blocks
+                .get(pos)
+                .filter(|b| b.kind.is_material())
+                .map(|b| (*pos, b.id))
+        })
+        .collect();
+    world.detach_materials(removed);
+    for (pos, kind) in destroyed {
         if !world.is_material_at(pos) {
             continue;
         }
         world.remove(&pos);
         structures_dirty = true;
-        let debris = match reason {
-            PendingDestroyReason::Drill => &mut output.break_debris,
-            PendingDestroyReason::Accept => &mut output.acceptance_sparks,
-        };
-        debris.push(BreakDebris { pos, kind });
+        output.acceptance_sparks.push(BreakDebris { pos, kind });
     }
     // 上一回合挂起的滚刷漆 / 印花：停稳后再附着
     structures_dirty |= apply_pending_labels(world, pending_effects, turn);
@@ -236,7 +255,7 @@ impl TurnRunner {
         signal_cache.refresh(world);
         let mut powered_components = signal_cache.powered_components(world, &HashSet::new());
         let mut powered_devices = signal_cache.powered_devices(world, &powered_components);
-        let laser_hit_detectors = run_destroyers(world, &powered_devices, None, output);
+        let laser_hit_detectors = run_destroyers(world, &powered_devices, false, output);
         let laser_devices = signal_cache
             .add_laser_power(world, &laser_hit_detectors, &mut powered_components)
             .then(|| {
@@ -437,6 +456,7 @@ fn weld_co_generated_materials(world: &mut WorldBlocks, placed: &[IVec3]) {
     if placed.len() < 2 {
         return;
     }
+    let mut pairs = Vec::new();
     let placed_set: HashSet<IVec3> = placed.iter().copied().collect();
     for &pos in placed {
         let key = world.generator_settings(pos).trigger_key();
@@ -447,10 +467,11 @@ fn weld_co_generated_materials(world: &mut WorldBlocks, placed: &[IVec3]) {
                 continue;
             }
             if world.generator_settings(neighbor).trigger_key() == key {
-                world.weld_materials(pos, neighbor);
+                pairs.push((pos, neighbor));
             }
         }
     }
+    world.weld_pairs(pairs);
 }
 
 /// 从上一阶段时间戳开始计时，并将计时起点推进到当前时刻。

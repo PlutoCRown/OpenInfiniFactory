@@ -137,6 +137,10 @@ pub(crate) type AnimatedBlock = Tween<BlockPath>;
 /// 推杆直接使用模拟输出的端点，伸缩比例在挂载中段或头部时确定。
 pub(crate) type AnimatedPusher = Tween<PusherMotion>;
 
+/// 已从逻辑世界移除的材料，只保留到本次运动播放完毕。
+#[derive(Component)]
+pub(crate) struct CutMaterial;
+
 /// 钻头 Head：模拟激活后绕局部前进轴（Z）持续旋转
 #[derive(Component, Default)]
 pub struct SpinningDrillHead;
@@ -268,12 +272,16 @@ pub(crate) fn animate_transforms(
         Entity,
         &mut Transform,
         AnyOf<(&mut AnimatedBlock, &mut AnimatedPusher)>,
+        Has<CutMaterial>,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut pose, (block, pusher)) in &mut moving {
+    for (entity, mut pose, (block, pusher), cut) in &mut moving {
         if let Some(mut motion) = block {
-            motion.advance(dt, &mut commands, entity);
+            if motion.advance(dt, &mut commands, entity) && cut {
+                commands.entity(entity).despawn();
+                continue;
+            }
             *pose = motion.transform();
         }
         if let Some(mut motion) = pusher {

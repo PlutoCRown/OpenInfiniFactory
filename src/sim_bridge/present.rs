@@ -209,13 +209,17 @@ pub fn present_simulation_turns(
         for &(from, to) in &output.weld_sparks {
             play(Weld, midpoint(from, to), 1.0, after_motion, 1.0);
         }
-        for (sound, debris) in [
-            (DrillBreak, &output.break_debris),
-            (Acceptance, &output.acceptance_sparks),
-        ] {
-            for effect in debris {
-                play(sound, grid_to_world(effect.pos), 1.0, turn_start, 1.0);
-            }
+        for effect in &output.break_debris {
+            play(
+                DrillBreak,
+                grid_to_world(effect.pos),
+                1.0,
+                output.break_delay(effect.pos, duration),
+                1.0,
+            );
+        }
+        for effect in &output.acceptance_sparks {
+            play(Acceptance, grid_to_world(effect.pos), 1.0, turn_start, 1.0);
         }
         for &(from, to, _) in &output.teleport_flashes {
             play(SciFi, midpoint(from, to), 1.0, turn_start, 1.0);

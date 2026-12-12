@@ -147,11 +147,21 @@ fn block_detail(
             "parent_face_normal": cell(att.parent_face_normal),
         })
     });
+    // 调试协议沿用 welds 字段，按当前组归属列出贴面的成员。
     let welds: Vec<_> = world
-        .material_welds()
-        .iter()
-        .filter_map(|weld| weld.other(id))
-        .map(|other| json!({ "other_id": other.0, "other_pos": locate(other) }))
+        .material_groups()
+        .get(&id)
+        .into_iter()
+        .flat_map(|group| {
+            oif_sim::world::direction::FACE_NORMALS
+                .into_iter()
+                .filter_map(move |offset| {
+                    let neighbor = pos + offset;
+                    let other = world.blocks().get(&neighbor)?.id;
+                    (world.material_groups().get(&other) == Some(group))
+                        .then(|| json!({ "other_id": other.0, "other_pos": cell(neighbor) }))
+                })
+        })
         .collect();
     let wire_panels: Vec<_> = world
         .wire_face_panels()

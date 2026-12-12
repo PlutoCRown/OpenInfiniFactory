@@ -10,8 +10,8 @@ use crate::world::grid::{ConverterMode, GeneratorMode, MaterialFace, WorldBlocks
 
 use super::core::TurnOutput;
 use super::mirror;
-use super::pending::{PendingDestroyReason, PendingTurnEffects};
-use super::structure_state::{MaterialGraph, StructureState};
+use super::pending::PendingTurnEffects;
+use super::structure_state::StructureState;
 use crate::world::direction::FACE_NORMALS;
 
 /// 光束的终止原因，表现层据此区分镜面与实体遮挡。
@@ -50,7 +50,7 @@ pub(super) fn finish_turn(
 ) {
     let had_materials = world.material_count > 0;
     if had_materials || !laser_devices.is_empty() {
-        run_destroyers(world, laser_devices, Some(&mut *pending), output);
+        run_destroyers(world, laser_devices, true, output);
     }
     let next = output.turn + 1;
     if !had_materials {
@@ -127,8 +127,8 @@ fn teleport_materials(
         else {
             continue;
         };
-        // 传送只切断焊缝，绑定在方块身份上的印花、漆面随块保留。
-        world.detach_material(block.id);
+        // 传送只将本块从原组分离，绑定在方块身份上的印花、漆面随块保留。
+        world.detach_materials([(from, block.id)]);
         world.relocate_blocks(vec![(from, to, block)]);
         world.mark_teleport_arrival(to, block.id);
         flashes.push((from, to, block.id));
@@ -146,19 +146,18 @@ fn weld_materials(world: &mut WorldBlocks, weld_points: Vec<IVec3>) -> Vec<(IVec
             continue;
         }
 
-        for offset in FACE_NORMALS {
+        for offset in [IVec3::X, IVec3::Y, IVec3::Z] {
             let neighbor = weld_point + offset;
             if world
                 .system_blocks
                 .get(&neighbor)
                 .is_some_and(|b| b.kind.weld_behavior().is_some())
-                && world.weld_materials(weld_point, neighbor)
             {
                 pairs.push((weld_point, neighbor));
             }
         }
     }
-    pairs
+    world.weld_pairs(pairs)
 }
 
 /// 阶段 4 材料打标：滚刷漆 / 印花，只挂起，下一回合开始再落地（等移动动画播完）
@@ -324,24 +323,16 @@ fn accept_materials(
 ) -> HashSet<AcceptorId> {
     let ready_turn = turn + 1;
     let mut accepted = HashSet::new();
-    // 完成转换后直到验收结束，焊缝和成员不变；仅在首个逐格匹配成功的目标上构图。
-    let graph = std::cell::LazyCell::new(|| MaterialGraph::new(world));
     for index in 0..structure_state.acceptor_structures().len() {
         let acceptor = &structure_state.acceptor_structures()[index];
         let acceptor_id = acceptor.id;
-        let Some(welded) = matching_materials(world, &acceptor.positions, |pos| {
-            graph.component(world, pos)
-        }) else {
+        let Some(welded) = matching_materials(world, &acceptor.positions) else {
             continue;
         };
         for pos in welded {
-            mark_material_destroy(
-                world,
-                pending_effects,
-                pos,
-                ready_turn,
-                PendingDestroyReason::Accept,
-            );
+            if let Some(block) = world.blocks.get(&pos).filter(|b| b.kind.is_material()) {
+                pending_effects.mark_accepted(pos, block.kind, ready_turn);
+            }
         }
         structure_state.increment_acceptor_count(index);
         eprintln!("[sim turn={turn}] 验收成功");
@@ -353,11 +344,7 @@ fn accept_materials(
 }
 
 /// 验收只比较焊接结构的宿主格，销毁时仍包含附着的印花。
-fn matching_materials(
-    world: &WorldBlocks,
-    positions: &HashSet<IVec3>,
-    component: impl FnOnce(IVec3) -> HashSet<IVec3>,
-) -> Option<HashSet<IVec3>> {
+fn matching_materials(world: &WorldBlocks, positions: &HashSet<IVec3>) -> Option<HashSet<IVec3>> {
     let mut sample = None;
     for &pos in positions {
         let block = world.blocks.get(&pos)?;
@@ -366,7 +353,7 @@ fn matching_materials(
         }
         sample = Some(pos);
     }
-    let welded = component(sample?);
+    let welded = world.material_component(sample?);
     // 所有验收格已确认是宿主，额外的焊接成员只能是附着物。
     let matches = positions.is_subset(&welded)
         && welded.difference(positions).all(|pos| {
@@ -378,64 +365,54 @@ fn matching_materials(
     matches.then_some(welded)
 }
 
-/// 移动前只探测光路，移动后一次遍历先挂起所有钻头，再按原序结算通电激光。
+/// 移动前只探测光路，移动后合并所有钻头和激光的命中格再一次性切割。
 pub(super) fn run_destroyers(
     world: &mut WorldBlocks,
     powered: &HashSet<IVec3>,
-    mut pending: Option<&mut PendingTurnEffects>,
+    destroy: bool,
     output: &mut TurnOutput,
 ) -> HashSet<IVec3> {
-    let mut lasers = Vec::new();
-    let destroy = pending.is_some();
     if !destroy && powered.is_empty() {
         return HashSet::new();
-    }
-    for (&pos, block) in &world.blocks {
-        let Some(device) = block.kind.material_destroyer(block.facing) else {
-            continue;
-        };
-        let mut drill = |offset: IVec3| {
-            if let Some(queue) = pending.as_deref_mut() {
-                mark_material_destroy(
-                    world,
-                    queue,
-                    pos + offset,
-                    output.turn + 1,
-                    PendingDestroyReason::Drill,
-                );
-            }
-        };
-        match device {
-            MaterialDestroyer::Drill { target } => drill(target),
-            MaterialDestroyer::AdjacentDrillHead => FACE_NORMALS.into_iter().for_each(drill),
-            MaterialDestroyer::Laser { direction, range } if powered.contains(&pos) => {
-                lasers.push((pos, direction, range))
-            }
-            _ => {}
-        }
     }
     let mut trace = LaserTrace {
         output,
         destroy,
         detectors: HashSet::new(),
     };
-    for (pos, direction, range) in lasers {
-        trace.cast(world, pos, direction, range, 0);
+    for (&pos, block) in &world.blocks {
+        let Some(device) = block.kind.material_destroyer(block.facing) else {
+            continue;
+        };
+        let mut drill = |offset: IVec3| {
+            let target = pos + offset;
+            if let Some(&data) = world.blocks.get(&target).filter(|b| b.kind.is_material()) {
+                trace.output.cut_materials.insert(target, data);
+            }
+        };
+        match device {
+            MaterialDestroyer::Drill { target } if destroy => drill(target),
+            MaterialDestroyer::AdjacentDrillHead if destroy => {
+                FACE_NORMALS.into_iter().for_each(drill)
+            }
+            MaterialDestroyer::Laser { direction, range } if powered.contains(&pos) => {
+                trace.cast(world, pos, direction, range, 0);
+            }
+            _ => {}
+        }
+    }
+    if destroy {
+        let cuts = &trace.output.cut_materials;
+        world.detach_materials(cuts.iter().map(|(&pos, block)| (pos, block.id)));
+        for (&pos, block) in cuts {
+            world.remove(&pos);
+            trace.output.break_debris.push(BreakDebris {
+                pos,
+                kind: block.kind,
+            });
+        }
     }
     trace.detectors
-}
-
-/// 挂起销毁：本回合不删格，下一回合开始再落地
-fn mark_material_destroy(
-    world: &WorldBlocks,
-    pending_effects: &mut PendingTurnEffects,
-    pos: IVec3,
-    ready_turn: u64,
-    reason: PendingDestroyReason,
-) {
-    if let Some(block) = world.blocks.get(&pos).filter(|b| b.kind.is_material()) {
-        pending_effects.mark_destroyed(pos, block.kind, ready_turn, reason);
-    }
 }
 
 /// 一次光学阶段共用输出，反射分支按深度优先顺序直接写入本回合事件。
@@ -449,7 +426,7 @@ impl LaserTrace<'_> {
     /// 每次反射重新计算整段射程，先记录反射光束再记录入射光束。
     fn cast(
         &mut self,
-        world: &mut WorldBlocks,
+        world: &WorldBlocks,
         origin: IVec3,
         direction: IVec3,
         range: i32,
@@ -469,11 +446,7 @@ impl LaserTrace<'_> {
             };
             if block.kind.is_material() {
                 if self.destroy {
-                    world.remove(&target);
-                    self.output.break_debris.push(BreakDebris {
-                        pos: target,
-                        kind: block.kind,
-                    });
+                    self.output.cut_materials.insert(target, block);
                 }
                 continue;
             }

@@ -9,25 +9,18 @@ use crate::world::grid::MaterialFace;
 #[derive(bevy_ecs::prelude::Resource, Default, Clone)]
 pub struct PendingTurnEffects {
     pending: HashMap<IVec3, Deferred<BlockData>>,
-    /// 钻头/验收销毁：本回合只标记，下一回合开始再移除
-    pending_destroyed: HashMap<IVec3, Deferred<(BlockKind, PendingDestroyReason)>>,
+    /// 验收销毁：本回合只标记，下一回合开始再移除
+    pending_accepted: HashMap<IVec3, Deferred<BlockKind>>,
     /// 滚刷漆：本回合只标记，下一回合开始再写入
     pending_paints: HashMap<MaterialFace, Deferred<PaintMaterialId>>,
     /// 印花：按印花机格挂起，下一回合开始再生成附着
     pending_stamps: HashMap<IVec3, Deferred<PendingStamp>>,
 }
 
-/// 延后销毁原因（立即销毁如激光/脆弱不走挂起表）
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PendingDestroyReason {
-    Drill,
-    Accept,
-}
-
 impl PendingTurnEffects {
     pub fn clear(&mut self) {
         self.pending.clear();
-        self.pending_destroyed.clear();
+        self.pending_accepted.clear();
         self.pending_paints.clear();
         self.pending_stamps.clear();
     }
@@ -61,15 +54,10 @@ impl PendingTurnEffects {
             .collect();
     }
 
-    pub(crate) fn mark_destroyed(
-        &mut self,
-        pos: IVec3,
-        kind: BlockKind,
-        ready_turn: u64,
-        reason: PendingDestroyReason,
-    ) {
-        self.pending_destroyed.entry(pos).or_insert(Deferred {
-            value: (kind, reason),
+    /// 记录下一回合应移除的已验收材料。
+    pub(crate) fn mark_accepted(&mut self, pos: IVec3, kind: BlockKind, ready_turn: u64) {
+        self.pending_accepted.entry(pos).or_insert(Deferred {
+            value: kind,
             ready_turn,
         });
     }
@@ -105,12 +93,11 @@ impl PendingTurnEffects {
     }
 
     /// 取出本回合应落地的延后销毁（并从挂起表移除）
-    pub(crate) fn take_ready_destroyed(
+    pub(crate) fn take_ready_accepted(
         &mut self,
         turn: u64,
-    ) -> impl Iterator<Item = (IVec3, BlockKind, PendingDestroyReason)> {
-        take_ready(&mut self.pending_destroyed, turn)
-            .map(|(pos, (kind, reason))| (pos, kind, reason))
+    ) -> impl Iterator<Item = (IVec3, BlockKind)> {
+        take_ready(&mut self.pending_accepted, turn)
     }
 
     /// 取出到期的漆面写入事件。

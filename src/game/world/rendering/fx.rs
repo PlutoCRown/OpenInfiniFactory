@@ -189,7 +189,7 @@ fn debris_landing_time(
     None
 }
 
-/// 统一挂载瞬时特效。只有焊接火星等到运动结束，其余特效随回合开始。
+/// 统一挂载瞬时特效。焊接火星和切割碎片跟随回合运动时钟。
 pub(super) fn spawn_turn_effects(
     commands: &mut Commands,
     assets: &WorldRenderAssets,
@@ -202,10 +202,11 @@ pub(super) fn spawn_turn_effects(
     let mut emit = |mesh: &Handle<Mesh>,
                     material: &Handle<StandardMaterial>,
                     (pose, path): (Transform, EffectPath),
-                    lifetime: f32| {
-        let (visibility, start) = match path {
-            EffectPath::Burst { .. } => (Visibility::Hidden, delay),
-            _ => (Visibility::Inherited, 0.0),
+                    lifetime: f32,
+                    start: f32| {
+        let visibility = match path {
+            EffectPath::Burst { .. } => Visibility::Hidden,
+            _ => Visibility::Inherited,
         };
         batch.push((
             super::GameplayScene,
@@ -261,6 +262,7 @@ pub(super) fn spawn_turn_effects(
                 &assets.weld_burst_material,
                 (pose, path),
                 lifetime,
+                delay,
             );
         }
     }
@@ -292,6 +294,7 @@ pub(super) fn spawn_turn_effects(
                 &assets.laser_beam_material,
                 spark(origin + offset, velocity, Vec3::splat(0.33)),
                 0.24,
+                0.0,
             );
         }
     }
@@ -338,6 +341,7 @@ pub(super) fn spawn_turn_effects(
                 &material,
                 (pose, path),
                 lifetime,
+                output.break_delay(item.pos, duration),
             );
         }
     }
@@ -363,6 +367,7 @@ pub(super) fn spawn_turn_effects(
             &assets.laser_beam_material,
             (transform, path),
             duration,
+            0.0,
         );
     }
 

@@ -1,7 +1,7 @@
 //! 框选区域拖拽与预览。
 use super::edit_ops::{EditRules, edit_motion};
 use super::placement::plane_normal;
-use crate::game::blocks::{BlockData, BlockId};
+use crate::game::blocks::BlockData;
 use crate::game::edit_history::{EditKind, EditTx};
 use crate::game::local_player::HoverPlayerMut;
 use crate::game::state::{
@@ -9,12 +9,12 @@ use crate::game::state::{
 };
 use crate::game::systems::gameplay::GameplayPlayGate;
 use crate::game::ui::{AreaKind, features::GameplayToast};
-use crate::game::world::grid::{MaterialWeld, WorldBlocks};
+use crate::game::world::grid::WorldBlocks;
 use crate::game::world::rendering::{EditBounds, EditBoundsOverlay};
 use crate::shared::config::{GameConfig, shift_modifier_pressed};
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 impl EditRules {
     /// 收集可编辑格并检查每个落点，移动时允许覆盖即将腾出的源格。
@@ -147,21 +147,18 @@ fn transfer(
         .iter()
         .flat_map(|&(from, to, _)| std::iter::once(to).chain((!copy).then_some(from)));
     tx.apply(positions, kind, |world, animations| {
-        // 同一张映射既标识移动范围，也在复制时记录焊缝两端的新身份。
-        let mut ids: HashMap<_, _> = selected
+        // 选区平移前保留内部连通分量，落地后用新位置上的身份成组。
+        let materials: HashSet<_> = selected
             .iter()
-            .filter(|(_, _, b)| !b.id.is_none())
-            .map(|(_, _, b)| (b.id, BlockId::NONE))
+            .filter(|(_, _, b)| b.kind.is_material())
+            .map(|(from, _, _)| *from)
             .collect();
-        let welds: Vec<_> = world
-            .material_welds()
-            .iter()
-            .copied()
-            .filter(|w| {
-                let (a, b) = (ids.contains_key(&w.a), ids.contains_key(&w.b));
-                if copy { a && b } else { a != b }
-            })
-            .collect();
+        let mut groups = world.selected_material_groups(&materials);
+        if let Some(&(from, to, _)) = selected.first() {
+            for group in &mut groups {
+                *group = group.iter().map(|&p| p + (to - from)).collect();
+            }
+        }
         let settings = copy.then(|| {
             selected
                 .iter()
@@ -179,21 +176,15 @@ fn transfer(
         if let Some(settings) = settings {
             for (&(_, to, block), setting) in selected.iter().zip(settings) {
                 world.insert(to, BlockData::new(block.kind, block.facing));
-                ids.insert(block.id, world.blocks()[&to].id);
                 if setting.is_some() {
                     world.restore_block_settings(to, setting);
                 }
             }
-            world.apply_material_weld_changes(
-                welds
-                    .into_iter()
-                    .map(|w| MaterialWeld::new(ids[&w.a], ids[&w.b])),
-                [],
-            );
         } else {
-            world.apply_material_weld_changes([], welds);
+            world.detach_materials(selected.iter().map(|(from, _, b)| (*from, b.id)));
             world.relocate_blocks(selected.clone());
         }
+        world.place_material_groups(&groups);
         for &(from, to, block) in &selected {
             animations.insert(to, edit_motion(from, to, block.facing, world.blocks()[&to]));
         }

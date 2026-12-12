@@ -37,6 +37,8 @@ pub enum SpawnMode<'a> {
         reuse: Option<Entity>,
         show_generator_preview: bool,
     },
+    /// 已经切掉的材料只参与动画，不登记到世界占格索引。
+    Cut { reuse: Option<Entity> },
     /// 模拟待落地的半透明生成预览
     PendingGen { ready_turn: u64 },
     /// 离屏图标烘焙
@@ -377,7 +379,10 @@ pub(crate) fn spawn_block_model(
         _ => None,
     };
     // 烘焙按已放置的独立方块处理，只有坐标和相机图层不同。
-    let placed = matches!(mode, SpawnMode::World { .. } | SpawnMode::Icon { .. });
+    let placed = matches!(
+        mode,
+        SpawnMode::World { .. } | SpawnMode::Icon { .. } | SpawnMode::Cut { .. }
+    );
     let connected = assets.connected_texture(data.kind);
     let world_texture = assets.world_texture(data.kind);
     let is_material = data.kind.is_material();
@@ -408,6 +413,16 @@ pub(crate) fn spawn_block_model(
 
     // 复用只排一条根实体更新命令，不重置可见性和子节点。
     let layer = BlockEntityLayer::from_kind(data.kind);
+    if let SpawnMode::Cut { reuse: Some(old) } = &mode
+        && let Some(animated) = animated
+    {
+        commands.entity(*old).try_insert((
+            transform,
+            animated,
+            crate::game::world::animation::CutMaterial,
+        ));
+        return *old;
+    }
     if let SpawnMode::World {
         index,
         reuse: Some(old),
@@ -432,6 +447,17 @@ pub(crate) fn spawn_block_model(
         } => {
             entity.insert(index.bind(pos, data.id, layer, entity.id()));
             show_generator_preview
+        }
+        SpawnMode::Cut { .. } => {
+            entity.insert((
+                super::BlockEntity {
+                    pos,
+                    id: data.id,
+                    layer,
+                },
+                crate::game::world::animation::CutMaterial,
+            ));
+            false
         }
         SpawnMode::PendingGen { ready_turn } => {
             entity.insert(PendingGeneratedPreview {

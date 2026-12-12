@@ -141,7 +141,6 @@ mod connectivity;
 mod deform;
 mod query;
 mod rebuild;
-pub(super) use connectivity::MaterialGraph;
 use connectivity::factory_faces_connect;
 use connectivity::factory_structure;
 pub use connectivity::material_structure;

@@ -1,7 +1,7 @@
 use super::{
     AcceptorStructure, FACE_NORMALS, GravitySupportContact, GridBounds, HashMap, HashSet, IVec3,
-    MaterialGraph, Structure, StructureId, StructureKind, StructureState, WorldBlocks,
-    factory_faces_connect, factory_structure,
+    Structure, StructureId, StructureKind, StructureState, WorldBlocks, factory_faces_connect,
+    factory_structure,
 };
 
 /// 成员身份一致时同时继承旧结构编号和支撑记录。
@@ -104,22 +104,27 @@ impl StructureState {
 
     /// 编辑变更：只拆/重建触及的材料连通，避免整图材料洪水
     fn apply_material_edit(&mut self, world: &WorldBlocks, changed: &HashSet<IVec3>) {
-        // 工厂或场景的独立编辑不必扫描材料和焊缝，删除格仍需核对编辑前的结构。
+        // 工厂或场景的独立编辑不必扫描材料分组，删除格仍需核对编辑前的结构。
         if changed.iter().all(|&pos| {
             !world.is_material_at(pos) && self.kind_at(pos) != Some(StructureKind::Material)
         }) {
             self.material_topology = Some(world.material_topology.clone());
             return;
         }
-        let graph = MaterialGraph::new(world);
         let mut seeds = changed.clone();
-        for pos in changed {
-            if let Some(block) = world
-                .blocks
-                .get(pos)
-                .filter(|b| b.kind.is_material() && !b.id.is_none())
-            {
-                seeds.extend(graph.adjacent(block.id));
+        for &pos in changed {
+            if world.is_material_at(pos) {
+                let group = world.material_group(world.blocks[&pos].id);
+                seeds.extend(
+                    FACE_NORMALS
+                        .map(|offset| pos + offset)
+                        .into_iter()
+                        .filter(|p| {
+                            world.blocks.get(p).is_some_and(|b| {
+                                b.kind.is_material() && world.material_group(b.id) == group
+                            })
+                        }),
+                );
             }
         }
         // 删除的格子仍须参与旧结构的失效计算，但不能作为新结构起点。
@@ -149,7 +154,7 @@ impl StructureState {
             }
         }
 
-        self.append_material_at_starts(world, seeds.into_iter().collect(), history, &graph);
+        self.append_material_at_starts(world, seeds.into_iter().collect(), history);
     }
 
     /// 清除旧材料分量并恢复工厂位置索引。
@@ -191,8 +196,13 @@ impl StructureState {
     /// 索引材料身份的同时收集所有重建起点。
     fn append_material_structures(&mut self, world: &WorldBlocks, history: MaterialHistory) {
         let mut starts = Vec::with_capacity(world.material_count);
-        let graph = MaterialGraph::collect(world, |pos| starts.push(pos));
-        self.append_material_at_starts(world, starts, history, &graph);
+        starts.extend(
+            world
+                .blocks
+                .iter()
+                .filter_map(|(&pos, b)| b.kind.is_material().then_some(pos)),
+        );
+        self.append_material_at_starts(world, starts, history);
     }
 
     /// 全量和局部重建均按同一坐标顺序分配结构身份。
@@ -201,14 +211,23 @@ impl StructureState {
         world: &WorldBlocks,
         mut starts: Vec<IVec3>,
         mut history: MaterialHistory,
-        graph: &MaterialGraph,
     ) {
+        // 组归属已在合并和缺口处分好，重建索引时无需再遍历六面。
+        let mut members = HashMap::<_, HashSet<_>>::new();
+        for &pos in &starts {
+            let block = world.blocks[&pos];
+            if let Some(&rep) = world.material_groups().get(&block.id) {
+                members.entry(rep).or_default().insert(pos);
+            }
+        }
         starts.sort_by_key(|pos| (pos.x, pos.y, pos.z));
         for start in starts {
             if self.structure_by_pos.contains_key(&start) {
                 continue;
             }
-            let positions = graph.component(world, start);
+            let positions = members
+                .remove(&world.material_group(world.blocks[&start].id))
+                .unwrap_or_else(|| HashSet::from([start]));
             let previous = if history.is_empty() {
                 None
             } else {

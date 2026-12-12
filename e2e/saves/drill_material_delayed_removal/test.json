@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "08 钻头：材料延迟移除与平台对照",
-  "description": "左侧生成器在第1回合开始时吐出材料；同回合钻头挂起销毁，第2回合材料消失。右侧平台始终保留。",
+  "name": "08 钻头：回合末切割与平台对照",
+  "description": "左侧生成器在第1回合开始时吐出材料；钻头在第1回合移动结束后切掉材料，第2回合目标格仍为空。右侧平台始终保留。",
   "checkpoints": [
     {
       "turn": 1,
@@ -13,10 +13,8 @@
             0
           ],
           "expect": {
-            "layer": "material",
-            "kind_detail": {
-              "type": "material"
-            }
+            "kind": "Generator",
+            "layer": "system"
           }
         },
         {

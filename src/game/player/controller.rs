@@ -6,7 +6,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused};
 
 use crate::game::scene_blocks::SceneBlockRegistry;
 use crate::game::systems::gameplay::GameplayPlayGate;
-use crate::game::world::animation::{AnimatedBlock, conveyor_distance};
+use crate::game::world::animation::{AnimatedBlock, CutMaterial, conveyor_distance};
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::rendering::BlockEntity;
 
@@ -127,7 +127,10 @@ pub(crate) fn follow_new_block_motion(
     world: Res<WorldBlocks>,
     registry: Res<SceneBlockRegistry>,
     mut player: Query<(&FlyCamera, &mut Transform)>,
-    animated_blocks: Query<(&Transform, &BlockEntity, &AnimatedBlock), Without<FlyCamera>>,
+    animated_blocks: Query<
+        (&Transform, &BlockEntity, &AnimatedBlock),
+        (Without<FlyCamera>, Without<CutMaterial>),
+    >,
 ) {
     if !gate.allows_active_play() || !gate.simulation.is_active() {
         return;
@@ -164,7 +167,10 @@ pub(crate) fn camera_move(
     world: Res<WorldBlocks>,
     scene_registry: Res<SceneBlockRegistry>,
     mut query: Query<(&mut FlyCamera, &mut Transform)>,
-    animated_blocks: Query<(&Transform, &BlockEntity, &AnimatedBlock), Without<FlyCamera>>,
+    animated_blocks: Query<
+        (&Transform, &BlockEntity, &AnimatedBlock),
+        (Without<FlyCamera>, Without<CutMaterial>),
+    >,
 ) {
     if !gate.allows_active_play() {
         return;
