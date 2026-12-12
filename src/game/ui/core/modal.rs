@@ -14,6 +14,7 @@ use crate::game::ui::components::{
 };
 use bevy::platform::cell::SyncCell;
 use bevy::text::EditableText;
+use bevy::ui_widgets::ScrollArea;
 
 /// 按钮携带弹窗实体及其代际，旧实例的点击不能提交新弹窗。
 #[derive(Component, Clone, Copy)]
@@ -25,7 +26,7 @@ pub(crate) struct DialogState(Option<Dialog>);
 
 /// 确认框与命名框各自保留强类型回调签名。
 pub(crate) enum DialogComplete {
-    Confirm(SyncCell<Box<dyn FnOnce(ConfirmResult, &mut World) + Send>>),
+    Confirm(SyncCell<Box<dyn FnOnce(ConfirmResult, bool, &mut World) + Send>>),
     Text(SyncCell<Box<dyn FnOnce(ConfirmResult, String, &mut World) + Send>>),
 }
 
@@ -34,6 +35,7 @@ struct Dialog {
     root: Entity,
     page: UiModal,
     choice: Option<ConfirmResult>,
+    checked: bool,
     complete: DialogComplete,
 }
 
@@ -43,6 +45,19 @@ impl DialogState {
         if let Some(dialog) = &mut self.0 {
             dialog.choice = Some(ConfirmResult::Cancelled);
         }
+    }
+
+    /// 复选项只作用于尚未提交的当前弹窗。
+    pub(super) fn set_checked(&mut self, owner: Entity, checked: bool) -> bool {
+        let Some(dialog) = self
+            .0
+            .as_mut()
+            .filter(|d| d.root == owner && d.choice.is_none())
+        else {
+            return false;
+        };
+        dialog.checked = checked;
+        true
     }
 
     /// 只接受本实例的第一次按钮或键盘操作。
@@ -78,6 +93,7 @@ pub(crate) fn open_dialog(
             root,
             page,
             choice: None,
+            checked: false,
             complete,
         };
         if let Some(old) = world.resource_mut::<DialogState>().0.replace(dialog) {
@@ -117,7 +133,9 @@ pub(crate) fn dispatch_dialog_actions(
         nav.close_modal();
         match dialog.complete {
             DialogComplete::Confirm(cb) => {
-                commands.queue(move |world: &mut World| SyncCell::to_inner(cb)(choice, world));
+                commands.queue(move |world: &mut World| {
+                    SyncCell::to_inner(cb)(choice, dialog.checked, world)
+                });
             }
             DialogComplete::Text(cb) => {
                 let value = inputs
@@ -151,17 +169,14 @@ pub(crate) fn show_message<A: Bundle>(
     entity: Entity,
     modal: ModalDialog,
     message: String,
+    extra: impl FnOnce(&mut ChildSpawnerCommands),
     buttons: impl IntoIterator<Item = (A, String, bool)>,
 ) {
-    let mut node = Node {
+    let message_node = Node {
         max_width: px(520),
         ..default()
     };
-    if modal.align_end {
-        node.min_height = Val::ZERO;
-        node.overflow = Overflow::scroll_y();
-        node.align_self = AlignSelf::Center;
-    }
+    let scrollable = modal.align_end;
     commands
         .entity(entity)
         .despawn_related::<Children>()
@@ -170,11 +185,32 @@ pub(crate) fn show_message<A: Bundle>(
                 panel,
                 34.0,
                 |body| {
-                    body.spawn((
+                    let label = (
                         text(message, 15.0, STATUS_TEXT),
-                        TextLayout::justify(Justify::Center),
-                        node,
-                    ));
+                        TextLayout::justify(Justify::Left),
+                    );
+                    if scrollable {
+                        // 让正文按换行后的实际高度排版，只收缩外层滚动区。
+                        body.spawn((
+                            Node {
+                                flex_direction: FlexDirection::Column,
+                                min_height: Val::ZERO,
+                                overflow: Overflow::scroll_y(),
+                                ..message_node
+                            },
+                            ScrollArea,
+                        ))
+                        .with_child((
+                            label,
+                            Node {
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ));
+                    } else {
+                        body.spawn((label, message_node));
+                    }
+                    extra(body);
                 },
                 buttons,
             );

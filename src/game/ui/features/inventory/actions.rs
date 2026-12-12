@@ -62,10 +62,10 @@ pub(super) fn emit_inventory_actions(
 /// 鼠标、触控和数字键共用的物品栏编辑状态。
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct InventoryEdit<'w> {
+    solution: Res<'w, SolutionState>,
     inventory: ResMut<'w, InventoryItems>,
     carried: ResMut<'w, CarriedItem>,
     placement: ResMut<'w, PlacementState>,
-    solution: ResMut<'w, SolutionState>,
 }
 
 impl InventoryEdit<'_> {
@@ -75,12 +75,11 @@ impl InventoryEdit<'_> {
         self.placement.edit_gesture = None;
     }
 
-    /// 仅在内容确实变化时将方案标脏。
+    /// 仅在内容确实变化时更新快捷栏。
     fn replace_slot(&mut self, index: usize, item: Option<InventoryItem>) -> Option<InventoryItem> {
         let old = self.inventory.hotbar[index];
         if old != item {
             self.inventory.hotbar[index] = item;
-            self.solution.dirty = true;
         }
         old
     }

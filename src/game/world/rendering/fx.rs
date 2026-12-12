@@ -366,23 +366,6 @@ pub(super) fn spawn_turn_effects(
         );
     }
 
-    // 验收口发出向内聚拢的青绿色脉冲。
-    for item in sampled_bursts(&output.acceptance_sparks) {
-        let origin = grid_to_world(item.pos);
-        for i in 0..6 {
-            let angle = std::f32::consts::TAU * i as f32 / 6.0;
-            let radial = Vec3::new(angle.cos(), 0.0, angle.sin());
-            let scale = Vec3::new(0.17, 0.62, 0.17);
-            let position = origin + Vec3::Y * 0.48 + radial * 0.29;
-            emit(
-                &assets.weld_spark,
-                &assets.acceptance_spark_material,
-                spark(position, Vec3::Y * 1.65 - radial * 0.26, scale),
-                0.37,
-            );
-        }
-    }
-
     // 相同组件的特效使用一次批量命令，空回合不排队。
     if !batch.is_empty() {
         commands.spawn_batch(batch);

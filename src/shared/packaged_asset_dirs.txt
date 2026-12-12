@@ -71,6 +71,8 @@ scene_blocks/quartz_pillar
 scene_blocks/quartz_slope
 scene_blocks/short_grass
 scene_blocks/stone
+scene_materials
+scene_materials/quartz
 shaders
 showcases
 showcases/conversion

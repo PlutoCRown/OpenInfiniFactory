@@ -92,7 +92,7 @@ def main():
         texture = generate_surface(name, color)
         encoded = BytesIO()
         texture.save(encoded, format="PNG", optimize=True)
-        replace_glb_texture(SCENE_BLOCKS / "quartz" / "model.glb", encoded.getvalue(),
+        replace_glb_texture(Path(__file__).resolve().parents[1] / "templates" / "cube.glb", encoded.getvalue(),
                             directory / "model.glb", name, metallic=metallic, roughness=roughness)
         render_icon(texture).save(directory / "icon.png")
         (directory / "meta.json").write_text(json.dumps({

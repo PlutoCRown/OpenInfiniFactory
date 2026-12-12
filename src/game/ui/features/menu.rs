@@ -10,15 +10,18 @@ use crate::game::input::GameplayInputState;
 use crate::game::session::{self, SessionBusy, puzzle_save_needs_confirm};
 use crate::game::state::{BuilderMode, GameMode, SolutionState, UiPanelId, WorldEntryMode};
 use crate::game::ui::components::{
-    ButtonKind, ButtonSkin, CONTROL_TEXT, UiGlyph, UiIcon, default_font_size,
+    ButtonKind, ButtonSkin, CONTROL_TEXT, DisabledButton, UiGlyph, UiIcon, default_font_size,
+    disabled_with_reason,
     form::{register_form_actions, show_if},
     full_width_button,
 };
 use crate::game::ui::core::host::{PlayingUiRootEntity, UiRootEntity, sync_view};
 use crate::game::ui::core::{StartMenuPage, UiMountState, UiNavigation};
 use crate::game::ui::screens::{spawn_main_menu, spawn_pause_panel, spawn_save_list};
+use crate::game::ui::types::HoverTooltip;
 use crate::game::ui::{LocalizedText, PanelCloseDeps};
 use crate::shared::i18n::I18n;
+use crate::shared::persistent_storage::WriteStatus;
 use crate::shared::save::{SaveCollection, SaveKind, SaveState};
 use MenuAction::*;
 use bevy::prelude::*;
@@ -187,6 +190,28 @@ pub(crate) fn spawn_pause_menu_buttons(panel: &mut ChildSpawnerCommands) {
     }
 }
 
+/// 入队后等待后台写完，失败时仍允许重试。自由世界保留手动保存视角的功能。
+fn save_disabled_reason(
+    save: &SaveState,
+    solution: &SolutionState,
+    busy: SessionBusy,
+) -> Option<&'static str> {
+    let status = solution.save_checkpoint.status();
+    if busy == SessionBusy::Saving || status == WriteStatus::Pending {
+        Some("status.session_saving")
+    } else if matches!(
+        save.current_kind,
+        Some(SaveKind::Puzzle | SaveKind::Solution)
+    ) && status == WriteStatus::Committed
+        && !solution.dirty
+        && !solution.hotbar_dirty
+    {
+        Some("status.no_save_changes")
+    } else {
+        None
+    }
+}
+
 /// 执行前再次检查当前页面与存档权限，避免消费切换前排队的点击。
 fn dispatch_menu(
     mut actions: MessageReader<MenuAction>,
@@ -246,7 +271,8 @@ fn dispatch_menu(
                 commands.write_message(session::BeginSolutionPlay);
             }
             ToggleMode => save_before_edit_spec(&locale).open(&mut commands, on_save_before_edit),
-            Save if puzzle_save_needs_confirm(&save) => {
+            Save if save_disabled_reason(&save, &solution, *busy).is_some() => continue,
+            Save if puzzle_save_needs_confirm(&save, &solution) => {
                 open_save_puzzle_confirm(&locale, &mut commands, false)
             }
             Save => session::save_current_world(&mut commands),
@@ -259,9 +285,8 @@ fn dispatch_menu(
                     .open(&mut commands, on_return_to_save_list)
             }
             Back => {
-                commands.queue(|world: &mut World| {
-                    session::exit_to_save_list_in_world(world, false, false)
-                });
+                commands
+                    .queue(|world: &mut World| session::exit_to_save_list_in_world(world, None));
             }
         }
         if pause {
@@ -274,17 +299,40 @@ fn dispatch_menu(
 fn sync_pause_buttons(
     save: Res<SaveState>,
     solution: Res<SolutionState>,
-    mut buttons: Query<(Ref<MenuAction>, &Children, &mut Node)>,
+    busy: Res<SessionBusy>,
+    mut buttons: Query<(
+        Entity,
+        Ref<MenuAction>,
+        &Children,
+        &mut Node,
+        Option<&HoverTooltip>,
+    )>,
     labels: Query<&LocalizedText>,
     mut commands: Commands,
 ) {
-    for (button, children, mut node) in &mut buttons {
-        if !(button.is_added() || save.is_changed() || solution.is_changed()) {
+    for (entity, button, children, mut node, tip) in &mut buttons {
+        // 后台写入完成不会修改 ECS 资源，保存按钮在暂停期间单独轮询。
+        if !(*button == Save || button.is_added() || save.is_changed() || solution.is_changed()) {
             continue;
         }
         let label = button.label(&save, &solution);
         show_if(&mut node, label.is_some());
-        if let Some(key) = label {
+        if let Some(mut key) = label {
+            if *button == Save {
+                let reason = save_disabled_reason(&save, &solution, *busy);
+                if let Some(reason) = reason {
+                    if tip.is_none_or(|tip| tip.description_key != reason) {
+                        commands.entity(entity).insert(disabled_with_reason(reason));
+                    }
+                    if reason == "status.session_saving" {
+                        key = reason;
+                    }
+                } else if tip.is_some() {
+                    commands
+                        .entity(entity)
+                        .remove::<(DisabledButton, HoverTooltip)>();
+                }
+            }
             for child in children.iter() {
                 if labels.get(child).is_ok_and(|l| l.key != key) {
                     commands.entity(child).insert(LocalizedText { key });

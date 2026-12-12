@@ -220,8 +220,13 @@ pub struct SolutionState {
     pub puzzle_snapshot: Option<crate::game::world::grid::WorldBlocks>,
     pub puzzle_id: Option<String>,
     pub entry: WorldEntryMode,
-    /// 自上次提交以来尚未排队的编辑。
+    /// 方块、方块配置或通关记录有未提交的编辑。
     pub dirty: bool,
+    /// 快捷栏单独比较，避免调整物品顺序时清除谜题方案。
+    pub saved_hotbar: crate::shared::save::SavedHotbar,
+    pub hotbar_dirty: bool,
+    /// 试玩使用独立的保存进度，返回编辑时恢复原有改动。
+    pub paused_puzzle: Option<PuzzleSaveProgress>,
     /// 最近一次游戏存档在后台队列中的位置。
     pub save_checkpoint: crate::shared::persistent_storage::SaveCheckpoint,
     pub save_list_entry: WorldEntryMode,
@@ -231,9 +236,18 @@ pub struct SolutionState {
     pub solution_hotbar: Option<crate::shared::save::SavedHotbar>,
 }
 
+/// 试玩时暂存编辑中的谜题状态，与新方案的写入分开。
+pub struct PuzzleSaveProgress {
+    pub dirty: bool,
+    pub saved_hotbar: crate::shared::save::SavedHotbar,
+    pub checkpoint: crate::shared::persistent_storage::SaveCheckpoint,
+}
+
 impl SolutionState {
     /// 记录已排队的快照，此后的编辑仍能独立触发保存提醒。
-    pub fn save_queued(&mut self) {
+    pub fn save_queued(&mut self, hotbar: crate::shared::save::SavedHotbar) {
+        self.saved_hotbar = hotbar;
+        self.hotbar_dirty = false;
         self.save_checkpoint = crate::shared::persistent_storage::SaveCheckpoint::current();
         self.dirty = false;
     }
@@ -241,6 +255,7 @@ impl SolutionState {
     /// 按最新快照是否落盘和提交后的编辑判断是否应提醒保存。
     pub fn has_unsaved_changes(&self) -> bool {
         self.dirty
+            || self.hotbar_dirty
             || self.save_checkpoint.status()
                 != crate::shared::persistent_storage::WriteStatus::Committed
     }

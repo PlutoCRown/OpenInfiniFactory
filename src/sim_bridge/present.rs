@@ -18,8 +18,8 @@ use crate::game::world::animation::{
 use crate::game::world::grid::{WorldBlocks, grid_to_world};
 use crate::game::world::rendering::{BlockEntityIndex, SceneRenderMut, apply_turn_output};
 use crate::game::world::rendering::{
-    PendingGeneratedPreview, PortalFlashQueue, SceneChunkMeshes, WorldRenderAssets,
-    spawn_pending_generated_block,
+    PendingGeneratedPreview, PendingTeleportSnap, PortalFlashQueue, SceneChunkMeshes,
+    WorldRenderAssets, spawn_pending_generated_block,
 };
 use crate::sim_bridge::TurnOutput;
 use oif_sim::simulation::core::TurnRunner;
@@ -44,7 +44,8 @@ pub struct TurnCommitted {
 
 /// 回合表现所需的场景依赖集合
 #[derive(SystemParam)]
-pub struct SimulationPresentationDeps<'w> {
+pub struct SimulationPresentationDeps<'w, 's> {
+    pending_teleports: Query<'w, 's, (Entity, &'static PendingTeleportSnap)>,
     pub(crate) world: Res<'w, WorldBlocks>,
     pub(crate) presentation: ResMut<'w, SimulationPresentationState>,
     pub(crate) block_index: ResMut<'w, BlockEntityIndex>,
@@ -156,6 +157,17 @@ pub fn present_simulation_turns(
         if !simulation.epoch().matches(&committed.epoch) || simulation.turn != committed.output.turn
         {
             continue;
+        }
+        // 帧间隔波动、加速或连续单步可能让新回合早于旧传送结束。
+        // 先按回合前的世界完成出口绑定，避免旧瞬移覆盖新位移并移除新动画。
+        for (entity, snap) in &deps.pending_teleports {
+            snap.path.apply(
+                &mut commands,
+                &mut deps.block_index,
+                &committed.before,
+                entity,
+                &mut deps.portal_flash_queue,
+            );
         }
         let output = &committed.output;
         let mut scene = SceneRenderMut {

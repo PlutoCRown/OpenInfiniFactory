@@ -120,6 +120,12 @@ impl Glb {
     }
 }
 
+/// 共享材质的场景模型只需要网格，不创建独立材质和贴图句柄。
+pub(crate) fn load_scene_geometry(path: &Path) -> Result<Mesh, String> {
+    let glb = Glb::read(path)?;
+    glb.mesh(path, &glb.first(path)?, false)
+}
+
 /// 同步加载 `model.glb` 并注册到 Assets
 pub fn load_scene_glb(
     path: &Path,

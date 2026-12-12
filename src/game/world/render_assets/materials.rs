@@ -121,6 +121,8 @@ pub(super) struct Pack<'a> {
     pub texture: Option<&'a Path>,
     pub normal: Option<&'a Path>,
     pub world: Option<&'a WorldTextureConfig>,
+    pub projection: Option<scene_blocks::WorldProjection>,
+    pub shared: Option<&'a scene_blocks::SceneMaterial>,
     pub connected: Option<&'a ConnectedTexturePack>,
     pub shadowless: bool,
 }
@@ -195,7 +197,51 @@ impl Pack<'_> {
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
+        surfaces: &mut HashMap<std::path::PathBuf, (MaterialHandle, MaterialHandle)>,
     ) -> BlockVisual {
+        if let Some(shared) = self.shared {
+            // 缓存只活在本次加载中，切换关卡后同名材质可安全重新解析。
+            let (base, preview) = surfaces.entry(shared.texture.clone()).or_insert_with(|| {
+                let texture = scene_blocks::load_block_texture_png(&shared.texture, images);
+                if texture.is_none() {
+                    error!("cannot load shared texture {}", shared.texture.display());
+                }
+                let surface = StandardMaterial {
+                    base_color_texture: texture,
+                    perceptual_roughness: shared.roughness,
+                    reflectance: shared.reflectance,
+                    ..default()
+                };
+                (
+                    materials.add(surface.clone()),
+                    materials.add(translucent_preview(surface)),
+                )
+            });
+            let mesh = self
+                .model
+                .and_then(|path| {
+                    scene_blocks::load_scene_geometry(path)
+                        .inspect_err(|err| error!("scene geometry: {err}"))
+                        .ok()
+                })
+                .map(|mesh| meshes.add(mesh));
+            // 无模型的标准立方体沿用区块剔面和顶点遮蔽，世界投影会覆盖默认 UV。
+            let uvs = mesh.is_none().then(|| {
+                Box::new(std::array::from_fn(|i| {
+                    [[0., 1.], [1., 1.], [1., 0.], [0., 0.]][i % 4]
+                }))
+            });
+            return BlockVisual {
+                scene: Some(base.clone()),
+                base: base.clone(),
+                preview: preview.clone(),
+                mesh,
+                uvs,
+                projection: shared.projection,
+                shadowless: self.shadowless,
+                ..default()
+            };
+        }
         if let Some(path) = self.model {
             if let Some(pack) = self.connected {
                 warn!(
@@ -219,6 +265,7 @@ impl Pack<'_> {
                         base: model.material,
                         preview: materials.add(preview),
                         mesh: Some(model.mesh),
+                        projection: self.projection,
                         // 印花薄板也可能有 24 个顶点，但不能套用整格 AO。
                         uvs: model
                             .face_uvs

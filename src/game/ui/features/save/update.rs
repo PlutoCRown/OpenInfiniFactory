@@ -9,13 +9,13 @@ use bevy::ui_widgets::Button;
 
 use super::types::*;
 use crate::game::state::GameMode;
-use crate::game::ui::components::{ButtonSkin, DisabledButton};
+use crate::game::ui::components::{ButtonSkin, DisabledButton, disabled_with_reason};
 use crate::game::ui::core::{StartMenuPage, UiNavigation};
 use crate::game::ui::screens::{spawn_save_puzzle_row, spawn_save_solution_card};
-use crate::game::ui::types::LocalizedText;
+use crate::game::ui::types::{HoverTooltip, LocalizedText};
 use crate::shared::save::{SaveCollection, SaveKind, SaveState, read_cover_png};
 
-use super::view::{button_meta, save_list_title};
+use super::view::{button_meta, save_list_title, start_disabled_reason};
 
 /// 仅在启动菜单的存档页更新列表。
 pub(super) fn save_list_visible(mode: Res<State<GameMode>>, navigation: Res<UiNavigation>) -> bool {
@@ -242,6 +242,18 @@ pub fn update_save_list_styles(
         .selected(&save_state)
         .map(|entry| entry.kind);
     for (entity, action, mut skin, mut node, disabled) in &mut buttons {
+        // 选中谜题后可能仍未选择方案，即使一直禁用也要刷新原因。
+        if *action == SaveListAction::StartGame {
+            if let Some(reason) = start_disabled_reason(&save_state, kind) {
+                commands.entity(entity).insert(disabled_with_reason(reason));
+            } else if disabled {
+                commands
+                    .entity(entity)
+                    .remove::<(DisabledButton, HoverTooltip)>();
+            }
+            continue;
+        }
+
         // 两列已按当前存档同步，事件执行时仍会复核目标是否存在。
         let access = action.access(&save_state, kind);
         let enabled = access == Some(true);

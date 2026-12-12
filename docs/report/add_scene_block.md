@@ -2,7 +2,7 @@
 
 可为实心立方体启用[连接纹理](../connected-textures.md)，全局与关卡资源包共用同一格式。
 
-场景方块（Scene Block）是无工厂逻辑的装饰/地形块。游戏不写死种类名，只扫描资源包并注册到 catalog。有 `model.glb` 时以外观网格为准；否则用 `texture.png` 贴到标准立方体。
+场景方块（Scene Block）是无工厂逻辑的装饰/地形块。游戏不写死种类名，只扫描资源包并注册到 catalog。有 `model.glb` 时使用模型网格，否则使用标准立方体。表面可以使用共享材质、模型内嵌贴图或本地 PNG。
 
 参考目录：`assets/scene_blocks/<id>/`  
 Schema：`schemas/scene_block.meta.schema.json`
@@ -13,18 +13,36 @@ Schema：`schemas/scene_block.meta.schema.json`
 
 在 `assets/scene_blocks/` 下新建以 **id** 命名的文件夹（id 规则：`^[a-z][a-z0-9_]*$`，与材料等配置块全局勿撞名）。
 
-最少需要：
+按需提供以下文件。
 
 ```
 assets/scene_blocks/<id>/
   meta.json      # 必填
   model.glb      # 优先：网格 + 材质 + 内嵌贴图
-  texture.png    # 无 model.glb 时必填：贴到标准单位立方体
+  texture.png    # 未指定共享材质且无模型时使用的底图
   icon.png       # 必填（用 bake 工具生成，见第 4 步）
   collision.glb  # 可选：非整格碰撞时用
 ```
 
-加载规则：有 `model.glb` 用 GLB；否则有 `texture.png` 则立方体贴图；两者都无则报错。
+### 多个方块共用一种材质
+
+在 `assets/scene_materials/<材质 id>/` 放置 `meta.json` 和 `texture.png`。参考 [石英材质](../../assets/scene_materials/quartz/meta.json)。全局材质优先，关卡可在自己的 `assets/scene_materials/` 添加新材质。
+
+方块的 `meta.json` 只需引用材质 ID。
+
+```json
+{
+  "id": "example_quartz",
+  "material": "quartz"
+}
+```
+
+- 标准立方体可省略模型和本地贴图。异形块提供 `model.glb`，仅使用其形状。碰撞仍由方块单独配置。
+- 在材质清单中设置 `world_projection` 可以让不同形状共用连续的世界纹理。两行分别为 U、V 轴，每项表示沿世界 X、Y、Z 前进一格的纹理增量。省略时使用默认立方体或模型自身的 UV。
+- `roughness` 和 `reflectance` 范围均为 0 到 1，默认均为 0.5。
+- 引用共享材质时，方块本身不能再声明 `world_projection`、`world_texture` 或 `connected_texture`。修改材质后请重新烘焙引用它的方块图标。
+
+未引用共享材质的方块仍按原有规则加载，优先使用模型，其次使用本地底图或世界纹理变体。
 
 启动时会扫描全局 `assets/scene_blocks/`；puzzle 也可自带本地包合并（重复 id 会跳过并警告）。
 

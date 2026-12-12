@@ -1,9 +1,8 @@
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
-use crate::game::session::exit_to_save_list_in_world;
-use crate::game::session::save_current_world_invalidate_in_world;
-use crate::game::ui::core::confirm_dialog::{ConfirmProps, ConfirmResult};
+use crate::game::session::{SolutionPolicy, save_puzzle_in_world};
+use crate::game::ui::core::confirm_dialog::{ConfirmOption, ConfirmProps, ConfirmResult};
 use crate::shared::save::{SaveSlot, SaveState, delete_save, invalidate_solutions_for_puzzle};
 
 use super::prompt::open_save_as_new_puzzle_prompt;
@@ -35,25 +34,36 @@ pub fn open_delete_confirm(locale: &I18n, commands: &mut Commands, slot: SaveSlo
     });
 }
 
-/// 保存谜题将影响已有解法，局内保存和退出共用同一份提示。
-fn save_puzzle_confirmation(locale: &I18n) -> ConfirmProps {
+/// 直接保存和保存退出共用清除警告，选择保留时明确提示兼容风险。
+pub fn open_save_puzzle_confirm(locale: &I18n, commands: &mut Commands, return_to_list: bool) {
+    let keep = ConfirmOption {
+        label: locale.t("confirm.keep_solutions").to_owned(),
+        message: locale.t("confirm.save_puzzle_keep_solutions").to_owned(),
+        confirm: locale.t("button.save_anyway").to_owned(),
+    };
     ConfirmProps::new(
         locale,
         "confirm.save_puzzle_invalidate_solutions",
-        "button.save_anyway",
+        "button.save_clear_solutions",
         Some("button.save_as"),
     )
-}
-
-/// 保存谜题时明确区分直接保存和保存后返回列表两种结果。
-pub fn open_save_puzzle_confirm(locale: &I18n, commands: &mut Commands, return_to_list: bool) {
-    save_puzzle_confirmation(locale).open(commands, move |result, world| match result {
-        ConfirmResult::Confirmed if return_to_list => exit_to_save_list_in_world(world, true, true),
-        ConfirmResult::Confirmed => save_current_world_invalidate_in_world(world),
-        ConfirmResult::Extra => {
-            let locale = world.resource::<I18n>().clone();
-            open_save_as_new_puzzle_prompt(&locale, &mut world.commands(), return_to_list)
-        }
-        ConfirmResult::Cancelled => {}
-    });
+    .open_with_option(
+        commands,
+        Some(keep),
+        move |result, checked, world| match result {
+            ConfirmResult::Confirmed => {
+                let policy = if checked {
+                    SolutionPolicy::Keep
+                } else {
+                    SolutionPolicy::Clear
+                };
+                save_puzzle_in_world(world, policy, return_to_list);
+            }
+            ConfirmResult::Extra => {
+                let locale = world.resource::<I18n>().clone();
+                open_save_as_new_puzzle_prompt(&locale, &mut world.commands(), return_to_list)
+            }
+            ConfirmResult::Cancelled => {}
+        },
+    );
 }

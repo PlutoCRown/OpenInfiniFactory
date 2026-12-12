@@ -102,26 +102,38 @@ session_requests! {
     CreateNewSolution => create_new_solution_in_world(puzzle: String);
 }
 
-/// 当前世界的保存请求，记录是否经用户确认使旧方案失效。
+/// 普通保存不能跳过谜题变更确认，只有用户明确选择才能清除方案。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SolutionPolicy {
+    RequireConfirmation,
+    Keep,
+    Clear,
+}
+
+/// 当前世界的保存请求携带本次确认结果。
 #[derive(Message)]
-struct SaveCurrentWorld(bool);
+struct SaveCurrentWorld(SolutionPolicy);
 
 /// 退出世界时保留保存和导航意图。
 #[derive(Message, Clone, Copy)]
 struct ExitToMenu {
     open_save_list: bool,
     save_first: bool,
-    invalidate_solutions: bool,
+    policy: SolutionPolicy,
 }
 
 /// 将普通保存请求交给会话系统。
 pub fn save_current_world(commands: &mut Commands) {
-    commands.write_message(SaveCurrentWorld(false));
+    commands.write_message(SaveCurrentWorld(SolutionPolicy::RequireConfirmation));
 }
 
-/// 确认使关联方案失效后保存谜题。
-pub fn save_current_world_invalidate_in_world(world: &mut World) {
-    world.write_message(SaveCurrentWorld(true));
+/// 保存谜题时将明确选择的方案处理方式传给当前保存或保存退出流程。
+pub fn save_puzzle_in_world(world: &mut World, policy: SolutionPolicy, return_to_list: bool) {
+    if return_to_list {
+        exit_to_save_list_in_world(world, Some(policy));
+    } else {
+        world.write_message(SaveCurrentWorld(policy));
+    }
 }
 
 /// 请求读档，由会话阶段负责显示遮罩和安装资源。
@@ -134,16 +146,16 @@ pub fn exit_to_main_menu(commands: &mut Commands, save_first: bool) {
     commands.write_message(ExitToMenu {
         open_save_list: false,
         save_first,
-        invalidate_solutions: false,
+        policy: SolutionPolicy::RequireConfirmation,
     });
 }
 
 /// 暂停菜单确认退出后，待存档流程结束再返回当前存档所属列表。
-pub fn exit_to_save_list_in_world(world: &mut World, save_first: bool, invalidate_solutions: bool) {
+pub fn exit_to_save_list_in_world(world: &mut World, save: Option<SolutionPolicy>) {
     world.write_message(ExitToMenu {
         open_save_list: true,
-        save_first,
-        invalidate_solutions,
+        save_first: save.is_some(),
+        policy: save.unwrap_or(SolutionPolicy::RequireConfirmation),
     });
 }
 
@@ -176,6 +188,7 @@ impl Plugin for SessionPlugin {
         app.add_systems(
             Update,
             (
+                world_ops::sync_save_changes,
                 process_pending_save,
                 handle_save_as,
                 handle_exit_to_main_menu,

@@ -136,6 +136,7 @@ fn rebuild_one_chunk(
         let bucket = buckets
             .entry((material, assets.scene_casts_shadows(data.kind)))
             .or_default();
+        let first = bucket.positions.len();
         append_scene_block(
             bucket,
             &mut shapes,
@@ -146,6 +147,15 @@ fn rebuild_one_chunk(
             data,
             origin,
         );
+        // 合批顶点已完成朝向变换，补回区块原点后再计算纹理坐标。
+        if let Some(projection) = assets.world_projection(data.kind) {
+            for (uv, vertex) in bucket.uvs[first..]
+                .iter_mut()
+                .zip(&bucket.positions[first..])
+            {
+                *uv = projection.uv(origin + Vec3::from(*vertex));
+            }
+        }
     }
 
     let mut draws = Vec::with_capacity(buckets.len());

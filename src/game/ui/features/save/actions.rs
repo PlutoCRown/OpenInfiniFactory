@@ -54,7 +54,15 @@ pub fn emit_save_list_actions(
         if *action == NewSolution && click.count > 1 {
             return;
         }
-        let start = click.count >= 2 && matches!(action, SelectSolution(_));
+        // 双击方案或自由世界时先选中该行，再沿用“开始游戏”的加载流程。
+        let start = click.count >= 2
+            && match action {
+                SelectSolution(_) => true,
+                SelectPuzzle(id) => save_state
+                    .top_level_worlds()
+                    .any(|entry| entry.slot.puzzle == *id && entry.kind == SaveKind::Free),
+                _ => false,
+            };
         (action.clone(), start.then_some(StartGame))
     };
     if !action.is_enabled(&save_state) {

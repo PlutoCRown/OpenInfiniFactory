@@ -177,8 +177,7 @@ pub fn process_deferred_main_menu_exit(
             return;
         };
         if request.save_first {
-            pending_exit.checkpoint =
-                player.save(&mut session, &playing.world, request.invalidate_solutions);
+            pending_exit.checkpoint = player.save(&mut session, &playing.world, request.policy);
             if pending_exit.checkpoint.is_none() {
                 pending_exit.save_list = None;
                 *busy = SessionBusy::None;

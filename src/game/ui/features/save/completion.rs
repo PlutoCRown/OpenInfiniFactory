@@ -101,6 +101,13 @@ pub(super) fn check_level_completion(
     }
     let Some(root) = root else { return };
     solution.completed_run = Some(simulation.epoch().clone());
+    if !saves
+        .entries
+        .iter()
+        .any(|entry| entry.slot == *slot && entry.completed)
+    {
+        solution.dirty = true;
+    }
     simulation.pause();
     navigation.open_modal(UiModal::LevelComplete);
     commands
@@ -199,6 +206,7 @@ pub(super) fn sync_dialog(
                 align_end: false,
             },
             message,
+            |_| {},
             choices.iter().map(|&(choice, label, disabled)| {
                 (
                     CompletionButton {
@@ -267,7 +275,7 @@ pub(super) fn handle_completion_choice(
                 .ok()
                 .map(|(camera, transform)| capture_player_save(camera, transform));
             if save_solution(layout, &dialog.slot, &inventory.hotbar, player, true) {
-                solution.save_queued();
+                solution.save_queued(inventory.hotbar);
                 dialog.progress = Writing(solution.save_checkpoint, button.choice);
                 saves.refresh();
             } else {

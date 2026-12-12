@@ -70,11 +70,11 @@ pub const DEFAULT_CONFIG: GameConfig = GameConfig {
     master_volume: 1.0,
     music_volume: 0.0,
     sfx_volume: 1.0,
-    render_scale: 1.0,
-    shadow_resolution: ShadowResolution::High,
+    render_scale: 0.75,
+    shadow_resolution: ShadowResolution::Medium,
     shadows_enabled: true,
-    screen_space_reflections: desktop_reflections_supported(),
-    ssao_quality: ConfigSsaoQuality::High,
+    screen_space_reflections: false,
+    ssao_quality: ConfigSsaoQuality::Medium,
     gameplay_render_rate: ConfigGameplayRenderRate::Fps60,
     vsync_enabled: true,
     skybox_enabled: true,
@@ -161,8 +161,8 @@ impl Default for GameConfig {
 #[serde(rename_all = "snake_case")]
 pub enum ShadowResolution {
     Low,
-    Medium,
     #[default]
+    Medium,
     High,
 }
 

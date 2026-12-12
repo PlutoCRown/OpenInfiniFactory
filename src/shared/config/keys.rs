@@ -90,7 +90,7 @@ choices! {
 }
 choices! {
     #[serde(rename_all = "snake_case")]
-    ConfigSsaoQuality, High {
+    ConfigSsaoQuality, Medium {
         Off => "settings.option_off", Low => "settings.ssao.low", Medium => "settings.ssao.medium",
         High => "settings.ssao.high", Ultra => "settings.ssao.ultra",
     }

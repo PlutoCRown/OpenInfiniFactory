@@ -25,7 +25,7 @@ use crate::game::simulation::motion::PusherMotion;
 use crate::game::simulation::structure_state::StructureState;
 use crate::game::world::animation::{AnimatedBlock, AnimationTiming, BlockAnimation, block_pose};
 use crate::game::world::direction::Facing;
-use crate::game::world::grid::{GoalSettings, MaterialFace, WorldBlocks};
+use crate::game::world::grid::{GoalSettings, MaterialFace, WorldBlocks, grid_to_world};
 use crate::game::world::render_assets::{FactoryVisual, WorldRenderAssets};
 use crate::game::world::rendering::BlockEntityIndex;
 
@@ -174,7 +174,12 @@ pub(crate) fn spawn_goal_attachment_previews(
         if matches!(view, AttachmentView::Ghost)
             && let Some(surface) = assets.goal_ghost_material(&material)
         {
-            parent.spawn((Mesh3d(mesh), MeshMaterial3d(surface), MeshTag::new(0), pose));
+            parent.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(surface),
+                MeshTag::new(super::goal_ghost::GOAL_IDLE_TAG),
+                pose,
+            ));
             return;
         }
         let mut child = parent.spawn((Mesh3d(mesh), MeshMaterial3d(material), pose));
@@ -484,7 +489,7 @@ pub(crate) fn spawn_block_model(
         entity.insert((
             Mesh3d(assets.goal_ghost_mesh(goal_kind)),
             MeshMaterial3d(surface),
-            MeshTag::new(0),
+            MeshTag::new(super::goal_ghost::GOAL_IDLE_TAG),
         ));
     } else if !children_only || ghost.is_some() {
         let scene_material = assets.scene_material(data.kind);
@@ -498,6 +503,21 @@ pub(crate) fn spawn_block_model(
             } else {
                 meshes.add(texture.mesh_for(tiles))
             }
+        } else if let Some(projection) = assets.world_projection(data.kind)
+            && let Some(mesh) = meshes.get(&assets.goal_ghost_mesh(data.kind))
+            && let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        {
+            // 预览与图标使用实际格心，排除烘焙时分隔相机的额外平移。
+            let center = grid_to_world(sample_pos);
+            let uvs: Vec<_> = vertices
+                .iter()
+                .map(|&p| projection.uv(center + transform.rotation * Vec3::from(p)))
+                .collect();
+            meshes.add(
+                mesh.clone()
+                    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs),
+            )
         } else if let Some(uvs) = assets.scene_face_uvs(data.kind) {
             meshes.add(scene_block_mesh(pos, world, assets, uvs))
         } else {
@@ -586,11 +606,11 @@ pub(crate) fn spawn_block_model(
                 AttachmentView::Ghost,
             );
         }
-        // 传送门始终折射，生成和验收外壳仅在编辑态折射。安卓保留不透明系统壳。
+        // 生成器和验收器在游玩和模拟时均折射，安卓编辑态仍使用不透明外壳。
         let refracts = match data.kind {
             BlockKind::Teleport => true,
             BlockKind::Generator | BlockKind::Goal => {
-                !cfg!(target_os = "android") && assets.goal_play_visual == Some(false)
+                assets.goal_play_visual == Some(true) || !cfg!(target_os = "android")
             }
             _ => false,
         };
@@ -598,14 +618,23 @@ pub(crate) fn spawn_block_model(
             && refracts
             && let Some(surface) = &assets.block_refraction
         {
-            parent.spawn((
-                Mesh3d(assets.block_mesh(data.kind)),
+            // 折射轮廓与目标材料一致，避免斜面之外的空白区域扭曲背景。
+            let mesh = if goal_settings.is_some() {
+                assets.goal_ghost_mesh(goal_kind)
+            } else {
+                assets.block_mesh(data.kind)
+            };
+            let mut shell = parent.spawn((
+                Mesh3d(mesh),
                 MeshMaterial3d(surface.clone()),
                 super::JoiningBlock {
                     kind: data.kind,
                     preview: false,
                 },
             ));
+            if goal_settings.is_some() {
+                shell.insert(MeshTag::new(super::goal_ghost::GOAL_IDLE_TAG));
+            }
         }
         if show_generator_preview && ghost.is_none() && placed {
             spawn_selected_material_preview(parent, assets, world, pos, data.kind);

@@ -1,3 +1,4 @@
+use super::SolutionPolicy;
 use super::lifecycle::SessionBlockPacks;
 use crate::game::world::animation::BlockAnimation;
 use crate::sim_bridge::{SimulationPresentationState, reset_simulation_presentation};
@@ -198,10 +199,11 @@ impl SessionStateParams<'_> {
     pub(super) fn queue_save(
         &mut self,
         world: &WorldBlocks,
-        invalidate: bool,
+        policy: SolutionPolicy,
         player: Option<PlayerSave>,
     ) -> bool {
-        if !invalidate && puzzle_save_needs_confirm(&self.save_state) {
+        let affects_solutions = puzzle_save_needs_confirm(&self.save_state, &self.solution_state);
+        if affects_solutions && policy == SolutionPolicy::RequireConfirmation {
             return false;
         }
         let save_state = &mut self.save_state;
@@ -220,10 +222,11 @@ impl SessionStateParams<'_> {
         let hotbar = self.inventory.hotbar;
         let saved = match kind {
             SaveKind::Puzzle => {
-                if invalidate {
+                let saved = save_puzzle(world, &slot, &hotbar, player);
+                if saved && affects_solutions && policy == SolutionPolicy::Clear {
                     invalidate_solutions_for_puzzle(&slot.puzzle);
                 }
-                save_puzzle(world, &slot, &hotbar, player)
+                saved
             }
             SaveKind::Free => save_free(world, &slot, &hotbar, player),
             SaveKind::Solution => {
@@ -252,7 +255,7 @@ impl SessionStateParams<'_> {
             );
             save_state.current = Some(slot);
             save_state.current_kind = Some(kind);
-            solution_state.save_queued();
+            solution_state.save_queued(hotbar);
             save_state.refresh();
         }
         saved
@@ -267,9 +270,46 @@ impl SessionStateParams<'_> {
     }
 }
 
-/// 谜题已有方案时要求用户先确认。
-pub fn puzzle_save_needs_confirm(save_state: &SaveState) -> bool {
-    save_state.current_kind == Some(SaveKind::Puzzle)
+/// 快捷栏按实际内容判断；暂停时核对撤销或放回原位后的布局，避免每帧扫描世界。
+pub(super) fn sync_save_changes(
+    inventory: Res<InventoryItems>,
+    nav: Res<UiNavigation>,
+    save: Res<SaveState>,
+    mut solution: ResMut<SolutionState>,
+    world: Res<WorldBlocks>,
+    simulation: Res<SimulationState>,
+    mut was_paused: Local<bool>,
+) {
+    let opened = nav.is_paused() && !*was_paused;
+    *was_paused = nav.is_paused();
+    let changed = inventory.hotbar != solution.saved_hotbar;
+    if solution.hotbar_dirty != changed && save.current.is_some() {
+        solution.hotbar_dirty = changed;
+    }
+    if !nav.is_paused() || !solution.dirty || !(opened || solution.is_changed()) {
+        return;
+    }
+    let Some(slot) = &save.current else { return };
+    let new_completion = slot.kind() == SaveKind::Solution
+        && solution
+            .completed_run
+            .as_ref()
+            .is_some_and(|run| run.matches(simulation.epoch()))
+        && !save
+            .entries
+            .iter()
+            .any(|entry| entry.slot == *slot && entry.completed);
+    if !new_completion
+        && crate::shared::save::saved_layout_matches(slot, simulation.authoring_world(&world))
+    {
+        solution.dirty = false;
+    }
+}
+
+/// 只有谜题布局发生变化时才处理已有方案，场景设置和快捷栏独立保存。
+pub fn puzzle_save_needs_confirm(save_state: &SaveState, solution: &SolutionState) -> bool {
+    solution.dirty
+        && save_state.current_kind == Some(SaveKind::Puzzle)
         && save_state
             .current
             .as_ref()
@@ -295,6 +335,17 @@ pub fn switch_to_edit_mode_and_rebuild(
     }
     *session.builder_mode = BuilderMode::Edit;
     session.inventory.return_to_edit();
+    let solution = &mut session.solution_state;
+    if let Some(progress) = solution.paused_puzzle.take() {
+        solution.dirty = progress.dirty;
+        solution.saved_hotbar = progress.saved_hotbar;
+        solution.save_checkpoint = progress.checkpoint;
+    } else {
+        solution.dirty = false;
+        solution.saved_hotbar = session.inventory.hotbar;
+        solution.save_checkpoint = default();
+    }
+    solution.hotbar_dirty = session.inventory.hotbar != solution.saved_hotbar;
     session.carried.clear();
     session.placement.selected = 0;
     session.save_state.current_kind = Some(SaveKind::Puzzle);
@@ -312,6 +363,7 @@ pub fn reset_current_solution(playing: &mut PlayingWorldParams, session: &mut Se
         return;
     };
     reset_solution_world(&mut playing.world, puzzle_snapshot);
+    session.solution_state.dirty = true;
     refresh_static_generated_markers(&mut playing.world);
     session.simulation.reset();
     playing.reset_and_rebuild();
@@ -403,6 +455,9 @@ impl WorldLoader<'_, '_> {
 
         session.solution_state.entry = entry;
         session.solution_state.dirty = false;
+        session.solution_state.saved_hotbar = session.inventory.hotbar;
+        session.solution_state.hotbar_dirty = false;
+        session.solution_state.paused_puzzle = None;
         session.solution_state.save_checkpoint = Default::default();
         *session.free_inventory_tab = FreeInventoryTab::default();
         session.solution_state.puzzle_id = loaded.puzzle_id;

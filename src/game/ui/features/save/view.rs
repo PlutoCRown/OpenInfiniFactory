@@ -57,9 +57,22 @@ impl SaveListAction {
             NewSolution => (!free).then_some(puzzle),
             Rename(World) | Delete(World) => editable.then_some(puzzle || free),
             Rename(Solution) | Delete(Solution) => (!free).then_some(solution),
-            StartGame => Some(free || (puzzle && solution)),
+            StartGame => Some(start_disabled_reason(state, kind).is_none()),
             Back => Some(true),
         }
+    }
+}
+
+/// 开始游戏的可用状态和提示共用同一套选择规则。
+pub(super) fn start_disabled_reason(
+    state: &SaveState,
+    kind: Option<SaveKind>,
+) -> Option<&'static str> {
+    match kind {
+        Some(SaveKind::Free) => None,
+        Some(SaveKind::Puzzle) if state.selected_solution.is_some() => None,
+        Some(SaveKind::Puzzle) => Some("save.choose_solution_prompt"),
+        _ => Some("save.choose_puzzle_prompt"),
     }
 }
 

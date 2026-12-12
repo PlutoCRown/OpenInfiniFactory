@@ -6,13 +6,14 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 
-// 光带坐标、固定主芯的投影长度，以及这次火星的首尾位置与亮度。
+// 光带坐标、主芯投影长度，以及这次火星的首尾位置与亮度。
 struct ArcVertex {
     @builtin(position) position: vec4<f32>,
     @location(0) point: vec2<f32>,
     @location(1) @interpolate(flat) span: f32,
     @location(2) @interpolate(flat) spark: vec4<f32>,
     @location(3) @interpolate(flat) spark_light: f32,
+    @location(4) @interpolate(flat) phase: vec2<f32>,
 };
 
 // 为每段焊线的每次迸发选择不同的时刻、起点和方向。
@@ -60,14 +61,19 @@ fn vertex(input: Vertex) -> ArcVertex {
         spark = vec4<f32>(tail, head);
         spark_light = (1.0 - smoothstep(0.45, 1.0, age)) * (0.8 + 0.2 * cos(age * 28.0));
     }
-    return ArcVertex(position_world_to_clip(world), point, span, spark, spark_light);
+    // 各段错开相位，以约 13 Hz 和 19 Hz 反向抖动。
+    let phase = globals.time * vec2<f32>(82.0, -119.0) + seed * vec2<f32>(17.0, 31.0);
+    return ArcVertex(position_world_to_clip(world), point, span, spark, spark_light, phase);
 }
 
-// 主芯和暖黄光晕只取决于像素到固定线段的距离，短促火星单独叠加。
+// 白芯和暖黄光晕共用微小偏移，两端收敛到零以保持接头和圆头稳定。
 @fragment
 fn fragment(in: ArcVertex) -> @location(0) vec4<f32> {
     let half_span = 0.5 * in.span;
-    let d = length(vec2<f32>(max(abs(in.point.x) - half_span, 0.0), in.point.y));
+    let inside = half_span - abs(in.point.x);
+    let wave = sin(in.point.x * vec2<f32>(21.0, 45.0) + in.phase);
+    let offset = smoothstep(0.0, 0.09, inside) * dot(wave, vec2<f32>(0.0028, 0.0013));
+    let d = length(vec2<f32>(max(-inside, 0.0), in.point.y - offset));
     let aa = clamp(length(fwidth(in.point)) * 0.5, 0.0005, 0.02);
     let core = 1.0 - smoothstep(0.013 - aa, 0.013 + aa, d);
     let edge = max(d - 0.011, 0.0);

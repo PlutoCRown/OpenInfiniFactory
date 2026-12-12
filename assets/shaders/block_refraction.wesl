@@ -1,5 +1,5 @@
 // 只折射已经画好的背景，外壳、螺旋和交互提示由后续通道绘制。
-import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings as bindings};
+import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings as bindings, mesh_functions::get_tag};
 import bevy_pbr::prepass::utils as prepass;
 
 // 两种尺度的起伏固定在世界坐标上，转动视角时折射纹理不会随屏幕滑动。
@@ -23,7 +23,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let edges = min(in.uv, vec2<f32>(1.0) - in.uv);
         let mask = smoothstep(0.0, 0.075, min(edges.x, edges.y));
         let scale = 0.5 * view.viewport.w * view.clip_from_view[1][1] * in.position.w;
-        let offset = bend * vec2<f32>(1.0, -1.0) * mask * min(scale, size.y * 0.7);
+        // 验收结构被占用时让折射随目标淡出，其他外壳的标记默认为零。
+        let occupied = clamp(f32(get_tag(in.instance_index)) / 1000.0 - 1.0, 0.0, 1.0);
+        let offset = bend * vec2<f32>(1.0, -1.0) * mask * min(scale, size.y * 0.7) * (1.0 - occupied);
         let pixel = clamp(in.position.xy + offset, vec2<f32>(0.5), size - 0.5);
 
         // 反向深度较大的采样点在壳体前方，保留原像素以免前景渗入。

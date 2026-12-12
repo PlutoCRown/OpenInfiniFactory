@@ -68,15 +68,28 @@ pub(crate) fn load_pack_entries<M: DeserializeOwned, C: Default, Id, T>(
 ) -> Result<(C, PackRegistry<Id, T>), String> {
     let mut catalog = C::default();
     let mut registry = PackRegistry::default();
+    visit_packs(puzzle, category, |dir, meta| {
+        if let Some(item) = load(dir, meta, &mut catalog)? {
+            registry.entries.push(item);
+        }
+        Ok(())
+    })?;
+    Ok((catalog, registry))
+}
+
+/// 按全局、关卡的顺序扫描清单，也供没有模拟编号的共享材质使用。
+pub(crate) fn visit_packs<M: DeserializeOwned>(
+    puzzle: Option<&Path>,
+    category: &str,
+    mut visit: impl FnMut(&Path, PackManifest<M>) -> Result<(), String>,
+) -> Result<(), String> {
     let global = PathBuf::from(platform::asset_path());
     for root in std::iter::once(global).chain(puzzle.map(|dir| dir.join("assets"))) {
         for dir in asset_io::list_subdirs(&root.join(category))? {
-            if let Some(item) = load(&dir, read_manifest(&dir)?, &mut catalog)? {
-                registry.entries.push(item);
-            }
+            visit(&dir, read_manifest(&dir)?)?;
         }
     }
-    Ok((catalog, registry))
+    Ok(())
 }
 
 /// 获取包内实际存在的可选资源。

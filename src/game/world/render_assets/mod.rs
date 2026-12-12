@@ -39,6 +39,7 @@ struct BlockVisual {
     mesh: Option<Handle<Mesh>>,
     uvs: Option<Box<[[f32; 2]; 24]>>,
     world: Option<WorldTexture>,
+    projection: Option<crate::game::scene_blocks::WorldProjection>,
     connected: Option<ConnectedTexture>,
     factory: Option<Box<FactoryVisual>>,
     sign: Option<MaterialHandle>,
@@ -91,8 +92,6 @@ pub struct WorldRenderAssets {
     /// 焊接成功时扩散的暖色粒子材质。
     pub(crate) weld_burst_material: MaterialHandle,
     pub(crate) laser_beam_material: MaterialHandle,
-    /// 与破坏碎片区分的验收发光材质。
-    pub(crate) acceptance_spark_material: MaterialHandle,
     /// 阴影代理廉价材质（仅深度）
     pub(crate) shadow_proxy_material: Handle<ShadowProxyMaterial>,
     /// 钻头阴影代理圆锥（8 边，沿局部 +Y；spawn 时转到 -Z）
@@ -126,6 +125,7 @@ impl WorldRenderAssets {
         let kinds = all_blocks();
         let mut visuals = HashMap::with_capacity(kinds.len() + 2);
         let mut has_connected_materials = false;
+        let mut surfaces = HashMap::new();
         for kind in kinds.into_iter().chain([missing_scene, missing_material]) {
             let pack = match kind {
                 BlockKind::Scene(id) => scene_registry.get(id).map(|p| Pack {
@@ -133,6 +133,8 @@ impl WorldRenderAssets {
                     texture: p.texture_path.as_deref(),
                     world: p.world_texture.as_ref(),
                     connected: p.connected_texture.as_ref(),
+                    projection: p.world_projection,
+                    shared: p.material.as_ref(),
                     shadowless: !p.casts_shadow,
                     ..default()
                 }),
@@ -154,7 +156,7 @@ impl WorldRenderAssets {
             let mut visual = if kind == missing_scene || kind == missing_material {
                 fallback.clone()
             } else if let Some(pack) = pack {
-                pack.load(kind, meshes, materials, images)
+                pack.load(kind, meshes, materials, images, &mut surfaces)
             } else {
                 let texture = kind.block_texture().map(|image| images.add(image));
                 let base = materials::block_material(kind, texture);
@@ -293,10 +295,6 @@ impl WorldRenderAssets {
             }),
             weld_burst_material: materials.add(emissive_surface([11.0, 7.0, 0.3], true)),
             laser_beam_material,
-            acceptance_spark_material: materials.add(StandardMaterial {
-                base_color: Color::srgb(0.18, 1.0, 0.73),
-                ..emissive_surface([0.25, 5.8, 2.0], false)
-            }),
             shadow_proxy_material: shadow_proxy_materials.add(ShadowProxyMaterial::default()),
             shadow_proxy_drill_cone: meshes.add(
                 Cone {
@@ -363,6 +361,14 @@ impl WorldRenderAssets {
     /// 读取场景立方体逐面的纹理坐标。
     pub(crate) fn scene_face_uvs(&self, kind: BlockKind) -> Option<&[[f32; 2]; 24]> {
         self.visuals.get(&kind)?.uvs.as_deref()
+    }
+
+    /// 读取场景模型的世界纹理投影。
+    pub(crate) fn world_projection(
+        &self,
+        kind: BlockKind,
+    ) -> Option<crate::game::scene_blocks::WorldProjection> {
+        self.visuals[&kind].projection
     }
 
     /// 取得当前资源包使用的世界纹理周期。

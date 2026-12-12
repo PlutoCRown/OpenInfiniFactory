@@ -1,7 +1,7 @@
 """生成石膏材料贴图，并把贴图打进石膏斜坡 GLB。
 
   gypsum        → assets/material_blocks/gypsum/texture.png（单位立方体贴图）
-  gypsum_slope  → 以 quartz_slope 网格为底，替换内嵌 PNG
+  gypsum_slope  → 以斜坡模板为底，替换内嵌 PNG
 
 用法：
   python3 tools/assets/textures/generate_gypsum_texture.py
@@ -28,7 +28,7 @@ import random
 from PIL import Image
 
 MAT_ROOT = REPO_ROOT / "assets" / "material_blocks"
-SLOPE_SRC = REPO_ROOT / "assets" / "scene_blocks" / "quartz_slope" / "model.glb"
+SLOPE_SRC = _TOOLS / "templates" / "slope.glb"
 
 
 def gypsum_texture(seed: int = 7) -> Image.Image:

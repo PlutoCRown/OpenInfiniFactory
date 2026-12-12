@@ -45,7 +45,7 @@ pub(super) fn apply_pending_teleport_snaps(
     mut pending: Query<(Entity, &mut PendingTeleportSnap)>,
 ) {
     for (entity, mut snap) in &mut pending {
-        if !snap.advance(time.delta_secs(), &mut commands, entity) {
+        if !snap.tick(time.delta_secs()) {
             continue;
         }
         snap.path.apply(
@@ -60,7 +60,7 @@ pub(super) fn apply_pending_teleport_snaps(
 
 impl Teleport {
     /// 到达传送出口时更新实体索引、朝向与两端闪光。
-    fn apply(
+    pub(crate) fn apply(
         &self,
         commands: &mut Commands,
         index: &mut BlockEntityIndex,
@@ -81,7 +81,9 @@ impl Teleport {
             pose.rotation = block_pose(data, to, data.facing, false).rotation;
         }
         if let Ok(mut target) = commands.get_entity(entity) {
-            target.insert((binding, pose)).remove::<AnimatedBlock>();
+            target
+                .insert((binding, pose))
+                .remove::<(AnimatedBlock, PendingTeleportSnap)>();
         }
         flashes.positions.extend([from, to]);
     }
@@ -498,6 +500,28 @@ pub fn apply_turn_output(
     }
     stats.render_fill_ms = lap_ms();
 
+    if !output.acceptance_sparks.is_empty() {
+        // 只有成功移除材料的结构播放扫光，和验收音效同帧开始。
+        let accepted: HashSet<_> = output
+            .acceptance_sparks
+            .iter()
+            .map(|item| item.pos)
+            .collect();
+        for group in after.stored_acceptor_structures() {
+            if let Some(&pos) = group.positions.first()
+                && accepted.contains(&pos)
+                && let Some(entity) = scene.block_index.get_system(pos)
+            {
+                scene
+                    .commands
+                    .entity(entity)
+                    .insert(super::goal_ghost::AcceptanceSweep::new(
+                        &group.positions,
+                        animation_duration,
+                    ));
+            }
+        }
+    }
     spawn_turn_effects(scene.commands, assets, after, output, animation_duration);
     stats.render_fx_ms = lap_ms();
 

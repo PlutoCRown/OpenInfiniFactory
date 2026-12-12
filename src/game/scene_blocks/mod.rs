@@ -9,6 +9,7 @@ pub(crate) mod variant_atlas;
 #[cfg(all(feature = "native-tools", not(target_arch = "wasm32")))]
 pub mod bake_icons;
 
+pub(crate) use glb::load_scene_geometry;
 pub use glb::{
     FactoryGltfPart, SceneGltfHandles, load_collision_triangles, load_factory_glb, load_scene_glb,
 };
@@ -23,6 +24,26 @@ use std::path::{Path, PathBuf};
 
 use crate::game::blocks::{BlockKind, SceneBlockId};
 
+/// 模型贴图的两个世界投影轴，每个分量表示沿对应世界轴一格的纹理增量。
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub(crate) struct WorldProjection(pub [Vec3; 2]);
+
+impl WorldProjection {
+    /// 所有面共用一个投影，石纹在转角、斜面和相邻区块上连续。
+    pub(crate) fn uv(self, point: Vec3) -> [f32; 2] {
+        self.0.map(|axis| axis.dot(point))
+    }
+}
+
+/// 共用一张底图和一组表面参数，模型只提供形状。
+#[derive(Clone, Debug)]
+pub(crate) struct SceneMaterial {
+    pub texture: PathBuf,
+    pub projection: Option<WorldProjection>,
+    pub roughness: f32,
+    pub reflectance: f32,
+}
+
 /// 单个场景方块的表现数据（优先 model.glb，否则 texture.png 贴单位立方体）
 #[derive(Clone, Debug)]
 pub struct SceneBlockPresentation {
@@ -34,6 +55,10 @@ pub struct SceneBlockPresentation {
     pub model_path: Option<PathBuf>,
     /// 无 model 时用 PNG 贴默认立方体
     pub texture_path: Option<PathBuf>,
+    /// 来自场景材质目录的共享表面。
+    pub(crate) material: Option<SceneMaterial>,
+    /// 模型的世界坐标投影，省略时沿用模型自身的 UV。
+    pub(crate) world_projection: Option<WorldProjection>,
     /// 世界纹理的格数及可选表面参数。
     pub(crate) world_texture:
         Option<crate::game::world::rendering::world_texture::WorldTextureConfig>,

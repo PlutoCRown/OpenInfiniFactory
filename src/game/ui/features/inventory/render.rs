@@ -159,8 +159,11 @@ pub(super) fn update_item_tooltip(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut tooltip: Query<(&mut Node, &mut Visibility), (With<ItemTooltip>, Without<Button>)>,
     mut labels: Query<
-        (&mut Text, Has<ItemTooltipName>),
-        Or<(With<ItemTooltipName>, With<ItemTooltipDescription>)>,
+        (&mut Text, &mut Node, Has<ItemTooltipName>),
+        (
+            Without<ItemTooltip>,
+            Or<(With<ItemTooltipName>, With<ItemTooltipDescription>)>,
+        ),
     >,
 ) {
     let Ok((mut node, mut visibility)) = tooltip.single_mut() else {
@@ -216,13 +219,17 @@ pub(super) fn update_item_tooltip(
     };
     visibility.set_if_neq(Visibility::Visible);
     place_overlay(&mut node, position);
-    for (text, name) in &mut labels {
+    for (text, mut line, name) in &mut labels {
         let key = if name {
             tip.name_key
         } else {
             tip.description_key
         };
-        set_label(text, locale.t(key));
+        // 缺少标题或描述时整行退出布局，避免单行提示留下间距。
+        show_if(&mut line, !key.is_empty());
+        if !key.is_empty() {
+            set_label(text, locale.t(key));
+        }
     }
 }
 

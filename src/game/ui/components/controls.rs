@@ -51,6 +51,17 @@ pub struct PreserveButtonTextColor;
 /// 使用内置禁用状态，交互和外观共享同一标记。
 pub use bevy::ui::InteractionDisabled as DisabledButton;
 
+/// 禁用按钮只提示原因，不重复显示按钮标题。
+pub fn disabled_with_reason(reason: &'static str) -> impl Bundle {
+    (
+        DisabledButton,
+        crate::game::ui::types::HoverTooltip {
+            name_key: "",
+            description_key: reason,
+        },
+    )
+}
+
 /// 公共按钮完整提供交互、柔光和阴影，调用方只追加业务标记。
 pub fn styled_button(
     mut style: Node,
@@ -68,7 +79,7 @@ pub fn styled_button(
     )
 }
 
-/// 图标按钮的热区独立于图标尺寸，删除操作使用警示色。
+/// 删除图标只绘制红色图形，保留与其他图标按钮相同的热区。
 pub(crate) fn spawn_icon_button(
     parent: &mut ChildSpawnerCommands,
     action: impl Bundle,
@@ -79,13 +90,19 @@ pub(crate) fn spawn_icon_button(
         flex_shrink: 0.,
         ..centered_node(px(size))
     };
-    let mut button = parent.spawn((styled_button(node, raised_border(), BUTTON_BG), action));
-    if matches!(image, UiIcon::Delete) {
-        button.insert(ButtonSkin {
-            kind: ButtonKind::Destructive,
-            ..default()
-        });
-    }
+    let mut button = if matches!(image, UiIcon::Delete) {
+        parent.spawn((
+            node,
+            HoverButton,
+            ButtonSkin {
+                kind: ButtonKind::Destructive,
+                ..default()
+            },
+            action,
+        ))
+    } else {
+        parent.spawn((styled_button(node, raised_border(), BUTTON_BG), action))
+    };
     button.with_child(button_glyph(image, size));
 }
 
@@ -172,8 +189,7 @@ pub fn update_button_styles(
             Has<Pressed>,
             Has<DisabledButton>,
             &ButtonSkin,
-            &mut FaceColor,
-            &mut BorderColor,
+            Option<(&mut FaceColor, &mut BorderColor)>,
         ),
         With<HoverButton>,
     >,
@@ -185,9 +201,7 @@ pub fn update_button_styles(
     mut joins: Query<&mut Visibility, With<TabJoin>>,
 ) {
     for entity in changed.iter().chain(released.read()).chain(enabled.read()) {
-        let Ok((hovered, pressed, disabled, skin, mut background, mut border)) =
-            buttons.get_mut(entity)
-        else {
+        let Ok((hovered, pressed, disabled, skin, surface)) = buttons.get_mut(entity) else {
             continue;
         };
         let primary = skin.kind == ButtonKind::Positive;
@@ -224,7 +238,12 @@ pub fn update_button_styles(
                 } else {
                     Color::srgb_u8(21, 26, 29)
                 }),
-                Color::WHITE,
+                // 无底板时直接用状态颜色绘制图标。
+                if surface.is_some() {
+                    Color::WHITE
+                } else {
+                    fill
+                },
             )
         } else if pressed || skin.selected {
             (BUTTON_PRESSED_BG, pressed_border(), CONTROL_TEXT)
@@ -233,8 +252,10 @@ pub fn update_button_styles(
         } else {
             (BUTTON_BG, raised_border(), CONTROL_TEXT)
         };
-        background.set_if_neq(FaceColor(fill));
-        border.set_if_neq(edge);
+        if let Some((mut background, mut border)) = surface {
+            background.set_if_neq(FaceColor(fill));
+            border.set_if_neq(edge);
+        }
         for child in children.iter_descendants(entity) {
             if parents
                 .iter_ancestors(child)

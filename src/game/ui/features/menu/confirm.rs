@@ -2,7 +2,7 @@ use crate::shared::i18n::I18n;
 use bevy::prelude::*;
 
 use crate::game::session::{
-    exit_to_save_list_in_world, puzzle_save_needs_confirm, reset_solution_in_world,
+    SolutionPolicy, exit_to_save_list_in_world, puzzle_save_needs_confirm, reset_solution_in_world,
     switch_to_edit_mode_in_world,
 };
 
@@ -58,14 +58,17 @@ pub fn on_reset_solution(result: ConfirmResult, world: &mut World) {
 pub fn on_return_to_save_list(result: ConfirmResult, world: &mut World) {
     match result {
         ConfirmResult::Confirmed => {
-            if puzzle_save_needs_confirm(world.resource::<SaveState>()) {
+            if puzzle_save_needs_confirm(
+                world.resource::<SaveState>(),
+                world.resource::<crate::game::state::SolutionState>(),
+            ) {
                 let locale = world.resource::<I18n>().clone();
                 open_save_puzzle_confirm(&locale, &mut world.commands(), true);
             } else {
-                exit_to_save_list_in_world(world, true, false);
+                exit_to_save_list_in_world(world, Some(SolutionPolicy::RequireConfirmation));
             }
         }
-        ConfirmResult::Extra => exit_to_save_list_in_world(world, false, false),
+        ConfirmResult::Extra => exit_to_save_list_in_world(world, None),
         ConfirmResult::Cancelled => {}
     }
 }

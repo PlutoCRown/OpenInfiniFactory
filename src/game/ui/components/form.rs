@@ -51,7 +51,7 @@ pub fn register_form_actions<A: Component + Message + Copy>(
         move |mut click: On<PointerClick>,
               nav: Res<UiNavigation>,
               mut writer: MessageWriter<A>,
-              actions: Query<&A>| {
+              actions: Query<&A, Without<super::DisabledButton>>| {
             if nav.modal().is_none()
                 && active(&nav)
                 && let Ok(&action) = actions.get(click.entity)

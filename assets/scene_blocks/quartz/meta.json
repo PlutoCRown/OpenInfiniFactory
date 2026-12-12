@@ -2,6 +2,7 @@
   "$schema": "../../../schemas/scene_block.meta.schema.json",
   "id": "quartz",
   "collision": true,
+  "material": "quartz",
   "connectable": [
     true,
     true,

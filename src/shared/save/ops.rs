@@ -272,6 +272,54 @@ pub fn decode_save_slot(slot: &SaveSlot) -> Option<LoadedSave> {
     meta.into_loaded(slot, &bytes)
 }
 
+/// 仅比较当前槽位会保存的方块、朝向、配置与电线面板，忽略运行时 ID 和迭代顺序。
+pub(crate) fn saved_layout_matches(slot: &SaveSlot, world: &WorldBlocks) -> bool {
+    use oif_sim::blocks::{PersistentLayer, save_stores_facing};
+    let kind = slot.kind();
+    let Some(bytes) = persistent_storage::read_save_asset(&slot.storage_path(), BLOCKS_FILE) else {
+        return false;
+    };
+    let mut stored = SaveBlocksData::default();
+    if save_format::parse_blocks(&bytes, kind, Some(&mut stored)).is_err() {
+        return false;
+    }
+    let mut count = 0;
+    for (blocks, saved, system) in [
+        (world.blocks(), stored.world.blocks(), false),
+        (world.system_blocks(), stored.world.system_blocks(), true),
+    ] {
+        for (pos, block) in blocks {
+            let settings = match block.kind.persistent_layer() {
+                Some(PersistentLayer::Puzzle) if kind != SaveKind::Solution => system,
+                Some(PersistentLayer::SolutionFactory) if kind != SaveKind::Puzzle => true,
+                _ => continue,
+            };
+            count += 1;
+            let Some(old) = saved.get(pos) else {
+                return false;
+            };
+            if old.kind != block.kind
+                || (save_stores_facing(block.kind) && old.facing != block.facing)
+                || (settings
+                    && world.block_settings().get(pos) != stored.world.block_settings().get(pos))
+            {
+                return false;
+            }
+        }
+    }
+    count == stored.world.blocks().len() + stored.world.system_blocks().len()
+        && (kind == SaveKind::Puzzle
+            || (stored.panels.len() == world.wire_face_panels().len()
+                && stored.panels.iter().all(|(pos, normal)| {
+                    world.blocks().get(pos).is_some_and(|block| {
+                        world
+                            .wire_face_panels()
+                            .contains(&MaterialFace::new(block.id, *normal))
+                    })
+                })))
+}
+
+/// 判断谜题是否已有方案存档。
 pub fn has_solutions_for_puzzle(puzzle: &str) -> bool {
     !persistent_storage::list_solution_names(puzzle).is_empty()
 }

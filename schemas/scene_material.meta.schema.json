@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openinfinifactory.local/schemas/scene_material.meta.schema.json",
+  "title": "SceneMaterial",
+  "description": "场景方块共用的表面参数，底图为同目录的 texture.png。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "world_projection": {
+      "description": "世界坐标的 U、V 投影轴，省略时沿用模型或默认立方体的 UV。",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "items": { "type": "number" }
+      }
+    },
+    "roughness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+    "reflectance": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+  }
+}

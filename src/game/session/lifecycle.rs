@@ -2,7 +2,7 @@
 use super::{
     BeginSolutionPlay, CreateNewFree, CreateNewPuzzle, CreateNewSolution, ExportAsPuzzle,
     LoadWorld, PlayingWorldParams, ResetSolution, SaveCurrentWorld, SaveWorldAsNewPuzzle,
-    SessionBusy, SessionBusyCover, SessionStateParams, SwitchToEditMode,
+    SessionBusy, SessionBusyCover, SessionStateParams, SolutionPolicy, SwitchToEditMode,
     navigation::{PendingMainMenuExit, PendingSnapshot, take_after_cover},
     world_ops::{WorldLoader, reset_current_solution, switch_to_edit_mode_and_rebuild},
 };
@@ -323,9 +323,9 @@ impl SavePlayer<'_, '_> {
         &mut self,
         session: &mut SessionStateParams,
         world: &WorldBlocks,
-        invalidate: bool,
+        policy: SolutionPolicy,
     ) -> Option<PendingSnapshot> {
-        if !session.queue_save(world, invalidate, self.capture()) {
+        if !session.queue_save(world, policy, self.capture()) {
             return None;
         }
         let snapshot = PendingSnapshot::new(session.solution_state.save_checkpoint);
@@ -342,11 +342,11 @@ impl SavePlayer<'_, '_> {
 /// 显式保存请求需要先绘制遮罩，再等待写入确认。
 #[derive(Resource, Default)]
 pub(super) struct PendingSave {
-    queued: Option<(u8, bool)>,
+    queued: Option<(u8, SolutionPolicy)>,
     checkpoint: Option<PendingSnapshot>,
 }
 
-/// 同帧多个请求复用一次写入，确认失效的请求优先。
+/// 同帧多个请求只执行最后一次选择。
 pub(super) fn process_pending_save(
     mut requests: MessageReader<SaveCurrentWorld>,
     mut pending: ResMut<PendingSave>,
@@ -355,9 +355,9 @@ pub(super) fn process_pending_save(
     mut player: SavePlayer,
     mut session: SessionStateParams,
 ) {
-    if let Some(invalidate) = requests.read().map(|r| r.0).max() {
+    if let Some(policy) = requests.read().map(|r| r.0).last() {
         *busy = SessionBusy::Saving;
-        pending.queued = Some((2, invalidate));
+        pending.queued = Some((2, policy));
     }
     if let Some(checkpoint) = &pending.checkpoint {
         if checkpoint.status() == WriteStatus::Pending {
@@ -366,10 +366,10 @@ pub(super) fn process_pending_save(
         pending.checkpoint = None;
         *busy = SessionBusy::None;
     }
-    let Some(invalidate) = take_after_cover(&mut pending.queued) else {
+    let Some(policy) = take_after_cover(&mut pending.queued) else {
         return;
     };
-    pending.checkpoint = player.save(&mut session, &world, invalidate);
+    pending.checkpoint = player.save(&mut session, &world, policy);
     if pending.checkpoint.is_none() {
         *busy = SessionBusy::None;
     }
@@ -404,7 +404,7 @@ pub(super) fn handle_save_as(
         if destination.is_some() {
             session.save_state.current = Some(slot);
             session.save_state.current_kind = Some(SaveKind::Puzzle);
-            session.solution_state.save_queued();
+            session.solution_state.save_queued(session.inventory.hotbar);
             session.solution_state.puzzle_id = None;
             session.solution_state.puzzle_snapshot = None;
         }
@@ -454,7 +454,17 @@ pub(super) fn handle_begin_solution_play(
             session.solution_state.factory_block_filter.as_ref(),
             session.solution_state.solution_hotbar,
         );
-        session.pending_player.0 = session.solution_state.solution_spawn.clone();
+        let solution = &mut session.solution_state;
+        solution.paused_puzzle = Some(crate::game::state::PuzzleSaveProgress {
+            dirty: solution.dirty,
+            saved_hotbar: solution.saved_hotbar,
+            checkpoint: solution.save_checkpoint,
+        });
+        solution.dirty = false;
+        solution.saved_hotbar = session.inventory.hotbar;
+        solution.hotbar_dirty = false;
+        solution.save_checkpoint = default();
+        session.pending_player.0 = solution.solution_spawn.clone();
         *session.builder_mode = BuilderMode::Play;
         session.carried.clear();
         session.placement.selected = 0;
@@ -509,7 +519,11 @@ pub(super) fn handle_switch_to_edit_mode(
         return;
     }
     if request.save_first {
-        if session.queue_save(&playing.world, false, player.capture()) {
+        if session.queue_save(
+            &playing.world,
+            SolutionPolicy::RequireConfirmation,
+            player.capture(),
+        ) {
             *pending = Some((slot, session.solution_state.save_checkpoint));
             *busy = SessionBusy::Saving;
         }
