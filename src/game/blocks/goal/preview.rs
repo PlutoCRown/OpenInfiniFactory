@@ -17,7 +17,7 @@ use crate::game::world::{
     grid::{GoalSettings, WorldBlocks, grid_to_world},
     rendering::{
         GameplayScene, WorldRenderAssets,
-        spawn::{preview_mesh, spawn_goal_attachment_previews},
+        spawn::{AttachmentView, preview_mesh, spawn_goal_attachment_previews},
     },
 };
 
@@ -330,7 +330,12 @@ fn spawn_model(
     layer: &RenderLayers,
 ) -> Entity {
     use crate::game::blocks::BlockKind;
-    let kind = BlockKind::Material(state.settings.material);
+    let Some(material) = state.settings.material else {
+        return commands
+            .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(root)))
+            .id();
+    };
+    let kind = BlockKind::Material(material);
     let rotation = if kind.is_directional() {
         Quat::from_rotation_y(state.settings.facing.yaw())
     } else {
@@ -349,7 +354,7 @@ fn spawn_model(
                 assets,
                 state.settings.stamps,
                 state.settings.paints,
-                Some(layer),
+                AttachmentView::Panel(layer),
             );
             if !state.blocked.contains(&true) {
                 return;

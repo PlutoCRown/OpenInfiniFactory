@@ -1,3 +1,4 @@
+use bevy::picking::hover::{HoverMap, PreviousHoverMap};
 use bevy::picking::pointer::PointerButton;
 use bevy::picking::prelude::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart};
 use bevy::prelude::*;
@@ -165,6 +166,7 @@ pub(super) fn touch_inventory_drag_started(
     touch: Res<TouchProfile>,
     ui_navigation: Res<UiNavigation>,
     slots: Query<(&InventorySlot, &ComputedNode, &UiGlobalTransform)>,
+    ui_scale: Res<UiScale>,
     inventory: Res<InventoryItems>,
     mut carried: ResMut<CarriedItem>,
     mut touch_inventory: ResMut<TouchInventoryState>,
@@ -172,6 +174,7 @@ pub(super) fn touch_inventory_drag_started(
     if !touch.enabled
         || !ui_navigation.is_inventory_open()
         || ui_navigation.modal().is_some()
+        || touch_inventory.drag.is_some()
         || drag_start.button != PointerButton::Primary
     {
         return;
@@ -186,7 +189,8 @@ pub(super) fn touch_inventory_drag_started(
         return;
     };
     drag_start.propagate(false);
-    let center = ui_logical_bounds(computed, transform).center();
+    // 抓取偏移和指针都用窗口逻辑坐标，避免 UI 缩放让预览偏离手指。
+    let center = ui_logical_bounds(computed, transform).center() * ui_scale.0;
     *touch_inventory = TouchInventoryState {
         pointer: Some(center),
         drag: Some((drag_start.pointer.id, drag_start.pointer.position - center)),
@@ -201,10 +205,10 @@ pub(super) fn touch_inventory_dragged(
     touch: Res<TouchProfile>,
     mut touch_inventory: ResMut<TouchInventoryState>,
 ) {
-    let Some((_, offset)) = touch_inventory.drag else {
+    let Some((id, offset)) = touch_inventory.drag else {
         return;
     };
-    if !touch.enabled || drag.button != PointerButton::Primary {
+    if !touch.enabled || drag.pointer.id != id || drag.button != PointerButton::Primary {
         return;
     }
     drag.propagate(false);
@@ -215,23 +219,28 @@ pub(super) fn touch_inventory_dragged(
 pub(super) fn touch_inventory_drag_ended(
     mut drag_end: On<PointerDragEnd>,
     touch: Res<TouchProfile>,
-    slots: Query<(&InventorySlot, &Node, &ComputedNode, &UiGlobalTransform)>,
+    slots: Query<&InventorySlot>,
+    previous_hover: Res<PreviousHoverMap>,
+    hover: Res<HoverMap>,
     mut edit: InventoryEdit,
     mut touch_inventory: ResMut<TouchInventoryState>,
 ) {
-    if !touch.enabled || touch_inventory.drag.is_none() || drag_end.button != PointerButton::Primary
+    let id = drag_end.pointer.id;
+    if !touch.enabled
+        || touch_inventory.drag.map(|(owner, _)| owner) != Some(id)
+        || drag_end.button != PointerButton::Primary
     {
         return;
     }
     drag_end.propagate(false);
-    let pointer = drag_end.pointer.position;
-    let target = slots.iter().find_map(|(slot, node, computed, transform)| {
-        (slot.area == SlotArea::Hotbar
-            && node.display != Display::None
-            && !computed.is_empty()
-            && ui_logical_bounds(computed, transform).contains(pointer))
-        .then_some(slot.index)
-    });
+    // 与 Bevy 的松手事件一致，优先使用抬手前高亮的格子，快速拖入时再查当前帧。
+    let target = [previous_hover.get(&id), hover.get(&id)]
+        .into_iter()
+        .flatten()
+        .flat_map(|hits| hits.keys())
+        .filter_map(|entity| slots.get(*entity).ok())
+        .find(|slot| slot.area == SlotArea::Hotbar)
+        .map(|slot| slot.index);
     if let (Some(index), Some(item)) = (target, edit.carried.take()) {
         edit.replace_slot(index, Some(item));
     }

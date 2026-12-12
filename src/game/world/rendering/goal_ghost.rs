@@ -1,6 +1,7 @@
 //! 验收器游玩态：半透明目标材料 + 自下而上扫光
 
 use bevy::asset::RenderAssetUsages;
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{
@@ -58,13 +59,63 @@ pub(super) fn sync_goal_play_visual_on_builder_mode(
     }
 }
 
+/// 按连通验收结构同步本体与附件的淡入淡出，实例标记避免同材质的其他结构跟着变淡。
+pub(super) fn sync_goal_occupancy(
+    time: Res<Time>,
+    world: Res<WorldBlocks>,
+    index: Res<BlockEntityIndex>,
+    showcase: Option<Res<crate::game::showcase::StartMenuShowcase>>,
+    children: Query<&Children>,
+    mut ghosts: Query<&mut MeshTag, With<MeshMaterial3d<GoalGhostMaterial>>>,
+) {
+    if ghosts.is_empty() {
+        return;
+    }
+    let (world, index) = showcase
+        .as_deref()
+        .map_or((&*world, &*index), |s| s.goal_scene());
+    for group in world.stored_acceptor_structures() {
+        let occupied = group
+            .positions
+            .iter()
+            .any(|p| world.blocks().contains_key(p));
+        // 实物进入时快速让位，移开后稍慢地恢复。标记用千分数表示占用程度。
+        let step = (time.delta_secs() * if occupied { 10000.0 } else { 4000.0 }).round() as u32;
+        for &pos in &group.positions {
+            let Some(entity) = index.get_system(pos) else {
+                continue;
+            };
+            let Ok(mut tag) = ghosts.get_mut(entity) else {
+                continue;
+            };
+            let value = if occupied {
+                (tag.value + step).min(1000)
+            } else {
+                tag.value.saturating_sub(step)
+            };
+            if tag.value == value {
+                continue;
+            }
+            tag.value = value;
+            if let Ok(attachments) = children.get(entity) {
+                for child in attachments.iter() {
+                    if let Ok(mut attachment) = ghosts.get_mut(child) {
+                        attachment.value = value;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 与 WGSL `GoalGhostUniform` 对齐
 #[derive(Clone, Copy, Debug, ShaderType)]
 pub struct GoalGhostUniform {
     pub base_color: Vec4,
-    pub sweep_color: Vec4,
-    /// x: 扫光速度（圈/秒）
+    /// 扫速（格/秒）、波长（格）、相对半宽和波峰不透明度。
     pub params: Vec4,
+    /// 安卓不透明回退通过像素覆盖率表现透明度。
+    pub dither: u32,
 }
 
 /// 半透明目标材料 + 扫光
@@ -85,11 +136,9 @@ pub(crate) fn goal_ghost_from_standard(
     let c = standard.base_color.to_linear();
     GoalGhostMaterial {
         uniform: GoalGhostUniform {
-            base_color: Vec4::new(c.red, c.green, c.blue, 0.84),
-            // 柔和高光，避免过曝发白
-            sweep_color: Vec4::new(0.22, 0.26, 0.30, 1.0),
-            // x: 世界单位/秒；y: 约 2.2 格一道光；z: 光带半宽（相对周期）
-            params: Vec4::new(0.35, 2.2, 0.07, 0.0),
+            base_color: Vec4::new(c.red, c.green, c.blue, 0.32),
+            params: Vec4::new(0.35, 2.2, 0.23, 0.76),
+            dither: u32::from(cfg!(target_os = "android")),
         },
         base_color_texture: standard
             .base_color_texture

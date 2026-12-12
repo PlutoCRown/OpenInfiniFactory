@@ -301,7 +301,17 @@ pub fn tab_bar() -> impl Bundle {
 /// 页签使用原生按钮交互，底部标记独立于标签布局。
 pub fn tab_button(style: Node) -> impl Bundle {
     (
-        text_button(style),
+        // 标签按悬停底面的可用高度居中，底部留出下划线和切角阴影。
+        styled_button(
+            Node {
+                padding: UiRect::new(px(BUTTON_PAD_X), px(BUTTON_PAD_X), Val::ZERO, px(4)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..style
+            },
+            BorderColor::all(Color::NONE),
+            TAB_PANEL_BG,
+        ),
         ButtonSkin {
             tab: true,
             ..default()

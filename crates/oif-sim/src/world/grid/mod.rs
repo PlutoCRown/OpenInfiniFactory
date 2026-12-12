@@ -954,7 +954,7 @@ impl WorldBlocks {
                 return false;
             }
             let settings = self.goal_settings(pos);
-            if settings.material != material {
+            if settings.material != Some(material) {
                 return false;
             }
             if BlockKind::Material(material).is_directional() && settings.facing != facing {

@@ -1,5 +1,6 @@
 //! 背包目录、快捷栏与物品提示。
 mod actions;
+mod help;
 mod render;
 
 use bevy::picking::pointer::PointerId;
@@ -22,10 +23,6 @@ pub struct InventoryTabButton(pub FreeInventoryTab);
 /// 快捷栏编号独立于物品文本。
 #[derive(Component)]
 pub struct SlotNumber;
-
-/// 背包内最近拿起的物品说明。
-#[derive(Component)]
-pub struct ItemInspection;
 
 /// 触控点选和拖拽都保留预览位置，拖拽额外记录指针与抓取偏移。
 #[derive(Resource, Default)]
@@ -58,6 +55,8 @@ impl Plugin for InventoryPlugin {
         app.add_message::<actions::InventoryAction>()
             .init_resource::<InventoryItems>()
             .init_resource::<TouchInventoryState>()
+            .init_resource::<help::HelpState>()
+            .add_observer(help::toggle_help)
             .add_observer(actions::clear_carried_item_on_close)
             .add_observer(actions::emit_inventory_actions)
             .add_observer(actions::touch_inventory_drag_started)
@@ -84,7 +83,6 @@ impl Plugin for InventoryPlugin {
                     (
                         render::update_inventory_title,
                         render::update_inventory_tabs,
-                        render::inspect_inventory_item,
                     )
                         .run_if(|nav: Res<UiNavigation>| nav.is_inventory_open()),
                 )

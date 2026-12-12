@@ -13,6 +13,9 @@ pub struct VirtualControlTransform {
 /// 遥感布局存档参考短边（逻辑单位；`ref_px / 720 * 100%` → VMin）
 pub const VIRTUAL_LAYOUT_REF_EDGE: f32 = 720.0;
 
+/// 每侧触控边距最多占屏幕宽度的 15%。
+pub const VIRTUAL_CONTROLS_MARGIN_MAX: f32 = 0.15;
+
 impl VirtualControlTransform {
     pub const fn new(offset_x: f32, offset_y: f32, scale: f32) -> Self {
         Self {
@@ -23,9 +26,9 @@ impl VirtualControlTransform {
     }
 }
 
-/// 控件布局、锚点、显示名、短标签和参考尺寸由同一张表生成，配置字段继续使用蛇形命名。
+/// 控件布局、锚点、显示名和参考尺寸由同一张表生成，配置字段继续使用蛇形命名。
 macro_rules! virtual_controls {
-    ($($(#[$attr:meta])* $id:ident @ $anchor:ident ($x:literal, $y:literal, $scale:literal) => $key:literal, $short:literal, $size:literal),* $(,)?) => { paste::paste! {
+    ($($(#[$attr:meta])* $id:ident @ $anchor:ident ($x:literal, $y:literal, $scale:literal) => $key:literal, $size:literal),* $(,)?) => { paste::paste! {
         /// 虚拟控件布局只保存偏移和缩放。
         #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
         pub struct VirtualControlsLayout { $($(#[$attr])* pub [<$id:snake>]: VirtualControlTransform),* }
@@ -63,9 +66,9 @@ macro_rules! virtual_controls {
             pub fn anchor(self) -> VirtualControlAnchor {
                 match self { $(Self::$id => VirtualControlAnchor::$anchor),* }
             }
-            /// 返回按钮上的短标签和参考边长，游玩和布局预览共用。
-            pub fn appearance(self) -> (&'static str, f32) {
-                match self { $(Self::$id => ($short, $size)),* }
+            /// 返回控件参考边长，游玩和布局预览共用。
+            pub fn ref_size(self) -> f32 {
+                match self { $(Self::$id => $size),* }
             }
             /// 返回控件名称的翻译键。
             pub fn label_key(self) -> &'static str {
@@ -75,22 +78,20 @@ macro_rules! virtual_controls {
     }};
 }
 
-// 位置和缩放保留玩家手调布局，模拟开始与暂停共用位置。
+// 位置和缩放保留玩家手调布局，模拟播放与停止共用位置。
 virtual_controls! {
-    Joystick @ BottomLeft (75.1875, 75.1875, 1.8123217) => "virtual.joystick", "", 120.0,
-    Jump @ BottomRight (41.4327, 242.987, 1.4673486) => "action.jump_or_fly_up", "virtual.short.jump", 72.0,
-    Place @ BottomRight (174.2844, 160.9637, 1.4673486) => "action.place", "virtual.short.place", 72.0,
-    Delete @ BottomRight (247.7921, 23.2175, 1.4673486) => "action.delete", "virtual.short.delete", 72.0,
-    Pause @ TopRight (24.0, 24.0, 1.5) => "action.pause", "virtual.short.pause", 56.0,
-    Simulate @ TopRight (110.0, 24.0, 1.5) => "action.simulate", "virtual.short.simulate", 56.0,
-    SimPause @ TopRight (110.0, 24.0, 1.5) => "virtual.sim_pause", "virtual.short.sim_pause", 56.0,
-    SimFast @ TopRight (196.0, 24.0, 1.5) => "action.simulation_fast", "virtual.short.sim_fast", 56.0,
-    SimStep @ TopRight (282.0, 24.0, 1.5) => "action.simulation_step", "virtual.short.sim_step", 56.0,
-    Rotate @ TopRightColumn (24.0, 196.0, 1.5) => "action.rotate_or_rollback", "R", 56.0,
-    Alternate @ TopRightColumn (24.0, 110.0, 1.5) => "action.alternate", "C", 56.0,
-    #[serde(default = "default_virtual_inventory")] Inventory @ TopRightColumn (24.0, 282.0, 1.5) => "action.inventory", "E", 56.0,
-    #[serde(default = "default_virtual_pick")] Pick @ BottomCenter (150.0, 282.0, 1.5) => "action.pick", "virtual.short.pick", 72.0,
-    BlockConfig @ BottomCenter (58.625, 268.75, 1.5) => "virtual.block_config", "virtual.short.config", 56.0,
+    Joystick @ BottomLeft (75.1875, 75.1875, 1.8123217) => "virtual.joystick", 120.0,
+    Jump @ BottomRight (41.4327, 242.987, 1.4673486) => "action.jump_or_fly_up", 72.0,
+    Place @ BottomRight (174.2844, 160.9637, 1.4673486) => "action.place", 72.0,
+    Delete @ BottomRight (247.7921, 23.2175, 1.4673486) => "action.delete", 72.0,
+    Pause @ TopRight (24.0, 24.0, 1.5) => "action.pause", 56.0,
+    Simulate @ TopLeft (24.0, 24.0, 1.5) => "action.simulate", 56.0,
+    SimFast @ TopLeft (110.0, 24.0, 1.5) => "action.simulation_fast", 56.0,
+    SimStep @ TopLeft (196.0, 24.0, 1.5) => "action.simulation_step", 56.0,
+    Rotate @ TopRightColumn (24.0, 196.0, 1.5) => "action.rotate_or_rollback", 56.0,
+    Alternate @ TopRightColumn (24.0, 110.0, 1.5) => "action.alternate", 56.0,
+    #[serde(default = "default_virtual_inventory")] Inventory @ TopRightColumn (24.0, 282.0, 1.5) => "action.inventory", 56.0,
+    BlockConfig @ BottomCenter (58.625, 268.75, 1.5) => "virtual.block_config", 56.0,
 }
 
 /// 仅旧布局缺少的背包按钮使用默认位置。
@@ -98,14 +99,10 @@ fn default_virtual_inventory() -> VirtualControlTransform {
     VirtualControlsLayout::DEFAULT.inventory
 }
 
-/// 仅旧布局缺少的选取按钮使用默认位置。
-fn default_virtual_pick() -> VirtualControlTransform {
-    VirtualControlsLayout::DEFAULT.pick
-}
-
 /// 虚拟控件屏幕锚点（不可在设置中更改）
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VirtualControlAnchor {
+    TopLeft,
     BottomLeft,
     BottomRight,
     TopRight,

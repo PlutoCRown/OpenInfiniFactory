@@ -135,7 +135,40 @@ field!(
     }
 );
 
-impl<T: Field> Field for Option<T> {
+/// 这些可选字段使用独立的存在标记，材料槽沿用原来的字符串布局。
+trait TaggedField: Field {}
+// 传送配对和生成器连接坐标。
+impl TaggedField for IVec3 {}
+// 告示牌文字。
+impl TaggedField for String {}
+// 验收器印花槽。
+impl TaggedField for StampMaterialId {}
+// 验收器漆面槽。
+impl TaggedField for PaintMaterialId {}
+
+/// 空材料写成空标识，旧存档显式记录的兜底材料也视为未选择。
+impl Field for Option<MaterialBlockId> {
+    /// 不增加标记字节，保持旧存档的朝向等后续字段位置不变。
+    fn write(&self, out: &mut Encoder) {
+        match self {
+            Some(id) => id.write(out),
+            None => write_string(&mut out.bytes, ""),
+        }
+    }
+
+    /// 旧数字编号仍按原规则消耗一个字节。
+    fn read(c: &mut Cursor<'_>, ids: bool) -> Result<Self, Error> {
+        if !ids {
+            c.read_u8()?;
+            return Ok(None);
+        }
+        let name = c.read_str()?;
+        Ok((!name.is_empty() && name != FALLBACK_MATERIAL_STRING_ID)
+            .then(|| resolve_material_id(name)))
+    }
+}
+
+impl<T: TaggedField> Field for Option<T> {
     /// 可选字段只在存在时追加负载。
     fn write(&self, out: &mut Encoder) {
         out.bytes.push(self.is_some() as u8);
@@ -150,7 +183,7 @@ impl<T: Field> Field for Option<T> {
     }
 }
 
-impl<T: Field + Copy, const N: usize> Field for [Option<T>; N] {
+impl<T: TaggedField + Copy, const N: usize> Field for [Option<T>; N] {
     /// 按面顺序保存槽位。
     fn write(&self, out: &mut Encoder) {
         for slot in self {

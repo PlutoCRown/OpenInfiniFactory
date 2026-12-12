@@ -1,5 +1,6 @@
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use oif_sim::world::direction::FACE_NORMALS;
 
@@ -123,6 +124,7 @@ fn spawn_selected_material_preview(
         }
         _ => return,
     };
+    let Some(material) = material else { return };
     let kind = BlockKind::Material(material);
     let mut pose = Transform::from_scale(Vec3::splat(0.76));
     if kind.is_directional() {
@@ -131,7 +133,13 @@ fn spawn_selected_material_preview(
     let mut child = parent.spawn((preview_mesh(assets, kind), pose));
     if let Some(goal) = goal {
         child.with_children(|p| {
-            spawn_goal_attachment_previews(p, assets, goal.stamps, goal.paints, None)
+            spawn_goal_attachment_previews(
+                p,
+                assets,
+                goal.stamps,
+                goal.paints,
+                AttachmentView::Solid,
+            )
         });
     } else {
         child.insert(GeneratorConfigMaterialPreview);
@@ -147,29 +155,53 @@ fn paint_face(assets: &WorldRenderAssets, normal: IVec3, paint: PaintMaterialId)
     )
 }
 
+/// 只有游玩态的验收附件跟随本体的透明水波。
+pub(crate) enum AttachmentView<'a> {
+    Solid,
+    Panel(&'a RenderLayers),
+    Ghost,
+}
+
 /// 在材料、离屏验收预览和验收幽灵的四个侧面挂载附件。
 pub(crate) fn spawn_goal_attachment_previews(
     parent: &mut ChildSpawnerCommands,
     assets: &WorldRenderAssets,
     stamps: [Option<StampMaterialId>; 4],
     paints: [Option<PaintMaterialId>; 4],
-    icon_layer: Option<&RenderLayers>,
+    view: AttachmentView<'_>,
 ) {
-    let assign_layer = |mut child: EntityCommands| {
-        if let Some(layer) = icon_layer {
+    let mut attach = |mesh: Handle<Mesh>, material: Handle<StandardMaterial>, pose: Transform| {
+        if matches!(view, AttachmentView::Ghost)
+            && let Some(surface) = assets.goal_ghost_material(&material)
+        {
+            parent.spawn((Mesh3d(mesh), MeshMaterial3d(surface), MeshTag::new(0), pose));
+            return;
+        }
+        let mut child = parent.spawn((Mesh3d(mesh), MeshMaterial3d(material), pose));
+        if let AttachmentView::Panel(layer) = view {
             child.insert((layer.clone(), BlockIconRenderEntity));
         }
     };
     for (index, face) in GoalSettings::ATTACHMENT_FACES.into_iter().enumerate() {
         if let Some(paint) = paints[index] {
-            assign_layer(parent.spawn(paint_face(assets, face, paint)));
+            attach(
+                assets.face_mark_mesh(face),
+                assets.face_mark_material(paint),
+                face_mark_transform(face, 0.0),
+            );
         }
         if let Some(stamp) = stamps[index] {
             let kind = BlockKind::Stamp(stamp);
             let facing = [Facing::North, Facing::East, Facing::South, Facing::West][index];
             let pose = Transform::from_translation(face.as_vec3())
                 .with_rotation(Quat::from_rotation_y(facing.yaw()));
-            assign_layer(parent.spawn((preview_mesh(assets, kind), pose)));
+            attach(
+                assets.goal_ghost_mesh(kind),
+                assets
+                    .scene_material(kind)
+                    .unwrap_or_else(|| assets.block_material(kind)),
+                pose,
+            );
         }
     }
 }
@@ -215,7 +247,7 @@ fn spawn_connectors(
         if weld_connects_to(behavior, offset)
             && weld_neighbor_connects_to(world, pos + offset, -offset)
         {
-            parent.spawn(super::weld_arc::segment(assets.weld_quad.clone(), local));
+            parent.spawn(super::weld_arc::segment(assets.weld_strip.clone(), local));
         }
         if !wire_connects_to(behavior, offset) {
             continue;
@@ -353,7 +385,10 @@ pub(crate) fn spawn_block_model(
         && !is_preview
         && icon_layer.is_none())
     .then(|| world.goal_settings(pos));
-    let ghost = goal_settings.map(|s| BlockData::new(BlockKind::Material(s.material), s.facing));
+    let ghost = goal_settings.and_then(|s| {
+        s.material
+            .map(|id| BlockData::new(BlockKind::Material(id), s.facing))
+    });
     let model_pose = |pos, facing| {
         let mut pose = block_pose(data, pos, facing, oriented_material);
         if let Some(target) = ghost {
@@ -446,12 +481,18 @@ pub(crate) fn spawn_block_model(
                 | BlockKind::PusherHead
                 | BlockKind::DrillHead
         );
-    if let Some(target) = ghost
-        && let Some(surface) = assets.goal_ghost_material(target.kind)
+    let goal_kind = ghost.map_or(data.kind, |target| target.kind);
+    if goal_settings.is_some()
+        && let Some(surface) = assets.goal_ghost_material(
+            &assets
+                .scene_material(goal_kind)
+                .unwrap_or_else(|| assets.block_material(goal_kind)),
+        )
     {
         entity.insert((
-            Mesh3d(assets.goal_ghost_mesh(target.kind)),
+            Mesh3d(assets.goal_ghost_mesh(goal_kind)),
             MeshMaterial3d(surface),
+            MeshTag::new(0),
         ));
     } else if !children_only || ghost.is_some() {
         let scene_material = assets.scene_material(data.kind);
@@ -552,13 +593,25 @@ pub(crate) fn spawn_block_model(
             if !stamps.is_empty() {
                 let sides =
                     GoalSettings::ATTACHMENT_FACES.map(|normal| stamps.get(&face(normal)).copied());
-                spawn_goal_attachment_previews(parent, assets, sides, [None; 4], None);
+                spawn_goal_attachment_previews(
+                    parent,
+                    assets,
+                    sides,
+                    [None; 4],
+                    AttachmentView::Solid,
+                );
             }
         }
         if let Some(settings) = goal_settings {
-            spawn_goal_attachment_previews(parent, assets, settings.stamps, settings.paints, None);
+            spawn_goal_attachment_previews(
+                parent,
+                assets,
+                settings.stamps,
+                settings.paints,
+                AttachmentView::Ghost,
+            );
         }
-        if show_generator_preview && ghost.is_none() {
+        if show_generator_preview && ghost.is_none() && with_block_entity {
             spawn_selected_material_preview(parent, assets, world, pos, data.kind);
         }
     });

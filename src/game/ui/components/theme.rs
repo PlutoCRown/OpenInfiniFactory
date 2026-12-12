@@ -1,5 +1,5 @@
 //! 表面与字体主题，图标绑定和通用布局。
-use crate::game::ui::types::LocalizedText;
+use crate::game::ui::types::{HoverTooltip, LocalizedText};
 use bevy::asset::RenderAssetUsages;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
@@ -146,7 +146,11 @@ pub fn localized_text(
     (text("", font_size, color), LocalizedText { key })
 }
 
-/// 为有解释文案的表单项添加可悬停的问号。
+/// 表单问号支持悬停和点选，独立于背包物品的悬停提示。
+#[derive(Component)]
+pub(crate) struct HelpButton(pub HoverTooltip);
+
+/// 问号外圈保留透明点击区域，方便手指点选。
 pub fn spawn_help(parent: &mut ChildSpawnerCommands, key: &'static str) {
     let description_key = match key {
         "save_settings.sky_presets" => "save_settings.sky_presets_hint",
@@ -159,20 +163,28 @@ pub fn spawn_help(parent: &mut ChildSpawnerCommands, key: &'static str) {
     parent
         .spawn((
             Node {
-                margin: UiRect::left(Val::Px(5.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::MAX,
                 flex_shrink: 0.0,
-                ..centered_node(px(21))
+                ..centered_node(px(32))
             },
-            BorderColor::all(super::panel::STATUS_TEXT),
-            crate::game::ui::types::HoverTooltip {
+            HelpButton(HoverTooltip {
                 name_key: key,
                 description_key,
-            },
+            }),
             Pickable::default(),
         ))
-        .with_child((text("?", 10.0, super::panel::STATUS_TEXT), Pickable::IGNORE));
+        .with_children(|button| {
+            button
+                .spawn((
+                    Node {
+                        border: UiRect::all(px(1)),
+                        border_radius: BorderRadius::MAX,
+                        ..centered_node(px(21))
+                    },
+                    BorderColor::all(super::panel::STATUS_TEXT),
+                    Pickable::IGNORE,
+                ))
+                .with_child((text("?", 10.0, super::panel::STATUS_TEXT), Pickable::IGNORE));
+        });
 }
 
 /// 静态标签、输入框和图标共用的界面资源。
@@ -192,6 +204,14 @@ pub struct UiAssets {
     pub pause_settings: Handle<Image>,
     pub pause_scene: Handle<Image>,
     pub pause_back: Handle<Image>,
+    pub touch_jump: Handle<Image>,
+    pub touch_place: Handle<Image>,
+    pub touch_inventory: Handle<Image>,
+    pub touch_menu: Handle<Image>,
+    pub touch_stop: Handle<Image>,
+    pub touch_step: Handle<Image>,
+    pub touch_fast: Handle<Image>,
+    pub touch_rotate: Handle<Image>,
 }
 
 /// 线性操作图标跟随按钮的前景色。
@@ -216,6 +236,14 @@ pub enum UiIcon {
     PauseSettings,
     PauseSaveSettings,
     PauseBack,
+    TouchJump,
+    TouchPlace,
+    TouchInventory,
+    TouchMenu,
+    TouchStop,
+    TouchStep,
+    TouchFast,
+    TouchRotate,
 }
 
 /// 只写入图片句柄，保留节点自带的颜色和铺排方式。
@@ -240,6 +268,14 @@ fn bind_icon(
         UiIcon::PauseSettings => &assets.pause_settings,
         UiIcon::PauseSaveSettings => &assets.pause_scene,
         UiIcon::PauseBack => &assets.pause_back,
+        UiIcon::TouchJump => &assets.touch_jump,
+        UiIcon::TouchPlace => &assets.touch_place,
+        UiIcon::TouchInventory => &assets.touch_inventory,
+        UiIcon::TouchMenu => &assets.touch_menu,
+        UiIcon::TouchStop => &assets.touch_stop,
+        UiIcon::TouchStep => &assets.touch_step,
+        UiIcon::TouchFast => &assets.touch_fast,
+        UiIcon::TouchRotate => &assets.touch_rotate,
     }
     .clone();
     world.get_mut::<ImageNode>(context.entity).unwrap().image = handle;

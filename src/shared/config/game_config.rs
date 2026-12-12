@@ -12,6 +12,9 @@ pub struct GameConfig {
     pub mouse_sensitivity_y: f32,
     #[serde(default = "default_virtual_controls_opacity")]
     pub virtual_controls_opacity: f32,
+    /// 虚拟控件在屏幕左右两侧各自留出的宽度比例，旧配置沿用原位置。
+    #[serde(default)]
+    pub virtual_controls_margin: f32,
     #[serde(default = "default_master_volume")]
     pub master_volume: f32,
     #[serde(default = "default_music_volume")]
@@ -63,6 +66,7 @@ pub const DEFAULT_CONFIG: GameConfig = GameConfig {
     mouse_sensitivity_x: 1.0,
     mouse_sensitivity_y: 1.0,
     virtual_controls_opacity: 1.0,
+    virtual_controls_margin: 0.0,
     master_volume: 1.0,
     music_volume: 0.0,
     sfx_volume: 1.0,
@@ -116,6 +120,7 @@ impl GameConfig {
         self.mouse_sensitivity_x = normalized_value(self.mouse_sensitivity_x, DEFAULT_CONFIG.mouse_sensitivity_x, MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX);
         self.mouse_sensitivity_y = normalized_value(self.mouse_sensitivity_y, DEFAULT_CONFIG.mouse_sensitivity_y, MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX);
         self.virtual_controls_opacity = normalized_value(self.virtual_controls_opacity, DEFAULT_CONFIG.virtual_controls_opacity, 0.0, 1.0);
+        self.virtual_controls_margin = normalized_value(self.virtual_controls_margin, DEFAULT_CONFIG.virtual_controls_margin, 0.0, VIRTUAL_CONTROLS_MARGIN_MAX);
         self.master_volume = normalized_value(self.master_volume, DEFAULT_CONFIG.master_volume, 0.0, 1.0);
         self.music_volume = normalized_value(self.music_volume, DEFAULT_CONFIG.music_volume, 0.0, 1.0);
         self.sfx_volume = normalized_value(self.sfx_volume, DEFAULT_CONFIG.sfx_volume, 0.0, 1.0);

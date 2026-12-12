@@ -20,12 +20,12 @@ pub(crate) fn step(world: &mut WorldBlocks, pos: IVec3, field: Field, forward: b
         }
     };
     match (field, &mut settings.mode) {
-        (Field::Mode, Period { .. }) => {
+        (Field::Mode, Period { .. }) if forward => {
             settings.mode = Link {
                 anchor: anchors().next(),
             }
         }
-        (Field::Mode, Link { .. }) => {
+        (Field::Mode, Link { .. }) if !forward => {
             settings.mode = Period {
                 period: crate::game::blocks::DEFAULT_GENERATOR_PERIOD,
                 offset: 0,

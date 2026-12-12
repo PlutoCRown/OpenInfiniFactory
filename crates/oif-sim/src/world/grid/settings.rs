@@ -36,7 +36,7 @@ pub enum GeneratorMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GeneratorSettings {
     pub mode: GeneratorMode,
-    pub material: MaterialBlockId,
+    pub material: Option<MaterialBlockId>,
     /// 有向材料的生成朝向（非有向材料忽略）
     pub facing: Facing,
 }
@@ -61,7 +61,7 @@ impl GeneratorSettings {
 /// 验收器设置：目标材料、朝向与印花/漆要求
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GoalSettings {
-    pub material: MaterialBlockId,
+    pub material: Option<MaterialBlockId>,
     /// 有向材料的验收朝向（非有向材料忽略）
     pub facing: Facing,
     /// 要求附着的印花（空槽忽略；有值则精确匹配多重集合）
@@ -78,8 +78,9 @@ impl GoalSettings {
     /// 判断材料当前朝向能否承载指定面的印花或漆面。
     pub fn accepts_attachment(&self, index: usize) -> bool {
         Self::ATTACHMENT_FACES.get(index).is_some_and(|face| {
-            crate::blocks::BlockKind::Material(self.material)
-                .material_face_connectable(self.facing, *face)
+            self.material.is_some_and(|id| {
+                crate::blocks::BlockKind::Material(id).material_face_connectable(self.facing, *face)
+            })
         })
     }
 }
@@ -189,7 +190,7 @@ impl Default for RollerSettings {
 impl Default for GoalSettings {
     fn default() -> Self {
         Self {
-            material: fallback_material_id(),
+            material: None,
             facing: Facing::North,
             stamps: [None; 4],
             paints: [None; 4],
@@ -204,7 +205,7 @@ impl Default for GeneratorSettings {
                 period: crate::blocks::DEFAULT_GENERATOR_PERIOD,
                 offset: 0,
             },
-            material: fallback_material_id(),
+            material: None,
             facing: Facing::North,
         }
     }

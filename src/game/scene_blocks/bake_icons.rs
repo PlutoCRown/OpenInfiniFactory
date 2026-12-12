@@ -289,6 +289,11 @@ fn setup_bake(
         &paints,
     );
     assets.install_portal_material(&mut portal_materials);
+    // 图标使用固定相位和不透明的紫色底，避免浅色槽位透过螺旋。
+    if let Some(mut portal) = portal_materials.get_mut(&assets.portal_material_handle()) {
+        portal.uniform.base_color.w = 1.0;
+        portal.uniform.params.x = 0.0;
+    }
     let layer = bake::lighting(&mut commands);
     let world = WorldBlocks::default();
     let mut targets = Vec::new();

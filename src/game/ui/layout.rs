@@ -43,7 +43,7 @@ pub fn setup_playing_ui_system(
                 GameplayViewBackdrop,
                 Pickable::IGNORE,
             ));
-            spawn_status_overlays(root);
+            spawn_status_overlays(root, &touch);
             spawn_hotbar(root);
             spawn_carried_label(root);
             super::systems::nametag::spawn_aim_nametag(root);
@@ -53,7 +53,7 @@ pub fn setup_playing_ui_system(
         .id();
     commands.insert_resource(PlayingUiRootEntity(root));
     mount_view(&mut commands, root, |parent| {
-        spawn_inventory_panel(&locale, parent, *mode, solution.entry, *touch)
+        spawn_inventory_panel(&locale, parent, *mode, solution.entry)
     });
 }
 
@@ -90,8 +90,8 @@ fn spawn_crosshair(root: &mut ChildSpawnerCommands) {
     });
 }
 
-/// 在准星两侧展示世界状态和模拟提示。
-fn spawn_status_overlays(root: &mut ChildSpawnerCommands) {
+/// 触控模式只保留准星和模拟提示，桌面模式额外显示左上角调试信息。
+fn spawn_status_overlays(root: &mut ChildSpawnerCommands, touch: &TouchProfile) {
     // 与斜杠调试面板 DEBUG_FONT_SIZE(16) 同像素；text 管线会再 ×1.5
     const STATUS_FONT: f32 = 16.0 / 1.5;
     spawn_crosshair(root);
@@ -100,6 +100,9 @@ fn spawn_status_overlays(root: &mut ChildSpawnerCommands) {
         (StatusText::Gameplay, edge, None),
         (StatusText::SimulationOverlay, None, edge),
     ] {
+        if touch.enabled && matches!(kind, StatusText::Gameplay) {
+            continue;
+        }
         root.spawn((
             absolute_text_bundle("", STATUS_FONT, Color::WHITE, left, right, left, right),
             TextLayout::no_wrap(),

@@ -39,6 +39,16 @@ pub fn segmented() -> impl Bundle {
 
 /// 单个分段的整块区域响应选择，文字不独立拦截指针。
 pub fn segment(label: String) -> impl Bundle {
+    segment_label(text(label, 13., CONTROL_TEXT))
+}
+
+/// 用本地化文案创建能随语言切换刷新的分段。
+pub fn localized_segment(key: &'static str) -> impl Bundle {
+    segment_label(super::localized_text(key, 13., CONTROL_TEXT))
+}
+
+/// 普通文字和本地化文字共用同一套分段布局。
+fn segment_label(label: impl Bundle) -> impl Bundle {
     (
         Segment,
         Node {
@@ -52,11 +62,7 @@ pub fn segment(label: String) -> impl Bundle {
             ..default()
         },
         BackgroundColor(Color::NONE),
-        children![(
-            text(label, 13., CONTROL_TEXT),
-            TextLayout::no_wrap(),
-            Pickable::IGNORE
-        )],
+        children![(label, TextLayout::no_wrap(), Pickable::IGNORE)],
     )
 }
 

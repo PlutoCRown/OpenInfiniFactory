@@ -10,6 +10,7 @@ use crate::game::world::grid::WorldBlocks;
 use crate::shared::config::{ActionKeyName, GameConfig};
 use crate::shared::i18n::I18n;
 use crate::shared::save::{SaveKind, SaveState};
+use crate::shared::touch_profile::TouchProfile;
 
 /// 游戏状态栏缓存：世界/手持很少变，瞄准行跟 AimFocus 变
 #[derive(Default)]
@@ -42,19 +43,13 @@ pub fn update_status_ui(
     simulation: Res<SimulationState>,
     save_state: Res<SaveState>,
     config: Res<GameConfig>,
+    touch: Res<TouchProfile>,
     mut cache: Local<GameplayStatusCache>,
     mut texts: Query<(&StatusText, &mut Text)>,
     added_texts: Query<(), Added<StatusText>>,
 ) {
     let cache = &mut *cache;
     let force = locale.is_changed() || !added_texts.is_empty();
-    let held = inventory.hotbar[placement.selected];
-    let world_dirty = save_state.is_changed() || force;
-    let held_dirty = std::mem::replace(&mut cache.held, held) != held || force;
-    let aim_dirty = force || aim.is_changed() || cache.block_counts.is_none();
-    let counts = world.block_counts();
-    let blocks_dirty = cache.block_counts.replace(counts) != Some(counts) || force;
-    let gameplay_dirty = world_dirty || held_dirty || aim_dirty || blocks_dirty;
     let simulation_key = (
         simulation.is_active(),
         simulation.running,
@@ -64,43 +59,53 @@ pub fn update_status_ui(
     );
     let simulation_dirty = cache.simulation_key.replace(simulation_key) != Some(simulation_key)
         || force
-        || config.is_changed();
+        || config.is_changed()
+        || touch.is_changed();
+    let mut gameplay_dirty = false;
+    if !touch.enabled {
+        let held = inventory.hotbar[placement.selected];
+        let world_dirty = save_state.is_changed() || force;
+        let held_dirty = std::mem::replace(&mut cache.held, held) != held || force;
+        let aim_dirty = force || aim.is_changed() || cache.block_counts.is_none();
+        let counts = world.block_counts();
+        let blocks_dirty = cache.block_counts.replace(counts) != Some(counts) || force;
+        gameplay_dirty = world_dirty || held_dirty || aim_dirty || blocks_dirty;
+        if world_dirty {
+            write_world_status_line(&mut cache.world_line, &locale, &save_state);
+        }
+        if held_dirty {
+            let item = locale.t(held.map_or("empty", InventoryItem::name_key));
+            locale.fmt_into(
+                &mut cache.held_line,
+                "status.gameplay.held",
+                &[("item", item)],
+            );
+        }
+        if aim_dirty {
+            refresh_gameplay_target(cache, &locale, &aim);
+        }
+        if blocks_dirty {
+            let [scene, factory, material] = numbers(&mut cache.numbers, counts.into());
+            locale.fmt_into(
+                &mut cache.blocks_line,
+                "status.gameplay.blocks",
+                &[
+                    ("scene", scene),
+                    ("factory", factory),
+                    ("material", material),
+                ],
+            );
+        }
+        if gameplay_dirty {
+            compose_gameplay_status(cache, &aim);
+        }
+    }
     if !gameplay_dirty && !simulation_dirty {
         return;
     }
-
-    if world_dirty {
-        write_world_status_line(&mut cache.world_line, &locale, &save_state);
-    }
-    if held_dirty {
-        let item = locale.t(held.map_or("empty", InventoryItem::name_key));
-        locale.fmt_into(
-            &mut cache.held_line,
-            "status.gameplay.held",
-            &[("item", item)],
-        );
-    }
-    if aim_dirty {
-        refresh_gameplay_target(cache, &locale, &aim);
-    }
-    if blocks_dirty {
-        let [scene, factory, material] = numbers(&mut cache.numbers, counts.into());
-        locale.fmt_into(
-            &mut cache.blocks_line,
-            "status.gameplay.blocks",
-            &[
-                ("scene", scene),
-                ("factory", factory),
-                ("material", material),
-            ],
-        );
-    }
-    if gameplay_dirty {
-        compose_gameplay_status(cache, &aim);
-    }
     if simulation_dirty {
         if *builder_mode == BuilderMode::Play {
-            write_simulation_overlay(cache, &locale, &simulation, &config);
+            write_simulation_overlay(cache, &locale, &simulation, &config, touch.enabled);
         } else {
             cache.overlay_out.clear();
         }
@@ -194,6 +199,7 @@ fn write_simulation_overlay(
     locale: &I18n,
     simulation: &SimulationState,
     config: &GameConfig,
+    touch: bool,
 ) {
     use ActionKeyName::*;
     let (state_key, controls_key) = if !simulation.is_active() {
@@ -205,6 +211,16 @@ fn write_simulation_overlay(
     } else {
         ("simulation_state.paused", "simulation_controls.paused")
     };
+    let turns = number(&mut cache.numbers[0], simulation.turn);
+    // 触控操作由屏幕按键表示，状态栏只保留模拟状态和回合数。
+    if touch {
+        locale.fmt_into(
+            &mut cache.overlay_out,
+            "status.simulation_overlay_touch",
+            &[("state", locale.t(state_key)), ("turns", turns)],
+        );
+        return;
+    }
     locale.fmt_into(
         &mut cache.overlay_controls,
         controls_key,
@@ -215,7 +231,6 @@ fn write_simulation_overlay(
             ("rollback", config.input(SimulationRollback).name()),
         ],
     );
-    let turns = number(&mut cache.numbers[0], simulation.turn);
     locale.fmt_into(
         &mut cache.overlay_out,
         "status.simulation_overlay",

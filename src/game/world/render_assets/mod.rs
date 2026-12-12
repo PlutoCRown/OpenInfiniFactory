@@ -35,7 +35,6 @@ struct BlockVisual {
     debris: Option<MaterialHandle>,
     shadowless: bool,
     occludes: bool,
-    ghost: Option<Handle<GoalGhostMaterial>>,
     scene: Option<MaterialHandle>,
     mesh: Option<Handle<Mesh>>,
     uvs: Option<Box<[[f32; 2]; 24]>>,
@@ -57,7 +56,9 @@ pub struct WorldRenderAssets {
     pub(crate) weld_spark: Handle<Mesh>,
     /// 共用的碎片方片与贴图采样范围。
     pub(crate) debris_quads: [Handle<Mesh>; 16],
-    /// 焊接电弧、火花和告示正面图标共用的单位方片。
+    /// 电弧沿长度分成端头、线身、端头，共用两道接缝。
+    pub(crate) weld_strip: Handle<Mesh>,
+    /// 焊接火花和告示正面图标共用的单位方片。
     pub(crate) weld_quad: Handle<Mesh>,
     pub(crate) laser_beam: Handle<Mesh>,
     wire_connectors: [Handle<Mesh>; 3],
@@ -67,6 +68,8 @@ pub struct WorldRenderAssets {
     has_connected_materials: bool,
     /// 当前是否用游玩态验收器外观（由 BuilderMode 驱动）
     pub(crate) goal_play_visual: Option<bool>,
+    /// 验收目标及附件按原材质共用水波预览。
+    goal_ghosts: HashMap<AssetId<StandardMaterial>, Handle<GoalGhostMaterial>>,
     /// 传送门流动材质（模板；实体 spawn 后会 uniquify）
     portal_material: Handle<PortalMaterial>,
     face_mark_materials: PaintMaterials,
@@ -256,6 +259,7 @@ impl WorldRenderAssets {
             light_panel,
             debris_quads: crate::game::world::rendering::debris_quads(meshes),
             weld_spark: meshes.add(Cuboid::new(0.24, 0.24, 0.24)),
+            weld_strip: meshes.add(Plane3d::default().mesh().subdivisions_x(2)),
             weld_quad: meshes.add(Rectangle::new(1.0, 1.0)),
             laser_beam: meshes.add(Cuboid::new(0.045, 0.045, 0.55)),
             wire_connectors: std::array::from_fn(|axis| {
@@ -269,6 +273,7 @@ impl WorldRenderAssets {
             visuals,
             has_connected_materials,
             goal_play_visual: None,
+            goal_ghosts: default(),
             portal_material: Handle::default(),
             face_mark_materials,
             roller_pattern_materials,
@@ -336,9 +341,12 @@ impl WorldRenderAssets {
         self.sign_wood_preview_material.clone()
     }
 
-    /// 按目标材料选择验收器扫光材质。
-    pub(crate) fn goal_ghost_material(&self, kind: BlockKind) -> Option<Handle<GoalGhostMaterial>> {
-        self.visuals.get(&kind)?.ghost.clone()
+    /// 按原材质选择验收器本体、印花或漆面的扫光材质。
+    pub(crate) fn goal_ghost_material(
+        &self,
+        source: &MaterialHandle,
+    ) -> Option<Handle<GoalGhostMaterial>> {
+        self.goal_ghosts.get(&source.id()).cloned()
     }
 
     /// 读取资源包场景材质，优先使用图集。
@@ -416,12 +424,18 @@ impl WorldRenderAssets {
             goal_ghost_from_standard, white_pixel_image,
         };
         let white = images.add(white_pixel_image());
-        for (&kind, visual) in &mut self.visuals {
-            if kind.is_material() {
-                let handle = visual.scene.as_ref().unwrap_or(&visual.base);
-                visual.ghost = standard_materials
-                    .get(handle)
-                    .map(|surface| ghost_materials.add(goal_ghost_from_standard(surface, &white)));
+        let surfaces = self.visuals.iter().filter_map(|(&kind, visual)| {
+            matches!(
+                kind,
+                BlockKind::Goal | BlockKind::Material(_) | BlockKind::Stamp(_)
+            )
+            .then_some(visual.scene.as_ref().unwrap_or(&visual.base))
+        });
+        for handle in surfaces.chain(self.face_mark_materials.values()) {
+            if let Some(surface) = standard_materials.get(handle) {
+                self.goal_ghosts.entry(handle.id()).or_insert_with(|| {
+                    ghost_materials.add(goal_ghost_from_standard(surface, &white))
+                });
             }
         }
     }

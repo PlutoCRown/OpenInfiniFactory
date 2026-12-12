@@ -22,6 +22,10 @@ enum Target {
     Scale,
 }
 
+/// 实际游玩时展示切换后的方块图标。
+#[derive(Component)]
+struct AlternatePreview;
+
 /// 摇杆中心的可动圆点。
 #[derive(Component)]
 struct Knob;

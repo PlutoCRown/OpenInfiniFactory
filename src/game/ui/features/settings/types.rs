@@ -4,6 +4,7 @@ use crate::shared::config::{
     ActionKeyName, ConfigGameplayRenderRate, ConfigSelectionMode, ConfigSsaoQuality,
     ConfigWindowMode, GRAVITY_SCALE_MAX, GRAVITY_SCALE_MIN, GameConfig, MIN_RENDER_SCALE,
     MOUSE_SENSITIVITY_MAX, MOUSE_SENSITIVITY_MIN, ShadowResolution, UI_SCALE_MAX, UI_SCALE_MIN,
+    VIRTUAL_CONTROLS_MARGIN_MAX,
 };
 use crate::shared::i18n::{I18n, Language};
 use ShadowResolution::{High, Low, Medium};
@@ -59,6 +60,7 @@ slider_fields! {
     MouseSensitivityY => mouse_sensitivity_y, MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX, 0.1;
     RenderScale => render_scale, MIN_RENDER_SCALE, 1., 0.05;
     VirtualControlsOpacity => virtual_controls_opacity, 0., 1., 0.05;
+    VirtualControlsMargin => virtual_controls_margin, 0., VIRTUAL_CONTROLS_MARGIN_MAX, 0.005;
     MasterVolume => master_volume, 0., 1., 0.05;
     MusicVolume => music_volume, 0., 1., 0.05;
     SfxVolume => sfx_volume, 0., 1., 0.05;
@@ -216,7 +218,7 @@ pub type SettingsItem = (&'static str, SettingsControl);
 use SettingsControl::*;
 use SettingsField::{
     Fov, Gravity, MasterVolume, MouseSensitivityX, MouseSensitivityY, MusicVolume, RenderScale,
-    SfxVolume, VirtualControlsOpacity,
+    SfxVolume, VirtualControlsMargin, VirtualControlsOpacity,
 };
 
 /// 游玩与输入相关的设置。
@@ -266,11 +268,21 @@ pub const AUDIO_SETTINGS: &[SettingsItem] = &[
     ("settings.sfx_volume", Slider(SfxVolume)),
 ];
 
-/// 仅触控设备显示透明度。
-pub const TOUCH_SETTINGS: &[SettingsItem] = &[(
-    "settings.virtual_controls_opacity",
-    Slider(VirtualControlsOpacity),
-)];
+/// 仅触控设备显示虚拟控件的透明度和左右边距。
+pub const TOUCH_SETTINGS: &[SettingsItem] = &[
+    (
+        "settings.virtual_controls_opacity",
+        Slider(VirtualControlsOpacity),
+    ),
+    (
+        "settings.virtual_controls_margin",
+        Slider(VirtualControlsMargin),
+    ),
+];
+
+/// 触控边距预览覆盖屏幕两侧，不参与指针拾取。
+#[derive(Component)]
+pub(crate) struct TouchMarginMask;
 
 impl SettingsField {
     /// 影响布局、物理和渲染目标的字段在松手时提交。
@@ -295,6 +307,13 @@ impl SettingsField {
                 format!("{value:.1}×")
             }
             Self::VirtualControlsOpacity => format!("{value:.2}"),
+            Self::VirtualControlsMargin => {
+                let percent = format!("{:.1}%", value * 100.0);
+                let Some(size) = window_size else {
+                    return percent;
+                };
+                format!("{percent} · {:.0} px", size.x as f32 * value)
+            }
             Self::RenderScale => {
                 let percent = format!("{:.0}%", value * 100.0);
                 let Some(size) = window_size else {

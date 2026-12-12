@@ -49,6 +49,7 @@ impl Plugin for SettingsPlugin {
                 (
                     update::update_settings_text_ui,
                     update::update_settings_sliders_ui,
+                    update::update_touch_margin_masks,
                     update::update_settings_dropdowns_ui,
                 )
                     .run_if(|nav: Res<UiNavigation>| nav.is_settings_open())

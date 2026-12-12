@@ -143,7 +143,7 @@ fn set_label(mut text: Mut<Text>, label: &str) {
     }
 }
 
-/// 通用悬停提示：任意挂了 HoverTooltip 的按钮；手持物品时隐藏
+/// 表单帮助优先使用公共提示层，其余提示按当前输入方式选择物品。
 pub(super) fn update_item_tooltip(
     locale: Res<I18n>,
     carried: Res<CarriedItem>,
@@ -152,6 +152,7 @@ pub(super) fn update_item_tooltip(
     ui_scale: Res<UiScale>,
     touch_inventory: Res<TouchInventoryState>,
     hover: Res<HoverMap>,
+    mut help: super::help::HelpButtons,
     targets: Query<&HoverTooltip>,
     scene: Option<Res<SaveSettingsUiState>>,
     parents: Query<&ChildOf>,
@@ -165,7 +166,14 @@ pub(super) fn update_item_tooltip(
     let Ok((mut node, mut visibility)) = tooltip.single_mut() else {
         return;
     };
-    let tip = if touch.enabled {
+    let tip = if let Some((tip, anchor)) = help.active(&hover, &ui_navigation) {
+        windows.single().ok().map(|window| {
+            (
+                tip,
+                tooltip_position(anchor, window_to_ui(window.size(), &ui_scale)),
+            )
+        })
+    } else if touch.enabled {
         touch_inventory
             .selected
             .filter(|_| ui_navigation.is_inventory_open() && touch_inventory.drag.is_none())
@@ -320,30 +328,5 @@ fn slot_border(selected_hotbar: bool, hovered: bool) -> BorderColor {
         hover_border()
     } else {
         inset_border()
-    }
-}
-
-/// 物品目录保留最近一次拾取的说明，放入快捷栏后仍可阅读。
-pub(super) fn inspect_inventory_item(
-    locale: Res<I18n>,
-    carried: Res<CarriedItem>,
-    placement: Res<PlacementState>,
-    inventory: Res<InventoryItems>,
-    mut last: Local<Option<InventoryItem>>,
-    mut labels: Query<&mut Text, With<super::ItemInspection>>,
-) {
-    if let Some(item) = carried.item() {
-        *last = Some(item);
-    }
-    let Some(item) = (*last).or(inventory.hotbar[placement.selected]) else {
-        return;
-    };
-    let Ok(mut text) = labels.single_mut() else {
-        return;
-    };
-    let name = locale.t(item.name_key());
-    let desc = locale.t(item.description_key());
-    if text.0.split_once('　') != Some((name, desc)) {
-        text.0 = format!("{name}　{desc}");
     }
 }

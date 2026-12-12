@@ -145,7 +145,8 @@ fn spawn_editor_chrome(parent: &mut ChildSpawnerCommands) {
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                top: px(12),
+                // 在默认模拟按键行下方留出可拖动空间。
+                top: Val::VMin(17.),
                 left: px(12),
                 align_items: AlignItems::Center,
                 column_gap: px(10),
@@ -315,10 +316,10 @@ impl VirtualLayoutEditor {
             let anchor = id.anchor();
             transform.offset_x = match anchor {
                 BottomCenter => transform.offset_x + delta.x,
-                BottomLeft => (transform.offset_x + delta.x).max(0.0),
+                TopLeft | BottomLeft => (transform.offset_x + delta.x).max(0.0),
                 _ => (transform.offset_x - delta.x).max(0.0),
             };
-            let dy = if matches!(anchor, TopRight | TopRightColumn) {
+            let dy = if matches!(anchor, TopLeft | TopRight | TopRightColumn) {
                 delta.y
             } else {
                 -delta.y

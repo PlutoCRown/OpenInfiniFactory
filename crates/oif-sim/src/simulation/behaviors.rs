@@ -277,6 +277,9 @@ fn generation_for(
     }
     for pos in sources {
         let settings = world.generator_settings(pos);
+        let Some(material) = settings.material else {
+            continue;
+        };
         let should_spawn = match settings.mode {
             GeneratorMode::Period { period, offset } => {
                 let period = period.max(1);
@@ -289,7 +292,7 @@ fn generation_for(
         if should_spawn && world.can_place_platform_at(pos) {
             generated.push(GeneratedMaterial {
                 pos,
-                block: BlockData::new(BlockKind::Material(settings.material), settings.facing),
+                block: BlockData::new(BlockKind::Material(material), settings.facing),
             });
         }
     }

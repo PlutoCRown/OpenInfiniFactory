@@ -10,7 +10,7 @@ use crate::shared::config::{ActionKeyName, ConfigChord, ConfigInput, GameConfig}
 
 use super::types::{
     ActiveSettingsSlider, Choice, OpenSettingsDropdown, PendingKeyBind, SettingsAction,
-    SettingsDropdownList, SettingsField, SettingsTab, SettingsText, SwitchField,
+    SettingsDropdownList, SettingsField, SettingsTab, SettingsText, SwitchField, TouchMarginMask,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::debug_http::DebugHttpBridge;
@@ -78,7 +78,13 @@ pub fn update_settings_text_ui(
     for (binding, mut text) in &mut settings_texts {
         if !dirty
             && !binding.is_added()
-            && !(resized && *binding == SettingsText::Value(SettingsField::RenderScale))
+            && !(resized
+                && matches!(
+                    *binding,
+                    SettingsText::Value(
+                        SettingsField::RenderScale | SettingsField::VirtualControlsMargin
+                    )
+                ))
             && !(active_slider.is_changed() && matches!(*binding, SettingsText::Value(_)))
         {
             continue;
@@ -131,6 +137,26 @@ pub fn update_settings_sliders_ui(
             .unwrap_or_else(|| field.slider().percent(&config));
         if (value.0 - next).abs() > 0.01 {
             commands.entity(entity).insert(SliderValue(next));
+        }
+    }
+}
+
+/// 仅在按住边距滑条时显示两侧蒙版，释放或取消触摸后立即隐藏。
+pub(super) fn update_touch_margin_masks(
+    config: Res<GameConfig>,
+    tab: Res<SettingsTab>,
+    pressed: Query<&SettingsField, With<bevy::ui::Pressed>>,
+    mut masks: Query<&mut Node, With<TouchMarginMask>>,
+) {
+    let visible = *tab == SettingsTab::KeyBindings
+        && pressed
+            .iter()
+            .any(|field| *field == SettingsField::VirtualControlsMargin);
+    for mut mask in &mut masks {
+        crate::game::ui::components::show_if(&mut mask, visible);
+        let width = percent(config.virtual_controls_margin * 100.0);
+        if visible && mask.width != width {
+            mask.width = width;
         }
     }
 }

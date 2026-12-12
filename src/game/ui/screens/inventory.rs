@@ -3,10 +3,9 @@ use bevy::prelude::*;
 
 use super::super::components::form::{INVENTORY_SLOT_SIZE, spawn_slot};
 use super::super::components::{
-    CONTROL_TEXT, INVENTORY_SLOT_GAP, INVENTORY_TRAY_PADDING, PANEL_INSET_BG, PanelOptions,
-    STATUS_TEXT, compact_raised_panel, default_button_size, hidden_overlay, inventory_tray_node,
-    inventory_tray_row_bundle, localized_text, recessed_surface, scroll_container, scroll_content,
-    spawn_panel_with_title, tab_bar, tab_button, tab_content, text, weighted_text,
+    INVENTORY_SLOT_GAP, INVENTORY_TRAY_PADDING, PanelOptions, compact_raised_panel,
+    default_button_size, hidden_overlay, inventory_tray_row_bundle, scroll_container,
+    scroll_content, spawn_panel_with_title, tab_bar, tab_button, text, weighted_text,
 };
 use super::super::types::{
     BACKPACK_SLOTS, CarriedItemPreview, HOTBAR_SLOTS, HudPart, ItemTooltip, ItemTooltipDescription,
@@ -15,16 +14,15 @@ use super::super::types::{
 use crate::game::state::{BuilderMode, WorldEntryMode};
 
 use crate::game::ui::features::inventory::{
-    InventoryTabButton, InventoryTitleText, ItemInspection, inventory_title,
+    InventoryTabButton, InventoryTitleText, inventory_title,
 };
 use crate::game::ui::types::FreeInventoryTab;
-use crate::shared::touch_profile::TouchProfile;
 
-/// 每侧有两层 8 像素内边距和内外边框，页签框另占 6 像素。
-fn inventory_panel_width(cols: usize, tabbed: bool) -> Val {
-    let edge = INVENTORY_TRAY_PADDING + 2.0 * 8.0 + 3.0 + 4.0 + if tabbed { 6.0 } else { 0.0 };
+/// 面板外边距和滚动区留白左右对称，两组网格共用九列。
+fn inventory_panel_width() -> Val {
     let slot = default_button_size(INVENTORY_SLOT_SIZE);
-    px(cols as f32 * slot + (cols - 1) as f32 * INVENTORY_SLOT_GAP + 2.0 * edge)
+    let grid = HOTBAR_SLOTS as f32 * slot + (HOTBAR_SLOTS - 1) as f32 * INVENTORY_SLOT_GAP;
+    px(grid + 2.0 * (8.0 + INVENTORY_TRAY_PADDING))
 }
 
 /// 底部快捷栏位于视角层和虚拟按键之间，允许触屏直接选取。
@@ -67,24 +65,27 @@ pub fn spawn_hotbar(root: &mut ChildSpawnerCommands) {
 /// 屏幕快捷栏与面板快捷栏共享同一组槽位。
 fn spawn_hotbar_slots(bar: &mut ChildSpawnerCommands) {
     for index in 0..HOTBAR_SLOTS {
-        spawn_slot(bar, SlotArea::Hotbar, index);
+        spawn_slot(
+            bar,
+            SlotArea::Hotbar,
+            index,
+            px(default_button_size(INVENTORY_SLOT_SIZE)),
+        );
     }
 }
 
-/// 触控端每行九格，桌面端十格，自由模式额外挂载分类页签。
+/// 背包和快捷栏共用列宽，自由模式在上方提供分类页签。
 pub fn spawn_inventory_panel(
     locale: &I18n,
     root: &mut ChildSpawnerCommands,
     builder_mode: BuilderMode,
     entry: WorldEntryMode,
-    touch: TouchProfile,
 ) {
     let tabbed = entry == WorldEntryMode::Free;
-    let cols = if touch.enabled { HOTBAR_SLOTS } else { 10 };
-    let mut options = PanelOptions::new(inventory_panel_width(cols, tabbed), "inventory.title")
+    let options = PanelOptions::new(inventory_panel_width(), "inventory.title")
         .start_hidden()
-        .closable();
-    options.flat_content = tabbed;
+        .closable()
+        .flat_content();
     spawn_panel_with_title(
         root,
         options,
@@ -94,35 +95,22 @@ pub fn spawn_inventory_panel(
         PanelCloseButton,
         |panel| {
             panel.spawn(scroll_container()).with_children(|scroll| {
-                scroll.spawn(scroll_content(0.0)).with_children(|body| {
-                    if tabbed {
-                        body.spawn(Node {
-                            width: percent(100),
-                            flex_direction: FlexDirection::Column,
-                            ..default()
-                        })
-                        .with_children(|tabs| spawn_free_inventory(tabs, locale));
-                    } else {
-                        body.spawn(inventory_grid_node())
-                            .with_children(spawn_inventory_grid);
-                    }
-                    body.spawn((
-                        text("", 12.0, CONTROL_TEXT),
-                        ItemInspection,
-                        Pickable::IGNORE,
-                    ));
-                    body.spawn(localized_text("inventory.hotbar", 14.0, CONTROL_TEXT));
-                    body.spawn(inventory_grid_node())
-                        .with_children(spawn_hotbar_slots);
-                    body.spawn(localized_text("inventory.help", 11.0, STATUS_TEXT));
-                });
+                scroll
+                    .spawn(scroll_content(INVENTORY_TRAY_PADDING))
+                    .with_children(|body| {
+                        if tabbed {
+                            spawn_inventory_tabs(body, locale);
+                        }
+                        spawn_inventory_grid(body, SlotArea::Backpack, BACKPACK_SLOTS);
+                        spawn_inventory_grid(body, SlotArea::Hotbar, HOTBAR_SLOTS);
+                    });
             });
         },
     );
 }
 
 /// 自由模式切换物品目录时复用同一个网格。
-fn spawn_free_inventory(body: &mut ChildSpawnerCommands, locale: &I18n) {
+fn spawn_inventory_tabs(body: &mut ChildSpawnerCommands, locale: &I18n) {
     body.spawn(tab_bar()).with_children(|tabs| {
         for (tab, key) in [
             (FreeInventoryTab::Edit, "mode.edit"),
@@ -142,28 +130,29 @@ fn spawn_free_inventory(body: &mut ChildSpawnerCommands, locale: &I18n) {
                 ));
         }
     });
-    body.spawn(tab_content()).with_children(|frame| {
-        frame
-            .spawn(recessed_surface(inventory_grid_node(), PANEL_INSET_BG))
-            .with_children(spawn_inventory_grid);
-    });
 }
 
-/// 背包网格沿用固定槽位间距，页签模式额外由灰框包住凹槽。
-fn inventory_grid_node() -> Node {
-    Node {
-        width: Val::Percent(100.0),
-        flex_wrap: FlexWrap::Wrap,
+/// 窄屏下九列等比缩小，快捷栏与背包之间只用留白分隔。
+fn spawn_inventory_grid(body: &mut ChildSpawnerCommands, area: SlotArea, count: usize) {
+    body.spawn(Node {
+        display: Display::Grid,
+        width: percent(100),
+        grid_template_columns: vec![RepeatedGridTrack::flex(HOTBAR_SLOTS as u16, 1.0)],
+        column_gap: px(INVENTORY_SLOT_GAP),
         row_gap: px(INVENTORY_SLOT_GAP),
-        ..inventory_tray_node()
-    }
-}
-
-/// 向背包内容区挂载所有可交互的物品槽。
-fn spawn_inventory_grid(grid: &mut ChildSpawnerCommands) {
-    for index in 0..BACKPACK_SLOTS {
-        spawn_slot(grid, SlotArea::Backpack, index);
-    }
+        flex_shrink: 0.,
+        margin: if area == SlotArea::Hotbar {
+            UiRect::vertical(px(8))
+        } else {
+            default()
+        },
+        ..default()
+    })
+    .with_children(|grid| {
+        for index in 0..count {
+            spawn_slot(grid, area, index, percent(100));
+        }
+    });
 }
 
 /// 手持物品预览：纯 Icon，居中跟在光标下

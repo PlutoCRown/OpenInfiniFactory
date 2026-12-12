@@ -587,11 +587,11 @@ settings_view! { names;
             GeneratorMode::Period { period, offset } => Trigger::Period { period, offset },
             GeneratorMode::Link { anchor } => Trigger::Link { anchor: anchor.map(cell) },
         },
-        material: &'a str = names.material(s.material),
+        material: Option<&'a str> = s.material.map(|id| names.material(id)),
         facing: Facing = s.facing, yaw: f32 = s.facing.yaw(),
     },
     Goal(s) {
-        material: &'a str = names.material(s.material),
+        material: Option<&'a str> = s.material.map(|id| names.material(id)),
         facing: Facing = s.facing, yaw: f32 = s.facing.yaw(),
         stamps: [Option<&'a str>; 4] = s.stamps.map(|slot| slot.map(|id| names.stamp(id))),
         paints: [Option<&'a str>; 4] = s.paints.map(|slot| slot.map(|id| names.paint(id))),

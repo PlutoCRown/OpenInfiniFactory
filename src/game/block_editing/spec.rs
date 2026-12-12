@@ -19,6 +19,8 @@ use crate::game::world::rendering::BlockIconAssets;
 use crate::shared::i18n::I18n;
 use bevy::picking::prelude::PointerClick;
 use bevy::prelude::*;
+use bevy::ui::Checked;
+use bevy::ui_widgets::ValueChange;
 
 /// 描述面板标题、控件、选择槽及专用浮层。
 pub(crate) struct BlockPanelSpec {
@@ -154,6 +156,15 @@ pub(crate) enum Value {
 }
 
 impl Value {
+    /// 材料槽的空选项不对应任何方块。
+    fn material(self) -> Option<MaterialBlockId> {
+        match self {
+            Self::Material(id) => Some(id),
+            Self::Clear => None,
+            _ => unreachable!("only material slots may read a material"),
+        }
+    }
+
     /// 解析界面图标。
     fn icon(self, icons: &BlockIconAssets) -> Option<Handle<Image>> {
         match self {
@@ -244,12 +255,20 @@ impl Slot {
                 ChildOf(layer),
             ))
             .with_children(|list| {
+                if self.face().is_some() || matches!(self, Self::Generator | Self::Goal) {
+                    list.spawn((
+                        components::slot_button(54.0),
+                        MaterialIconSlot,
+                        Action::Select(self, Value::Clear),
+                    ))
+                    .with_child((
+                        components::localized_text("empty", 14., components::CONTROL_TEXT),
+                        Pickable::IGNORE,
+                    ));
+                }
                 let mut add = |value: Value| {
                     spawn_icon(list, (value, Action::Select(self, value)), value.tip())
                 };
-                if self.face().is_some() {
-                    add(Value::Clear);
-                }
                 match self {
                     Self::Pair => {}
                     Self::Stamper | Self::GoalStamp(_) => stamp_catalog()
@@ -260,6 +279,7 @@ impl Slot {
                         .for_each(|(id, _)| add(Value::Paint(id))),
                     _ => material_catalog()
                         .iter()
+                        .filter(|(_, def)| def.string_id != FALLBACK_MATERIAL_STRING_ID)
                         .for_each(|(id, _)| add(Value::Material(id))),
                 }
             });
@@ -293,8 +313,8 @@ impl Slot {
     fn read(self, w: &WorldBlocks, pos: IVec3) -> Option<Value> {
         Some(match self {
             Self::Pair => return None,
-            Self::Generator => Value::Material(w.generator_settings(pos).material),
-            Self::Goal => Value::Material(w.goal_settings(pos).material),
+            Self::Generator => Value::Material(w.generator_settings(pos).material?),
+            Self::Goal => Value::Material(w.goal_settings(pos).material?),
             Self::GoalStamp(i) => Value::Stamp(w.goal_settings(pos).stamps[i as usize]?),
             Self::GoalPaint(i) => Value::Paint(w.goal_settings(pos).paints[i as usize]?),
             Self::Sign => match w.sign_settings(pos).display {
@@ -311,14 +331,14 @@ impl Slot {
     /// 只替换绑定字段，保留其他设置和各方块的联动逻辑。
     fn write(self, w: &mut WorldBlocks, pos: IVec3, value: Value) {
         match (self, value) {
-            (Self::Generator, Value::Material(material)) => {
+            (Self::Generator, Value::Material(_) | Value::Clear) => {
                 let mut settings = w.generator_settings(pos);
-                settings.material = material;
+                settings.material = value.material();
                 w.set_generator_settings(pos, settings);
             }
-            (Self::Goal, Value::Material(material)) => {
+            (Self::Goal, Value::Material(_) | Value::Clear) => {
                 let mut settings = w.goal_settings(pos);
-                settings.material = material;
+                settings.material = value.material();
                 w.set_goal_settings(pos, settings);
             }
             (Self::GoalStamp(_) | Self::GoalPaint(_), value) => {
@@ -373,8 +393,60 @@ impl Slot {
 /// 只注册一次共享的槽位动作与界面同步系统。
 pub(crate) fn register(app: &mut App) {
     app.add_observer(on_click)
+        .add_observer(select_generator_mode)
         .add_systems(Update, (sync, sync_fields).in_set(BlockPanelSystems));
     goal::register(app);
+}
+
+/// 生成器模式分段，选项只表示触发方式，不携带周期或连接坐标。
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum ModeChoice {
+    Period,
+    Link,
+}
+
+impl ModeChoice {
+    /// 从生成器的当前设置确定选中的分段。
+    fn current(mode: GeneratorMode) -> Self {
+        match mode {
+            GeneratorMode::Period { .. } => Self::Period,
+            GeneratorMode::Link { .. } => Self::Link,
+        }
+    }
+}
+
+/// 只处理新选中的模式，重复选择保留已有周期、偏移和连接目标。
+fn select_generator_mode(
+    change: On<ValueChange<bool>>,
+    choices: Query<&ModeChoice>,
+    nav: Res<UiNavigation>,
+    mut open: ResMut<OpenBlockPanelDropdown>,
+    mut solution: ResMut<SolutionState>,
+    mut history: ResMut<EditHistory>,
+    mut world: EditableWorldParams,
+) {
+    let Ok(&choice) = choices.get(change.source) else {
+        return;
+    };
+    if !change.value || nav.modal().is_some() || nav.active_panel() != Some(UiPanelId::Generator) {
+        return;
+    }
+    let Some(pos) = nav.active_block_pos() else {
+        return;
+    };
+    if ModeChoice::current(world.world.generator_settings(pos).mode) == choice {
+        return;
+    }
+    open.close();
+    let mut tx = EditTx {
+        history: &mut history,
+        edit: &mut world,
+    };
+    if tx.settings(pos, |w| {
+        generator::step(w, pos, Field::Mode, choice == ModeChoice::Link)
+    }) {
+        solution.dirty = true;
+    }
 }
 
 /// 统一处理下拉开关、手持材料、撤销和脏标记。
@@ -433,7 +505,11 @@ fn on_click(
                 && let Some(item) = carried.item()
             {
                 carried.clear();
-                let Some(id) = item.block().and_then(BlockKind::material_id) else {
+                let Some(id) = item
+                    .block()
+                    .and_then(BlockKind::material_id)
+                    .filter(|id| *id != fallback_material_id())
+                else {
                     return;
                 };
                 Action::Select(slot, Value::Material(id))
@@ -631,7 +707,27 @@ impl Field {
             Self::AcceptorId => {
                 row.spawn((components::text("-", 18.0, components::CONTROL_TEXT), self));
             }
-            Self::Mode | Self::Period | Self::Offset | Self::Acceptor => {
+            Self::Mode => {
+                row.spawn(Node {
+                    width: px(180),
+                    ..default()
+                })
+                .with_children(|container| {
+                    container
+                        .spawn(components::segmented())
+                        .with_children(|group| {
+                            group.spawn((
+                                components::localized_segment("generator.mode_period"),
+                                ModeChoice::Period,
+                            ));
+                            group.spawn((
+                                components::localized_segment("generator.mode_link"),
+                                ModeChoice::Link,
+                            ));
+                        });
+                });
+            }
+            Self::Period | Self::Offset | Self::Acceptor => {
                 spawn_stepper(row, self, matches!(self, Self::Period | Self::Offset));
             }
             Self::Pair | Self::Facing(_) => {}
@@ -700,14 +796,9 @@ impl Field {
                 .map(|pair| world.teleport_settings(pair).name)
                 .unwrap_or_else(|| locale.t("teleport.none").to_owned()),
             Self::AcceptorId => acceptor(Some(pos)),
-            Self::Mode | Self::Period | Self::Offset | Self::Acceptor => {
+            Self::Mode => return None,
+            Self::Period | Self::Offset | Self::Acceptor => {
                 match (self, world.generator_settings(pos).mode) {
-                    (Self::Mode, GeneratorMode::Period { .. }) => {
-                        locale.t("generator.mode_period").to_owned()
-                    }
-                    (Self::Mode, GeneratorMode::Link { .. }) => {
-                        locale.t("generator.mode_link").to_owned()
-                    }
                     (Self::Period, GeneratorMode::Period { period, .. }) => period.to_string(),
                     (Self::Offset, GeneratorMode::Period { offset, .. }) => offset.to_string(),
                     (Self::Acceptor, GeneratorMode::Link { anchor }) => acceptor(anchor),
@@ -721,6 +812,8 @@ impl Field {
 
 /// 仅在面板挂载、切换语言或世界更新时写入当前字段。
 fn sync_fields(
+    mut commands: Commands,
+    choices: Query<(Entity, &ModeChoice, Has<Checked>)>,
     nav: Res<UiNavigation>,
     world: Res<WorldBlocks>,
     locale: Res<I18n>,
@@ -735,6 +828,19 @@ fn sync_fields(
         if nav.active_panel() != Some(field.panel()) || !(changed || field.is_added()) {
             continue;
         }
+        if matches!(*field, Field::Mode) {
+            let active = ModeChoice::current(world.generator_settings(pos).mode);
+            for (entity, choice, checked) in &choices {
+                if (*choice == active) != checked {
+                    if checked {
+                        commands.entity(entity).remove::<Checked>();
+                    } else {
+                        commands.entity(entity).insert(Checked);
+                    }
+                }
+            }
+            continue;
+        }
         let visible = if let Field::Facing(slot) = *field {
             let (material, facing) = match slot {
                 Slot::Generator => {
@@ -747,7 +853,7 @@ fn sync_fields(
                 }
                 _ => continue,
             };
-            let directional = BlockKind::Material(material).is_directional();
+            let directional = material.is_some_and(|id| BlockKind::Material(id).is_directional());
             if directional {
                 for (action, mut skin) in &mut buttons {
                     if let Action::Face(owner, angle) = action

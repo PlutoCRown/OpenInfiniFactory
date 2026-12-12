@@ -1,4 +1,4 @@
-use crate::game::ui::features::settings::types::{SettingsText, SwitchField};
+use crate::game::ui::features::settings::types::{SettingsText, SwitchField, TouchMarginMask};
 use crate::shared::config::{ActionKeyName, GameConfig};
 use crate::shared::i18n::I18n;
 use bevy::prelude::*;
@@ -36,6 +36,26 @@ pub fn spawn_settings_panel(
     touch_enabled: bool,
 ) {
     let layer = root.target_entity();
+    // 与设置窗口同级挂载，避免蒙版被窗口边框或滚动区域裁切。
+    if touch_enabled {
+        for left in [true, false] {
+            root.spawn((
+                Node {
+                    display: Display::None,
+                    position_type: PositionType::Absolute,
+                    top: Val::ZERO,
+                    bottom: Val::ZERO,
+                    left: if left { Val::ZERO } else { Val::Auto },
+                    right: if left { Val::Auto } else { Val::ZERO },
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(1.0, 0.08, 0.08, 0.32)),
+                GlobalZIndex(20_000),
+                TouchMarginMask,
+                Pickable::IGNORE,
+            ));
+        }
+    }
     let pages = |content: &mut ChildSpawnerCommands| {
         for &(tab, items) in PAGES {
             content

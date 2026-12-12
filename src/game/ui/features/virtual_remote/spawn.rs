@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::game::ui::components::{
-    BUTTON_BORDER_X, localized_text, overlay_node, pressed_border, raised_border, root_node, text,
+    BUTTON_BORDER_X, UiIcon, localized_text, overlay_node, pressed_border, raised_border, root_node,
 };
 use crate::shared::config::{
     VIRTUAL_LAYOUT_REF_EDGE, VirtualControlAnchor, VirtualControlId, VirtualControlTransform,
@@ -11,7 +11,7 @@ use crate::shared::config::{
 };
 use crate::shared::touch_profile::TouchProfile;
 
-use super::{Hud, Knob, LandscapeHint, Target};
+use super::{AlternatePreview, Hud, Knob, LandscapeHint, Target};
 
 use VirtualControlId::*;
 
@@ -57,7 +57,7 @@ fn ref_to_vmin(ref_px: f32) -> Val {
 
 /// 控件在参考短边（720）下的边长
 pub fn control_ref_size(id: VirtualControlId, transform: VirtualControlTransform) -> f32 {
-    id.appearance().1 * transform.scale.max(super::editor::SCALE_MIN)
+    id.ref_size() * transform.scale.max(super::editor::SCALE_MIN)
 }
 
 /// 在 PlayingUiRoot / 布局编辑器下生成虚拟遥感
@@ -111,12 +111,28 @@ pub fn spawn_virtual_remote(
     });
 }
 
+/// 游玩和布局预览共用动作图标，摇杆单独绘制。
+fn control_icon(action: VirtualControlId) -> Option<UiIcon> {
+    Some(match action {
+        Joystick => return None,
+        Jump => UiIcon::TouchJump,
+        Place => UiIcon::TouchPlace,
+        Delete => UiIcon::Delete,
+        Pause => UiIcon::TouchMenu,
+        Simulate => UiIcon::PauseResume,
+        SimFast => UiIcon::TouchFast,
+        SimStep => UiIcon::TouchStep,
+        Rotate => UiIcon::TouchRotate,
+        Alternate => UiIcon::PauseToggleMode,
+        Inventory => UiIcon::TouchInventory,
+        BlockConfig => UiIcon::PauseSettings,
+    })
+}
+
 /// 根据控件规格生成摇杆或动作键。
 fn spawn_control(parent: &mut ChildSpawnerCommands, id: VirtualControlId, for_editor: bool) {
-    let (label, _) = id.appearance();
-    let transform = VirtualControlsLayout::DEFAULT.transform(id);
     let mut entity = parent.spawn((
-        control_node(id, transform),
+        control_node(id, &VirtualControlsLayout::DEFAULT, 0.0),
         BackgroundColor(CTRL_BG),
         raised_border(),
         Target::Button(id),
@@ -128,7 +144,7 @@ fn spawn_control(parent: &mut ChildSpawnerCommands, id: VirtualControlId, for_ed
     } else {
         entity
             .insert(Hud)
-            .insert_if(Visibility::Hidden, || id == BlockConfig);
+            .insert_if(Visibility::Hidden, || matches!(id, BlockConfig | Alternate));
     }
 
     entity.with_children(|btn| {
@@ -155,17 +171,40 @@ fn spawn_control(parent: &mut ChildSpawnerCommands, id: VirtualControlId, for_ed
                 Knob,
                 Pickable::IGNORE,
             ));
-        } else if label.len() == 1 {
-            btn.spawn((text(label, 18.0, Color::WHITE), Pickable::IGNORE));
         } else {
-            btn.spawn((localized_text(label, 14.0, Color::WHITE), Pickable::IGNORE));
+            let size = if id == Alternate && !for_editor {
+                70
+            } else {
+                52
+            };
+            let node = Node {
+                width: percent(size),
+                height: percent(size),
+                flex_shrink: 0.,
+                ..default()
+            };
+            if id == Alternate && !for_editor {
+                btn.spawn((
+                    node,
+                    ImageNode::default(),
+                    AlternatePreview,
+                    Pickable::IGNORE,
+                ));
+            } else if let Some(icon) = control_icon(id) {
+                btn.spawn((node, icon, Pickable::IGNORE));
+            }
         }
     });
 }
 
-/// 将存档锚点映射到 UI 边距。
-pub(super) fn control_node(id: VirtualControlId, t: VirtualControlTransform) -> Node {
+/// 左右锚点从屏幕边距开始计算，保留每个控件的独立偏移和居中锚点。
+pub(super) fn control_node(
+    id: VirtualControlId,
+    layout: &VirtualControlsLayout,
+    margin: f32,
+) -> Node {
     use VirtualControlAnchor::*;
+    let t = layout.transform(id);
     let size = control_ref_size(id, t);
     let mut node = Node {
         position_type: PositionType::Absolute,
@@ -180,15 +219,21 @@ pub(super) fn control_node(id: VirtualControlId, t: VirtualControlTransform) -> 
     let x = ref_to_vmin(t.offset_x);
     let y = ref_to_vmin(t.offset_y);
     match id.anchor() {
-        BottomLeft => node.left = x,
+        TopLeft | BottomLeft => {
+            node.left = percent(margin * 100.0);
+            node.margin.left = x;
+        }
         BottomCenter => {
             node.left = percent(50);
             node.margin.left = ref_to_vmin(t.offset_x - size * 0.5);
         }
-        _ => node.right = x,
+        _ => {
+            node.right = percent(margin * 100.0);
+            node.margin.right = x;
+        }
     }
     match id.anchor() {
-        TopRight | TopRightColumn => node.top = y,
+        TopLeft | TopRight | TopRightColumn => node.top = y,
         _ => node.bottom = y,
     }
     node

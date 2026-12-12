@@ -8,12 +8,23 @@ pub fn load_config() -> GameConfig {
         }
         return config;
     };
-    ron::from_str::<GameConfig>(&contents)
+    let mut config = ron::from_str::<GameConfig>(&contents)
         .unwrap_or_else(|error| {
             warn!("Failed to load config: {error}");
             GameConfig::default()
         })
-        .normalized()
+        .normalized();
+    // 旧版默认行给右上角菜单留了一格，换边时去掉空位，保留各键的缩放和手调布局。
+    let layout = &mut config.virtual_controls;
+    if [layout.simulate, layout.sim_fast, layout.sim_step].map(|t| (t.offset_x, t.offset_y))
+        == [(110., 24.), (196., 24.), (282., 24.)]
+    {
+        let defaults = VirtualControlsLayout::DEFAULT;
+        layout.simulate.offset_x = defaults.simulate.offset_x;
+        layout.sim_fast.offset_x = defaults.sim_fast.offset_x;
+        layout.sim_step.offset_x = defaults.sim_step.offset_x;
+    }
+    config
 }
 
 /// 将完整配置序列化后加入写入队列。

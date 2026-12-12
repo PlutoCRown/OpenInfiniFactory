@@ -17,7 +17,7 @@ pub struct MaterialIconSlot;
 #[derive(Component, Clone, Copy)]
 pub struct MaterialIconSlotBlocked;
 
-/// 按字段生成步进器或切换按钮，控件布局与字段值分开。
+/// 按字段生成步进器，控件布局与字段值分开。
 pub(super) fn spawn_stepper(row: &mut ChildSpawnerCommands, field: Field, numbered: bool) {
     let button = |row: &mut ChildSpawnerCommands, forward, label| {
         row.spawn((menu_button(36.0), Action::Step(field, forward)))
@@ -25,16 +25,7 @@ pub(super) fn spawn_stepper(row: &mut ChildSpawnerCommands, field: Field, number
                 button.spawn(localized_text(label, 14.0, Color::WHITE));
             });
     };
-    let mode = matches!(field, Field::Mode);
-    button(
-        row,
-        false,
-        if mode {
-            "button.generator_mode"
-        } else {
-            "button.period_down"
-        },
-    );
+    button(row, false, "button.period_down");
     if numbered {
         row.spawn((
             text("", 24.0, CONTROL_TEXT),
@@ -48,9 +39,7 @@ pub(super) fn spawn_stepper(row: &mut ChildSpawnerCommands, field: Field, number
     } else {
         row.spawn((text("", 18.0, CONTROL_TEXT), field));
     }
-    if !mode {
-        button(row, true, "button.period_up");
-    }
+    button(row, true, "button.period_up");
 }
 
 /// 普通属性带帮助提示，告示牌居中，图案行固定高度。
@@ -94,9 +83,14 @@ impl Row {
         panel
             .spawn((transparent_node(style), tag))
             .with_children(|row| {
-                row.spawn((localized_text(label, 16.0, CONTROL_TEXT), caption));
                 if self == Self::Property {
-                    crate::game::ui::components::spawn_help(row, label);
+                    caption.align_items = AlignItems::Center;
+                    row.spawn(caption).with_children(|left| {
+                        left.spawn(localized_text(label, 16.0, CONTROL_TEXT));
+                        crate::game::ui::components::spawn_help(left, label);
+                    });
+                } else {
+                    row.spawn((localized_text(label, 16.0, CONTROL_TEXT), caption));
                 }
                 controls(row);
             });

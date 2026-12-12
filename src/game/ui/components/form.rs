@@ -126,24 +126,39 @@ pub fn single_line_editor(
 
 /// 共享凹槽按钮外观，保留独立的背包和草稿点击行为。
 pub fn slot_button(size: f32) -> impl Bundle {
+    square_slot(px(default_button_size(size)))
+}
+
+/// 槽位可使用固定宽度或占满网格列，始终保持正方形。
+fn square_slot(width: Val) -> impl Bundle {
     (
         Button,
         bevy::picking::hover::Hovered::default(),
-        super::slot_surface(centered_node(px(default_button_size(size)))),
+        super::slot_surface(Node {
+            width,
+            height: if matches!(width, Val::Px(_)) {
+                width
+            } else {
+                Val::Auto
+            },
+            aspect_ratio: Some(1.0),
+            min_width: Val::ZERO,
+            ..centered_node(Val::Auto)
+        }),
     )
 }
 
-/// 图标沿槽位四边铺满，不挤占编号和缺图文案的位置。
+/// 图标在切角内留白，向上偏移半个底边厚度以对齐槽面中心。
 pub(crate) fn slot_icon() -> impl Bundle {
     (
         ImageNode::default(),
         Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
-            left: Val::ZERO,
-            right: Val::ZERO,
-            top: Val::ZERO,
-            bottom: Val::ZERO,
+            width: percent(80),
+            height: percent(80),
+            left: percent(10),
+            top: percent(7.5),
             ..default()
         },
     )
@@ -173,13 +188,11 @@ pub(in crate::game::ui) fn spawn_slot(
     parent: &mut ChildSpawnerCommands,
     area: SlotArea,
     index: usize,
+    width: Val,
 ) {
     // 凹槽物品格：不挂 HoverButton，避免移出后被全局按钮逻辑改成凸起边框
     parent
-        .spawn((
-            slot_button(INVENTORY_SLOT_SIZE),
-            InventorySlot { area, index },
-        ))
+        .spawn((square_slot(width), InventorySlot { area, index }))
         .with_children(|slot| {
             slot.spawn(slot_icon());
             if area == SlotArea::Hotbar {

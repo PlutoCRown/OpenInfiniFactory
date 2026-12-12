@@ -24,6 +24,7 @@ pub(crate) enum EffectPath {
     Burst {
         origin: Vec3,
         radial: Vec3,
+        drop_distance: f32,
     },
     Debris {
         bottom: Vec3,
@@ -68,12 +69,23 @@ pub(super) fn animate_effects(
                 pose.translation += velocity * (elapsed - previous);
                 pose.scale = scale * fade;
             }
-            EffectPath::Burst { origin, radial } => {
+            EffectPath::Burst {
+                origin,
+                radial,
+                drop_distance,
+            } => {
                 if *visibility == Visibility::Hidden {
                     *visibility = Visibility::Inherited;
                 }
-                pose.translation = origin + radial * (1.0 - fade * fade);
-                pose.scale = Vec3::new(3.4 * fade, fade.sqrt(), 1.0) * 0.055;
+                // 径向速度按剩余时间的平方衰减，重力让末段轨迹逐渐向下弯。
+                let fall = Vec3::Y * drop_distance;
+                pose.translation = origin + radial * (1.0 - fade * fade * fade) - fall * t * t;
+                // 沿轨迹切线摆放火星，减速后收成仍然可见的光点。
+                let tangent = radial * (3.0 * fade * fade) - fall * (2.0 * t);
+                if let Some(direction) = tangent.try_normalize() {
+                    pose.rotation = Quat::from_rotation_arc(Vec3::X, direction);
+                }
+                pose.scale = Vec3::new(1.0 + 2.4 * fade * fade, 1.0, 1.0) * (0.055 * fade.sqrt());
             }
             EffectPath::Debris {
                 bottom,
@@ -206,10 +218,12 @@ pub(super) fn spawn_turn_effects(
         ));
     };
 
-    // 焊接火星沿接缝平面飞散，单独缩放飞溅距离以保持原有的消散节奏。
+    // 焊接火星沿接缝平面飞散，飞行时间越长，下坠越明显。
     const COUNT: i32 = 36;
     const DISTANCE_SCALE: f32 = 2.0;
-    const SPEED: f32 = 5.55;
+    const BASE_SPEED: f32 = 5.55;
+    const LIFETIME_SCALE: f32 = 1.25;
+    const GRAVITY: f32 = 6.0;
     for &(a, b) in sampled_bursts(&output.weld_sparks) {
         let wa = grid_to_world(a);
         let wb = grid_to_world(b);
@@ -234,20 +248,19 @@ pub(super) fn spawn_turn_effects(
                 + bitangent * angle.sin()
                 + axis * ((i as f32 * 2.4).sin() * 0.24))
                 .normalize();
-            let rotation = Quat::from_rotation_arc(Vec3::X, dir);
             let base_radius = 0.45 + ((i as f32 * 2.13).sin() * 0.5 + 0.5) * 0.78;
-            let pose = Transform::from_translation(origin)
-                .with_rotation(rotation)
-                .with_scale(Vec3::ZERO);
+            let lifetime = base_radius / BASE_SPEED * LIFETIME_SCALE;
+            let pose = Transform::from_translation(origin).with_scale(Vec3::ZERO);
             let path = EffectPath::Burst {
                 origin,
                 radial: dir * (base_radius * DISTANCE_SCALE),
+                drop_distance: 0.5 * GRAVITY * lifetime * lifetime,
             };
             emit(
                 &assets.weld_quad,
                 &assets.weld_burst_material,
                 (pose, path),
-                base_radius / SPEED,
+                lifetime,
             );
         }
     }

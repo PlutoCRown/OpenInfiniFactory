@@ -119,6 +119,7 @@ impl Plugin for WorldRenderingPlugin {
                 PostUpdate,
                 shared_faces::sync_shared_faces.after(bevy::transform::TransformSystems::Propagate),
             )
+            .add_systems(PostUpdate, goal_ghost::sync_goal_occupancy)
             .add_systems(
                 Startup,
                 load_scene_blocks_on_startup.in_set(crate::game::schedule::GameStartupSet::Content),

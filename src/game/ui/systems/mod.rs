@@ -36,6 +36,14 @@ pub fn load_ui_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
         pause_settings: asset_server.load("ui/icons/pause-settings.png"),
         pause_scene: asset_server.load("ui/icons/pause-scene.png"),
         pause_back: asset_server.load("ui/icons/pause-back.png"),
+        touch_jump: asset_server.load("ui/icons/touch-jump.png"),
+        touch_place: asset_server.load("ui/icons/touch-place.png"),
+        touch_inventory: asset_server.load("ui/icons/touch-inventory.png"),
+        touch_menu: asset_server.load("ui/icons/touch-menu.png"),
+        touch_stop: asset_server.load("ui/icons/touch-stop.png"),
+        touch_step: asset_server.load("ui/icons/touch-step.png"),
+        touch_fast: asset_server.load("ui/icons/touch-fast.png"),
+        touch_rotate: asset_server.load("ui/icons/touch-rotate.png"),
     });
 }
 

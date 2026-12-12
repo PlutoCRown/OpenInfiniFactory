@@ -1,5 +1,5 @@
 use crate::game::ui::components::form::{
-    BoundField, FormBuilder, single_line_input, slot_button, slot_number,
+    BoundField, FormBuilder, single_line_input, slot_button, slot_icon, slot_number,
 };
 use bevy::input_focus::tab_navigation::{TabGroup, TabIndex};
 use bevy::prelude::*;
@@ -257,27 +257,6 @@ impl FieldText {
     }
 }
 
-impl FieldImage {
-    /// 背景预览覆盖占位文案，物品图标直接撑满槽位。
-    fn bundle(self) -> impl Bundle {
-        let position_type = match self {
-            Self::Skybox => PositionType::Absolute,
-            _ => PositionType::Relative,
-        };
-        (
-            ImageNode::default(),
-            self,
-            Pickable::IGNORE,
-            Node {
-                position_type,
-                width: percent(100),
-                height: percent(100),
-                ..default()
-            },
-        )
-    }
-}
-
 /// 布局天空背景选择、预览与上传操作。
 fn skybox_controls(card: &mut ChildSpawnerCommands) {
     sky_buttons(card, false);
@@ -297,7 +276,17 @@ fn skybox_controls(card: &mut ChildSpawnerCommands) {
             Pickable::IGNORE,
         ))
         .with_children(|preview| {
-            preview.spawn(FieldImage::Skybox.bundle());
+            preview.spawn((
+                ImageNode::default(),
+                FieldImage::Skybox,
+                Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    ..default()
+                },
+            ));
             preview.spawn(FieldText::SkyboxEmpty.label(12.));
         });
         row.spawn(Node {
@@ -389,7 +378,7 @@ fn item_button(parent: &mut ChildSpawnerCommands, action: SaveSettingsAction, ic
         button.insert(item.tooltip());
     }
     button.with_children(|slot| {
-        slot.spawn(icon.bundle());
+        slot.spawn((slot_icon(), icon));
         if let Some(kind) = action.factory_block() {
             slot.spawn((
                 text("", 32.0, Color::srgb_u8(187, 40, 53)),

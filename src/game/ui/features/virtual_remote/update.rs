@@ -8,9 +8,14 @@ use bevy::window::PrimaryWindow;
 
 use crate::game::blocks::BlockPresent;
 use crate::game::input::VirtualInput;
-use crate::game::state::{BuilderMode, PlacementState, SolutionState, WorldEntryMode};
+use crate::game::state::{
+    BuilderMode, PlacementState, SimulationState, SolutionState, WorldEntryMode,
+};
 use crate::game::systems::gameplay::GameplayPlayGate;
+use crate::game::ui::components::UiIcon;
+use crate::game::ui::types::{AreaKind, InventoryItem, InventoryItems};
 use crate::game::world::grid::WorldBlocks;
+use crate::game::world::rendering::BlockIconAssets;
 use crate::shared::config::{GameConfig, VirtualControlId};
 use crate::shared::i18n::I18n;
 use crate::shared::touch_profile::TouchProfile;
@@ -19,7 +24,7 @@ use super::editor::VirtualLayoutEditor;
 use super::spawn::{
     control_node, control_ref_size, control_style, height_unit, knob_color, knob_node,
 };
-use super::{Hud, Knob, LandscapeHint, Target};
+use super::{AlternatePreview, Hud, Knob, LandscapeHint, Target};
 
 /// 按捕获顺序保留每根手指或鼠标的位置，同一键可由多指同时按住。
 #[derive(Resource, Default)]
@@ -95,7 +100,6 @@ pub(super) fn update_virtual_remote_input(
         input.fly_down = false;
         input.place = default();
         input.delete = default();
-        input.pick = default();
         return;
     }
     runtime.release_where(&mut input, |p| match p.id {
@@ -240,16 +244,15 @@ pub(super) fn on_virtual_release(
         && let Some(Target::Button(control)) = ended
         && released == ended.as_ref()
     {
-        match (control, gate.simulation.is_active()) {
-            (Pause, _) => input.pause = true,
-            (Inventory, false) => input.inventory = true,
-            (Simulate, _) => input.simulate = true,
-            (SimPause, _) | (Rotate, true) => input.rollback = true,
-            (SimStep, _) | (Alternate, true) => input.sim_step = true,
-            (Rotate, false) => input.rotate = true,
-            (Alternate, false) => input.alternate = true,
-            (BlockConfig, _) => input.open_block_config = true,
-            (Pick, _) => input.pick.just_pressed = true,
+        match control {
+            Pause => input.pause = true,
+            Inventory if !gate.simulation.is_active() => input.inventory = true,
+            Simulate if gate.simulation.is_active() => input.rollback = true,
+            Simulate => input.simulate = true,
+            SimStep => input.sim_step = true,
+            Rotate => input.rotate = true,
+            Alternate => input.alternate = true,
+            BlockConfig => input.open_block_config = true,
             _ => {}
         }
     }
@@ -285,18 +288,23 @@ pub(super) fn apply_virtual_control_layout(
         &Children,
     )>,
     mut knobs: Query<(&mut Node, &mut BackgroundColor), (With<Knob>, Without<Target>)>,
-    mut labels: Query<&mut TextColor>,
+    mut icons: Query<&mut ImageNode>,
+    simulation: Res<SimulationState>,
+    mut was_simulating: Local<bool>,
+    mut commands: Commands,
     added: Query<(), Added<Target>>,
 ) {
     if !touch.enabled {
         return;
     }
     let editing = editor.is_some();
+    let sim_active = !editing && simulation.is_active();
+    let mode_changed = std::mem::replace(&mut *was_simulating, sim_active) != sim_active;
     let relayout = std::mem::replace(&mut *was_editing, editing) != editing
         || config.is_changed()
         || !added.is_empty()
         || editor.as_ref().is_some_and(|draft| draft.is_changed());
-    if !relayout && !state.is_changed() {
+    if !relayout && !mode_changed && !state.is_changed() {
         return;
     }
     let (layout, opacity, selected) = match &editor {
@@ -315,7 +323,7 @@ pub(super) fn apply_virtual_control_layout(
             continue;
         };
         if relayout {
-            node.set_if_neq(control_node(id, layout.transform(id)));
+            node.set_if_neq(control_node(id, layout, config.virtual_controls_margin));
         }
         let down = state.pressed[id as usize];
         if editing && selected == Some(id) {
@@ -326,9 +334,18 @@ pub(super) fn apply_virtual_control_layout(
             border.set_if_neq(edge);
         }
         for child in children.iter() {
-            if relayout && let Ok(mut label) = labels.get_mut(child) {
-                let color = label.0.with_alpha(opacity);
-                label.set_if_neq(TextColor(color));
+            if (relayout || mode_changed)
+                && let Ok(icon) = icons.get_mut(child)
+            {
+                icon.map_unchanged(|image| &mut image.color)
+                    .set_if_neq(Color::WHITE.with_alpha(opacity));
+                if id == Simulate {
+                    commands.entity(child).insert(if sim_active {
+                        UiIcon::TouchStop
+                    } else {
+                        UiIcon::PauseResume
+                    });
+                }
             }
             if let Ok((mut knob, mut knob_bg)) = knobs.get_mut(child) {
                 knob.set_if_neq(knob_node(state.stick));
@@ -347,6 +364,9 @@ pub(super) fn sync_virtual_remote_visibility(
     editor: Option<Res<VirtualLayoutEditor>>,
     solution_state: Res<SolutionState>,
     world: Res<WorldBlocks>,
+    inventory: Res<InventoryItems>,
+    block_icons: Option<Res<BlockIconAssets>>,
+    mut preview: Query<&mut ImageNode, With<AlternatePreview>>,
     mut hud: Query<(Option<&Target>, &mut Visibility), With<Hud>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut hints: Query<&mut Node, With<LandscapeHint>>,
@@ -373,11 +393,36 @@ pub(super) fn sync_virtual_remote_visibility(
             .and_then(|b| b.kind.ui_panel())
             .is_some();
 
+    // 与建造输入一致，框选工具会拦截切换，只有工厂层方块支持变体。
+    let alternate = if !show
+        || !play_mode
+        || sim_active
+        || inventory.hotbar[placement.selected] == Some(InventoryItem::Area(AreaKind::Selection))
+    {
+        None
+    } else {
+        placement
+            .target
+            .and_then(|hit| world.blocks().get(&hit.pos))
+            .and_then(|block| block.kind.alternate())
+            .and_then(|kind| block_icons.as_ref()?.get(kind))
+    };
+    let show_alternate = alternate.is_some();
+    if let Some(handle) = alternate
+        && let Ok(image) = preview.single_mut()
+    {
+        image
+            .map_unchanged(|node| &mut node.image)
+            .set_if_neq(handle);
+    }
+
     for (control, mut visibility) in &mut hud {
         let visible = match control {
             Some(Target::Button(BlockConfig)) => show_config,
-            Some(Target::Button(SimPause | SimFast | SimStep)) => show && play_mode && sim_active,
-            Some(Target::Button(Simulate)) => show && play_mode && !sim_active,
+            Some(Target::Button(Alternate)) => show_alternate,
+            Some(Target::Button(SimFast | SimStep)) => show && play_mode && sim_active,
+            Some(Target::Button(Simulate)) => show && play_mode,
+            Some(Target::Button(Rotate)) => show && !sim_active,
             Some(Target::Button(Inventory)) => show && !sim_active,
             _ => show,
         };

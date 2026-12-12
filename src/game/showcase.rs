@@ -142,6 +142,11 @@ impl ShowcasePlayback {
 }
 
 impl StartMenuShowcase {
+    /// 让验收预览按橱窗自身的占格和实体索引更新。
+    pub(crate) fn goal_scene(&self) -> (&crate::game::world::grid::WorldBlocks, &BlockEntityIndex) {
+        (&self.session.world, &self.block_index)
+    }
+
     /// 初次进入和轮播换景都从新会话建立运行时外观，独立维护渲染索引。
     fn load(
         scene: usize,

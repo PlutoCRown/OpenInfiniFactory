@@ -1,4 +1,4 @@
-// MC 风格传送门：半透明紫红，自中心向外螺旋；params.w 为闪烁强度
+// 传送门的紫色螺旋持续发光，传送时整面短暂提亮。
 import bevy_pbr::render::{mesh_view_bindings::globals, forward_io::VertexOutput};
 
 struct PortalUniform {
@@ -13,25 +13,34 @@ var<uniform> material: PortalUniform;
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let t = globals.time;
-    let speed = material.params.x;
+    let t = globals.time * material.params.x;
     let density = max(material.params.y, 0.001);
     let arms = max(material.params.z, 1.0);
     let flash = clamp(material.params.w, 0.0, 1.0);
 
-    // 面 UV 中心 → 极坐标螺旋（疏一些）
-    let p = in.uv - vec2<f32>(0.5, 0.5);
+    // 先让中心沿两个不同周期缓慢漂移，再用交错的波纹扭曲整面的坐标。
+    let uv = in.uv - vec2<f32>(0.5);
+    let drift = 0.052 * sin(vec2<f32>(1.43, 1.09) * t);
+    let flow = 0.014 * sin(uv.yx * 17.0 + uv * 9.0 + vec2<f32>(2.7, -2.1) * t)
+             + 0.006 * sin(uv * 29.0 - uv.yx * 13.0 + vec2<f32>(-3.4, 3.1) * t);
+    let p = uv - drift + flow;
     let radius = length(p) * 2.0;
-    let angle = atan2(p.y, p.x);
+    let angle = atan2(p.y, select(p.x, 0.00001, radius == 0.0));
     let tau = 6.28318530718;
-    let spiral = fract(radius * density - angle * arms / tau - t * speed);
-    let band = smoothstep(0.22, 0.0, abs(spiral - 0.5));
-    let wash = 0.45 + 0.55 * (1.0 - smoothstep(0.0, 1.2, radius));
+    let spiral = fract(radius * density - angle * arms / tau - t);
+    // 整个周期连续渐变，靠近旋涡中心时把明暗收向中间值。
+    let wave = 1.0 - 2.0 * abs(spiral - 0.5);
+    let contrast = smoothstep(0.0, 0.16, radius);
+    let stripe = mix(0.5, wave, contrast);
 
-    var rgb = mix(material.base_color.rgb, material.flow_color.rgb, band * wash);
-    rgb = rgb + material.flow_color.rgb * flash * 2.4;
-    rgb = rgb + vec3<f32>(0.35, 0.12, 0.55) * flash;
-
-    let alpha = material.base_color.a * (0.55 + 0.30 * band + 0.15 * wash) * (0.88 + 0.12 * flash);
-    return vec4<f32>(rgb, alpha);
+    // 对数空间插值保留紫色层次，稍压中间调以收窄亮纹，同时缩小明暗两端的差距。
+    let intensity = stripe * (0.62 + 0.38 * stripe);
+    let dark = material.base_color.rgb * 1.65;
+    let light = material.flow_color.rgb * 12.2;
+    let rgb = exp2(mix(log2(dark), log2(light), intensity))
+            + vec3<f32>(4.0, 1.3, 6.0) * flash;
+    // 图标烘焙使用不透明底色，沿用场景的亮带和自发光。
+    let flow_alpha = max(material.base_color.a, material.flow_color.a);
+    let alpha = mix(material.base_color.a, flow_alpha, 0.5 + 0.5 * stripe);
+    return vec4<f32>(rgb, mix(alpha, 1.0, flash));
 }

@@ -21,7 +21,7 @@ fn jitter(seed: f32) -> f32 {
     return fract(v * (v + 33.33) * (v + v + 66.66));
 }
 
-// 用一张共享面片包住电弧投影，沿轴观察时仍能看见端点。
+// 线身两端固定在真实交界面，只有外侧两列顶点向外延伸圆头。
 @vertex
 fn vertex(input: Vertex) -> ArcVertex {
     let local = decompress_vertex(input, input.instance_index);
@@ -36,9 +36,11 @@ fn vertex(input: Vertex) -> ArcVertex {
     let span = dot(axis, along) * 0.5;
     let corner = local.uv * 2.0 - 1.0;
     let padding = 0.12;
-    let world = center + model[0].xyz * (0.25 * corner.x)
-        + (along * corner.x + side * corner.y) * (padding * scale);
-    let point = corner * vec2<f32>(0.5 * span + padding, padding);
+    let end = sign(corner.x);
+    let cap = select(0.0, padding, abs(corner.x) > 0.5);
+    let anchor = center + model[0].xyz * (0.25 * end);
+    let point = vec2<f32>(end * (0.5 * span + cap), corner.y * padding);
+    let world = anchor + (along * (end * cap) + side * point.y) * scale;
     let seed = fract(dot(center, vec3<f32>(0.371, 0.613, 0.237)));
     let clock = globals.time + seed * 2.4;
     let event = seed * 97.0 + floor(clock / 2.4);
